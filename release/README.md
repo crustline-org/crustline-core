@@ -96,7 +96,7 @@ uv run --extra hsm crust-release sign $dirs --key hsm:2
 
 The number is the PKCS#11 identifier of the key, and slot 9c is number 2. With several tokens connected, add the label of one: `"hsm:2?label=YubiKey+PIV+%23123"`, where `%23` stands for `#`. The tool asks for the PIN once per command and never repeats a wrong one.
 
-The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them. On Windows, the tests of TPM keys use the software key store of Windows, which has the same interface but no PIN window. A real TPM has not been tried yet.
+The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them. On Windows, the tests of TPM keys use the software key store of Windows, which has the same interface but no PIN window. A real TPM with its PIN window has been tried by hand on one Windows laptop.
 
 ## Without hardware keys
 
