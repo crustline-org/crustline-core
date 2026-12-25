@@ -16,7 +16,6 @@ pub mod events;
 pub mod home;
 pub mod hub_state;
 pub mod local_api;
-pub mod loopback;
 mod newest;
 pub mod panel;
 pub mod publisher;

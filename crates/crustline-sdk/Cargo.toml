@@ -1,0 +1,23 @@
+[package]
+name = "crustline-sdk"
+description = "Connects a game and its server to Crustline, with a C interface"
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "crustline_sdk"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+# The C interface needs unsafe code, which is only in `src/ffi.rs`.
+[lints.rust]
+unsafe_code = "deny"
+
+# Games of any license load this library, so it depends neither on the other
+# crates of Crustline nor on anything that is not under MIT or Apache-2.0.
+[dependencies]
+httparse = "1.10"
+serde_json = "1"

@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,6 +10,7 @@ use crustline_client::catalog::{Catalog, Server, merge};
 use crustline_client::gather::{Outcome, Question, gather};
 use crustline_client::hub::HubClient;
 use crustline_client::join::{Joined, Target, join};
+use crustline_client::launch;
 use crustline_client::play::{self, Ticket};
 use crustline_client::profile::{Profile, SavedServer};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
@@ -68,6 +70,24 @@ enum Command {
         /// Only print the address and the token, for another launcher.
         #[arg(long)]
         no_start: bool,
+    },
+    /// Sign in to a server and start a game that contains the Crustline
+    /// library. The game never gets the secret of the player.
+    Launch {
+        #[command(flatten)]
+        visit: Visit,
+        /// What to be called in the game.
+        #[arg(long)]
+        nickname: Option<String>,
+        /// File that comes with the game and says which servers it fits.
+        #[arg(long, value_name = "FILE")]
+        setup: Option<PathBuf>,
+        /// Start even if it is not known whether the game fits the server.
+        #[arg(long)]
+        accept_unknown: bool,
+        /// The game and its options.
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
     },
     /// Find one server by its ServerID.
     Find {
@@ -139,6 +159,31 @@ async fn main() -> Result<ExitCode> {
                 println!("  token for the game, valid once: {}", token.text);
             }
             return Ok(ExitCode::SUCCESS);
+        }
+        Command::Launch {
+            visit,
+            nickname,
+            setup,
+            accept_unknown,
+            command,
+        } => {
+            let setup = setup.as_deref().map(launch::read_setup).transpose()?;
+            let nickname = nickname.as_deref();
+            let (path, id) = (visit.player.path.clone(), visit.server);
+            let allowed = visit.allowed.clone();
+            let (joined, _) = join_server(visit, nickname).await?;
+            let profile = Profile::open(&path)?;
+            let saved = profile.server(id).and_then(SavedServer::announcement);
+            let game = saved.context("the server is not saved")?.game;
+            let setup = setup.unwrap_or_default();
+            launch::check(&game, &joined.compat, &setup, accept_unknown)?;
+            let helper = launch::helper(&profile, id, &allowed, nickname).await?;
+            let is_success = launch::run(helper, &command).await?;
+            return Ok(if is_success {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
         Command::Play {
             visit,

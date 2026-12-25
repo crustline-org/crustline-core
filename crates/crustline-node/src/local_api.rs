@@ -28,9 +28,9 @@ use tokio::time::Instant;
 use crate::adapters::{Adapters, Right};
 use crate::endpoint::{Endpoint, Proof, Refused};
 use crate::events::{BanNotice, News};
-use crate::loopback::{bearer, local_host};
 use crate::status::Told;
 use crate::tokens::{Redeemed, Visitor};
+use crustline_net::loopback::{bearer, local_host};
 
 /// Grows when something is added. Nothing is removed within `/local/v1`.
 const LEVEL: u32 = 1;

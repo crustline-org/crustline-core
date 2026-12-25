@@ -6,11 +6,13 @@
 //! - [`server`] serves HTTP over such connections.
 //! - [`hello`] proves who is at the other end of a connection to a Hub.
 //! - [`hub`] sends requests to a Hub that has proven its identity.
+//! - [`loopback`] is for servers that only this machine can reach.
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
 pub mod hello;
 pub mod hub;
 pub mod identity;
+pub mod loopback;
 pub mod outgoing;
 pub mod private_file;
 mod progress;

@@ -5,7 +5,9 @@
 
 pub mod catalog;
 pub mod gather;
+pub mod helper;
 pub mod hub;
 pub mod join;
+pub mod launch;
 pub mod play;
 pub mod profile;
