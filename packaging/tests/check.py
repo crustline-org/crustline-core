@@ -1,0 +1,273 @@
+"""Installs, updates and removes a node on this machine as an owner would.
+
+    python3 packaging/tests/check.py WORK_DIRECTORY
+
+WORK_DIRECTORY comes from prepare.py. Run it as root or administrator, and only
+on a machine that can be thrown away: it installs a service and an account.
+"""
+
+import functools
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HUB_PORT = 18443
+FILE_PORT = 18080
+IS_WINDOWS = platform.system() == "Windows"
+ROOT = Path(r"C:\Program Files\Crustline" if IS_WINDOWS else "/opt/crustline")
+SETUP = ROOT / "boot" / ("crustline-setup.exe" if IS_WINDOWS else "crustline-setup")
+PHRASE = r"^(?:[a-z]+ ){23}[a-z]+$"
+
+
+def check(condition, what):
+    if not condition:
+        raise AssertionError(what)
+    print(f"ok: {what}", flush=True)
+
+
+def wait_for(condition, what, patience=40):
+    end = time.monotonic() + patience
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError(f"timeout: {what}")
+        time.sleep(0.5)
+    print(f"ok: {what}", flush=True)
+
+
+def run(*command, expect=0, **options):
+    command = [str(part) for part in command]
+    result = subprocess.run(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", timeout=180, **options,
+    )  # fmt: skip
+    if result.returncode != expect:
+        raise AssertionError(f"{command} returned {result.returncode}:\n{result.stdout}")
+    return result.stdout
+
+
+def setup(*arguments, expect=0):
+    return run(SETUP, *arguments, expect=expect)
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+def serve_files(directory):
+    handler = functools.partial(QuietHandler, directory=directory)
+    server = ThreadingHTTPServer(("127.0.0.1", FILE_PORT), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def start_hub(work):
+    program = work / "programs" / ("crustline-hub.exe" if IS_WINDOWS else "crustline-hub")
+    log = (work / "hub.log").open("w")
+    command = [program, "--listen", f"127.0.0.1:{HUB_PORT}"]
+    return subprocess.Popen(command, cwd=work, stdout=log, stderr=log)
+
+
+def install(work, *answers, expect=0):
+    """Runs the installer the way that the documentation shows."""
+    if IS_WINDOWS:
+        program = work / "site/install/crustline-setup-windows-x86_64.exe"
+        return run(program, "install", *answers, expect=expect)
+    script = f"curl -fsSL http://127.0.0.1:{FILE_PORT}/install/install.sh | sh -s -- install"
+    return run("sh", "-c", script + ' "$@"', "sh", *answers, expect=expect)
+
+
+def interactive_install(work):
+    """Answers the questions on a terminal. Returns the phrase and the output."""
+    import pty
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        script = f"curl -fsSL http://127.0.0.1:{FILE_PORT}/install/install.sh | sh"
+        os.execvp("sh", ["sh", "-c", script])
+    output, position = "", 0
+
+    def read_until(text):
+        nonlocal output, position
+        end = time.monotonic() + 90
+        while text not in output[position:]:
+            if time.monotonic() > end:
+                raise AssertionError(f"no question {text!r} in:\n{output}")
+            try:
+                output += os.read(terminal, 4096).decode().replace("\r\n", "\n")
+            except OSError:
+                raise AssertionError(f"ended before {text!r}:\n{output}") from None
+        position = output.index(text, position) + len(text)
+
+    def answer(question, text):
+        read_until(question)
+        os.write(terminal, f"{text}\n".encode())
+
+    answer("Is it the same? (yes/no): ", "yes")
+    answer("Name of your server: ", "Interactive")
+    answer("Number: ", "1")  # the game
+    answer("Public address or domain", "127.0.0.1")
+    answer("Port of the game server [27015]: ", "")
+    answer("How many players fit on it: ", "50")
+    answer("Number: ", "3")  # not one of the options
+    answer("Number: ", "1")  # public
+    answer("Number: ", "1")  # a new server
+    read_until("Recovery phrase:")
+    start = position
+    read_until("enter word ")
+    words = re.findall(r"\d+\. ([a-z]+)", output[start:position])
+    read_until(": ")
+    number = int(re.search(r"enter word (\d+): $", output)[1])
+    os.write(terminal, b"wrong\n")
+    answer(f"enter word {number}: ", words[number - 1])
+    read_until("crustline-setup update")
+    os.close(terminal)
+    check(os.waitpid(pid, 0)[1] in (0, 1), "the installer has ended")
+    return " ".join(words), output
+
+
+def server_id():
+    return re.search(r"ServerID:\s+(\w{64})", setup("status"))[1]
+
+
+def is_listed():
+    return re.search(rf":{HUB_PORT}: listed$", setup("status"), re.MULTILINE)
+
+
+def check_permissions():
+    identity = ROOT / "keys/server.identity"
+    if IS_WINDOWS:
+        rights = run("icacls", identity)
+        print(rights)
+        check(r"NT SERVICE\Crustline" in rights, "the service can read its key")
+        check("Users" not in rights and "Everyone" not in rights, "other users cannot")
+        return
+    user = ("setpriv", "--reuid=nobody", "--regid=nogroup", "--clear-groups")
+    run(*user, "cat", identity, expect=1)
+    check(True, "other users cannot read the key")
+    (process,) = run("pgrep", "-x", "crustd").split()
+    owner = run("ps", "-o", "user=", "-p", process).strip()
+    check(owner == "crustline", "the node runs under its own account")
+
+
+def crash():
+    """Ends the node without warning. Returns a function that finds a new one."""
+    if IS_WINDOWS:
+
+        def process():
+            listing = run("tasklist", "/fi", "imagename eq crustd.exe", "/fo", "csv", "/nh")
+            found = re.search(r'"crustd.exe","(\d+)"', listing)
+            return found and found[1]
+
+        old = process()
+        run("taskkill", "/f", "/pid", old)
+    else:
+
+        def process():
+            result = subprocess.run(["pgrep", "-x", "crustd"], capture_output=True, text=True)
+            return result.stdout.strip()
+
+        old = process()
+        run("kill", "-9", old)
+    return lambda: process() and process() != old
+
+
+def main():
+    work = Path(sys.argv[1]).resolve()
+    check(not ROOT.exists(), "the machine has no node yet")
+    text = (work / "distribution/distribution.toml").read_text()
+    repo_id = re.search(r'repo_id = "(\w+)"', text)[1]
+    serve_files(work / "site")
+    hub = start_hub(work)
+    phrase_file = work / "phrase.txt"
+    phrase_file.unlink(missing_ok=True)
+    answers = (
+        "--name", "Test server", "--game", "org.example.game", "--address", "127.0.0.1:27015",
+        "--max-players", 50, "--visibility", "public",
+    )  # fmt: skip
+    try:
+        output = install(work, *answers, expect=1)
+        check("--repo-id is needed" in output, "nothing is trusted without the RepoID")
+        output = install(work, "--repo-id", "0" * 64, *answers, expect=1)
+        check("differs from the expected" in output, "a wrong RepoID stops the installation")
+        output = install(work, "--repo-id", repo_id, *answers, expect=1)
+        check("--phrase-to is needed" in output, "the phrase is never lost")
+
+        output = install(work, "--repo-id", repo_id, *answers, "--phrase-to", phrase_file)
+        print(output)
+        check("TEST" in output, "a test version says so")
+        phrase = phrase_file.read_text().strip()
+        check(re.match(PHRASE, phrase) and phrase not in output, "the phrase is only in the file")
+        check(is_listed(), "the Hub lists the server")
+        check("1.0.0" in setup("status"), "the first release is installed")
+        first_id = server_id()
+        check_permissions()
+
+        check("http://127.0.0.1:" in setup("panel"), "the owner gets a link to the panel")
+
+        has_restarted = crash()
+        wait_for(has_restarted, "the node starts again after a crash")
+
+        output = install(work, "--repo-id", repo_id)
+        check(server_id() == first_id, "installing again keeps the server")
+
+        shutil.rmtree(work / "site/updates")
+        shutil.copytree(work / "second-release", work / "site/updates")
+        check("1.1.0 is available" in setup("update", "--check"), "the update is announced")
+        setup("update")
+        status = setup("status")
+        check("1.1.0" in status and "running" in status, "the second release runs")
+        check(server_id() == first_id, "the update keeps the server")
+        wait_for(is_listed, "the server is listed after the update")
+
+        check("Own Hub" not in setup("status"), "the Hub is off by default")
+        hub_phrase = work / "hub-phrase.txt"
+        hub_phrase.unlink(missing_ok=True)
+        setup("hub", "on", "--phrase-to", hub_phrase)
+        own = re.search(r"Own Hub:\s+(https://\S+)", setup("status"))[1]
+        client = work / "programs" / ("crustline.exe" if IS_WINDOWS else "crustline")
+
+        def own_hub_lists_it():
+            command = [client, "servers", "--network", "0011223344556677", "--hub", own]
+            result = subprocess.run(command, cwd=work, capture_output=True, text=True)
+            return first_id in result.stdout
+
+        wait_for(own_hub_lists_it, "the own Hub lists the server")
+        setup("hub", "off")
+        check("Own Hub" not in setup("status"), "the Hub is off again")
+
+        shutil.copy(SETUP, work / SETUP.name)
+        setup("uninstall")
+        wait_for(lambda: not SETUP.exists(), "the program is removed")
+        check((ROOT / "keys/server.identity").exists(), "the identity stays")
+        install(work, "--repo-id", repo_id)
+        check(server_id() == first_id, "installing after that brings the server back")
+
+        setup("uninstall", "--delete-data")
+        wait_for(lambda: not ROOT.exists(), "nothing is left")
+        # The new key has to be younger than the old one, counted in seconds.
+        time.sleep(1.1)
+        install(work, "--repo-id", repo_id, *answers, "--phrase-from", phrase_file)
+        check(server_id() == first_id, "the phrase alone brings the server back")
+        setup("uninstall", "--delete-data")
+        wait_for(lambda: not ROOT.exists(), "nothing is left again")
+
+        if not IS_WINDOWS:
+            phrase, output = interactive_install(work)
+            print(output)
+            check(len(phrase.split()) == 24, "the wizard shows the phrase")
+            check(is_listed(), "a server from the wizard is listed")
+            setup("uninstall", "--delete-data")
+    finally:
+        hub.kill()
+    print("All checks have passed.")
+
+
+if __name__ == "__main__":
+    main()

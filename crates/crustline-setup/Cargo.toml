@@ -1,0 +1,38 @@
+[package]
+name = "crustline-setup"
+description = "Installs a Crustline node as a service and looks after it"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+crust-updater = { path = "../crust-updater" }
+crustline-client = { path = "../crustline-client" }
+crustline-core = { path = "../crustline-core" }
+crustline-net = { path = "../crustline-net" }
+crustline-node = { path = "../crustline-node" }
+fs-err = "3"
+hex = "0.4.3"
+jiff = "1"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "time"] }
+toml = "1"
+url = { version = "2", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
+
+[build-dependencies]
+embed-manifest = "1.5.1"
+
+[dev-dependencies]
+tempfile = "3"
