@@ -1,0 +1,147 @@
+# Synchronization models
+
+Small executable models of the rules that Hubs use to synchronize. They check the *rules* on random adversarial histories, before any Hub exists.
+
+> [!NOTE]
+> These are not an implementation of Crustline. They say nothing about real networks, encoding, storage or performance. A clean run is evidence that short histories contain no counterexample. It is not a proof.
+
+| File | What it models |
+|---|---|
+| [`sync_model.py`](sync_model.py) | Acceptance rules: versions, delegations, expiry and clocks. Records are delivered in any order by an adversary. |
+| [`log_sync_model.py`](log_sync_model.py) | The delivery mechanism on top of those rules: change log, headers, cursors, cursor resets, crashes and conflict evidence. |
+| [`test_log_sync_model.py`](test_log_sync_model.py) | One named scenario per rule and per finding, and a check that both models make the same decisions. |
+
+Section numbers below and in the code refer to the architecture plan, revision 2.2.
+
+## The question
+
+Server announcements live for 15 minutes and are republished every 5. The plan proposes that Hubs never reconcile them regularly: an announcement travels through the change log, and a full list of headers is fetched only after a cursor reset. Section 4.8 makes this conditional on check K-6. This model is the first half of that check.
+
+**Answer.** Regular reconciliation can be dropped only if two rules are added, R1 and R2 below. With the rules exactly as written, records are lost. Two further problems, with conflict evidence, exist whether or not announcements are reconciled.
+
+## Properties
+
+| Code | Property | Source |
+|---|---|---|
+| **S1** | A Hub never holds a record that is invalid by its own clock | 4.9, safety |
+| **P1** | A Hub's version of a key never gets older | 4.9, monotonicity |
+| **P2** | A Hub never accepts a record signed under an older delegation than the newest it has accepted | 4.9a |
+| **L1** | After `d` rounds of synchronization, where `d` is the diameter of the network, every Hub holds the newest version or a newer one | 4.9, liveness |
+| **I1** | All Hubs reach the same identity state, including `disputed` | 3.8 |
+| **E1** | If one Hub can prove that a key was `equivocated`, every Hub can | 4.4, 4.8 |
+| **G1** | All Hubs keep the same conflict evidence, so their digests can match | 4.8 |
+
+L1 is reported separately for tombstones. It is checked only where the plan promises it: the record stays valid on every Hub, all clocks are within the 5-minute tolerance, the working key is not stolen, and nothing new is published. E1 and G1 use the same conditions.
+
+## Results
+
+100,000 histories per variant, starting from seed 1. A history can violate several properties.
+
+| Rules | L1 | L1, tombstone | E1 | G1 | I1 | S1, P1, P2 | Histories with a violation |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Plan with regular reconciliation | 0 | 0 | 2,280 | 6,312 | 0 | 0 | 6,426 |
+| **Plan** | 1,862 | 719 | 2,614 | 6,524 | 0 | 0 | 8,431 |
+| Plan + R1 | 10 | 4 | 2,192 | 6,257 | 0 | 0 | 6,374 |
+| Plan + R2 | 1,829 | 713 | 2,593 | 6,549 | 0 | 0 | 8,420 |
+| **Plan + R1 + R2** | 0 | 0 | 2,191 | 6,277 | 0 | 0 | 6,382 |
+| **Proposed** (R1 to R4) | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+To show that the checks can fail, one rule at a time is switched off in the "proposed" variant:
+
+| Proposed | L1 | L1, tombstone | E1 | G1 | I1 | S1, P1, P2 | Histories with a violation |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| without R1 | 1,869 | 696 | 536 | 515 | 0 | 0 | 2,446 |
+| without R2 | 15 | 5 | 8 | 7 | 0 | 0 | 25 |
+| without R3 | 0 | 0 | 2,214 | 2,301 | 0 | 0 | 2,410 |
+| without R4 | 0 | 0 | 0 | 4,360 | 0 | 0 | 4,360 |
+| without `request_equal_version` | 0 | 0 | 1,583 | 1,789 | 0 | 0 | 1,906 |
+| without `identity_by_generation` | 0 | 0 | 0 | 6,005 | 5,126 | 0 | 7,058 |
+| without `cursor_after_batch` | 1,832 | 747 | 531 | 493 | 0 | 0 | 2,718 |
+| without `evidence_in_heads` | 0 | 0 | 1,103 | 3,887 | 3,024 | 0 | 4,715 |
+| without `compaction_keeps_evidence` | 1 | 1 | 42 | 35 | 0 | 0 | 47 |
+| without `new_log_id_on_restart` | 71 | 24 | 23 | 22 | 0 | 0 | 100 |
+| without `head_before_reconcile` | 128 | 54 | 51 | 37 | 0 | 0 | 205 |
+| without `tombstones_in_heads` | 0 | 2,617 | 0 | 0 | 0 | 0 | 2,617 |
+| without `monotonic_time` | 109 | 38 | 231 | 231 | 0 | 42 | 394 |
+
+Every switched-off rule is detected. P2 is never violated here; `sync_model.py` shows that its check can fail.
+
+"Plan" is revision 2.2 without regular reconciliation of announcements. "Proposed" is the same with R1 to R4.
+
+How often the checks had something to check, in the "proposed" run: E1 after digests: 11172, E1 log only: 5450, G1: 23607, I1: 94792, L1 after digests: 52668, L1 log only: 25217.
+
+## Findings
+
+### R1. A record that is early for the receiver is lost
+
+A record may be up to 5 minutes ahead of a Hub's clock (V4). Suppose the author's clock is 5 minutes fast, Hub A is exact and Hub B is 2 minutes slow. All of them are within tolerance of true time. A accepts the record. B reads its header a minute later, refuses it as `future_ts`, and moves the cursor past it. Nothing brings the record back.
+
+The argument that a missed announcement is replaced by the next one does not help, because the next one is early by the same amount. In the test, B never shows the server in an hour of announcements. A lost tombstone leaves a deleted server listed until its last announcement expires.
+
+A record signed under a delegation that the Hub does not know yet is lost in the same way.
+
+**Proposed rule.**
+
+1. A header refused as `future_ts`, or for an unknown newer delegation, is stored with the cursor and requested again at the next poll. This continues until it is accepted, refused for good, or the neighbour answers "no". Headers more than `2Δ` ahead are not stored. Between Hubs within `Δ` of each other an honest record never is, so the list cannot be filled with records from the distant future.
+2. If the neighbour's clock is ahead by more than `Δ`, the cursor for that neighbour does not move.
+
+### R2. A crashed Hub skips what it lost
+
+Section 11.7 stores neighbour cursors in the file that is flushed at once, and records in the file that is flushed late. After a power loss, the cursors are ahead of the records. The Hub leaves `recovering` after reconciling with one neighbour, and goes on reading the others from the saved cursors. If the lost record is available only from another neighbour, it is not requested again.
+
+**Proposed rule.** A Hub that enters `recovering` discards its own cursors, not only its `log_id`.
+
+### R3. A newer version hides conflict evidence
+
+A header older than the known version is skipped, and an older body is refused as `stale`. A Hub that already has a newer version of the key therefore never learns about an earlier double signature. Servers republish every 5 minutes, so this is common. Regular reconciliation does not help, because it applies the same skipping rule.
+
+**Proposed rule.** Headers of conflict evidence carry a flag. A Hub without evidence for that key, or with evidence for an older version, requests them even if it has a newer version. `sync/fetch` answers with both records of the pair, and the pair is accepted as evidence without changing the current version.
+
+Evidence still passes full validation, so for announcements it can spread only until the records expire. If the mark matters for longer, it needs a different design.
+
+### R4. Three records of one version give different pairs
+
+A Hub keeps at most one pair of evidence per key. If three records share a version, the pair kept depends on the order of arrival. The mark is the same everywhere, but the hashes are not, so digests of long-lived records never match and Hubs keep comparing the same buckets.
+
+**Proposed rule.** Keep the pair for the newest conflicting version, and in it the two records with the smallest hashes. Do the same for delegations.
+
+### Ambiguities in the plan
+
+| Where | Problem | What the model does |
+|---|---|---|
+| 4.8, compaction | "The last entry for each key remains" removes one half of an evidence pair, which must stay in the log | Keeps the last entry per key, and both halves of a kept pair |
+| 3.8 and 4.5 | Two delegations of one generation conflict if the *keys* differ (3.8) or if the *content* differs (4.5) | Compares content |
+| 4.1 and 4.3 | Versions are compared lexicographically (4.1), but at equal times the *smaller* hash is newer (4.3) | Follows 4.3 |
+| 4.4 | No retention period is given for `equivocated` evidence | Keeps a pair while both records are valid |
+
+## How a history works
+
+Each history has 2 to 4 Hubs in a line, star, ring or triangle, one server identity, two announcement keys and one profile key.
+
+- **The owner** publishes, deletes, changes or revokes delegations, and sometimes signs two or three versions by mistake.
+- **The adversary** steals working keys, forges records, replays anything ever signed, and in some histories runs a neighbour that sends false headers.
+- **Hubs** crash and lose unflushed data, lose the whole database, are restored from backups, and have their clocks set back.
+- **The network** partitions, and any session can break or be interleaved with other events between its steps.
+
+Then the network heals and nothing new is published. Hubs run `d` rounds of log reading, `d` rounds of digests for long-lived records, and `d` more rounds of log reading. Where a variant reconciles announcements, it does so in every log round. L1 is checked after the first and the last stage. The first check applies only if all Hubs already agree on the identity.
+
+One unit of model time is a minute. Long periods are scaled down with their order kept: delegations live for 60 minutes instead of 400 days, and the log horizon is 30 minutes instead of 24 hours.
+
+### Not covered
+
+- Partial replication, where a Hub stores only some games.
+- Temporary refusals by local policy, such as a quota or a pending reachability check. A record refused this way and then skipped by the cursor is lost just as in R1.
+- Clocks set forward by mistake, several delegation slots, and root key rotation (profile B).
+- Traffic and delay. The second half of K-6 measures them on 10,000 records with real Hubs.
+
+## Running
+
+The models use only the Python standard library. They were run with Python 3.13.
+
+```bash
+python3 -m unittest discover -s model              # scenarios, about a second
+python3 model/log_sync_model.py                    # every variant, 20,000 histories each, about 3 minutes on 4 cores
+python3 model/log_sync_model.py --histories 100000 # the tables above, about 15 minutes
+python3 model/log_sync_model.py --only plan proposed
+python3 -I model/sync_model.py 100000 1            # the original acceptance model
+```
