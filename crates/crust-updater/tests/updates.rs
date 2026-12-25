@@ -23,16 +23,28 @@ fn version(text: &str) -> Version {
 
 struct Node {
     directory: TempDir,
+    stall_timeout: Duration,
 }
 
 impl Node {
     fn new() -> Self {
         let node = Self {
             directory: tempfile::tempdir().unwrap(),
+            // Long enough for a busy test machine. Nothing waits this long unless
+            // a source really stalls.
+            stall_timeout: Duration::from_secs(30),
         };
         let root = std::fs::read(fixtures().join("older/metadata/1.root.json")).unwrap();
         Updater::init(node.directory.path(), &root, &RepoId::of(&root)).unwrap();
         node
+    }
+
+    /// For tests in which a source stalls on purpose.
+    fn impatient() -> Self {
+        Self {
+            stall_timeout: Duration::from_secs(2),
+            ..Self::new()
+        }
     }
 
     fn updater(&self, sources: &[&Url]) -> Updater {
@@ -40,7 +52,7 @@ impl Node {
         Updater::open(self.directory.path(), sources)
             .unwrap()
             .platform("linux-x86_64")
-            .stall_timeout(Duration::from_millis(300))
+            .stall_timeout(self.stall_timeout)
     }
 
     async fn check(&self, sources: &[&Url]) -> Result<Report, Error> {
@@ -65,6 +77,8 @@ impl Node {
 async fn offered(fixture: &str) -> Vec<(String, ReleaseKind)> {
     let server = Server::honest(fixture).await;
     let report = Node::new().check(&[&server.url]).await.unwrap();
+    // Shown by the test runner if the test fails.
+    println!("refused channels: {:?}", report.rejected_channels);
     let releases = report.releases.iter();
     releases
         .map(|release| (release.version.to_string(), release.kind.clone()))
@@ -232,6 +246,7 @@ async fn endless_metadata_is_cut_off() {
         panic!("{:?}", report.sources);
     };
     assert!(reason.contains("more than the expected"), "{reason}");
+    assert_eq!(report.rejected_channels, []);
     assert_eq!(report.releases.len(), 2);
 }
 
@@ -273,7 +288,7 @@ async fn a_bad_file_is_never_installed() {
         (Behaviour::EndlessFiles, "more than the expected"),
     ] {
         let server = Server::start("newer", behaviour).await;
-        let node = Node::new();
+        let node = Node::impatient();
         let error = node.install(&[&server.url], None).await.unwrap_err();
         let Error::Download {
             version: v,
@@ -298,7 +313,7 @@ async fn takes_the_file_from_another_source_when_one_misbehaves() {
     ] {
         let bad = Server::start("newer", behaviour).await;
         let good = Server::honest("newer").await;
-        let node = Node::new();
+        let node = Node::impatient();
         node.install(&[&bad.url, &good.url], None).await.unwrap();
         assert!(bad.requested("/targets/"), "{behaviour:?}");
         assert_eq!(node.program("1.0.1").unwrap(), b"release 1.0.1\n");
