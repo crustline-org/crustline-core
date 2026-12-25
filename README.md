@@ -1,9 +1,9 @@
 <p>
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="docs/images/hero-light-phone.svg">
-  <source media="(max-width: 600px)" srcset="docs/images/hero-dark-phone.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.svg">
-  <img src="docs/images/hero-dark.svg" width="100%" alt="Crustline. Switch off our Hub. Your server stays on the list. Animation: a game server tells three independent Hubs about itself. Hub A is switched off, and players still see the server through Hubs B and C.">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/hero-dark-phone.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/hero-light-phone.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.svg">
+  <img src="docs/images/hero-light.svg" width="100%" alt="Crustline. Switch off our Hub. Your server stays on the list. Animation: a game server tells three independent Hubs about itself. Hub A is switched off, and players still see the server through Hubs B and C.">
 </picture>
 </p>
 
