@@ -141,7 +141,7 @@ G2 means that some Hubs keep serving conflict evidence that every Hub would now 
 | `serve_valid_evidence_only` | An evidence pair is kept until `ts + TTLmax + Δ`, but served only while both records are valid |
 | `defer_policy_refusals` | A record refused for now by a quota or a pending reachability check is remembered like an early one |
 
-`pending_first` is not in the plan yet. The model found it while checking the bounded list.
+The model found `pending_first` while checking the bounded list, and the plan has since adopted it. Requesting them after the log instead also gave no violations in 100,000 histories, as long as it happens while the cursor is held too.
 
 ## How a history works
 
