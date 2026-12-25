@@ -1,0 +1,77 @@
+# Builds the library for games and plays the test game with it.
+name: SDK
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/crustline-client/**
+      - crates/crustline-core/**
+      - crates/crustline-hub/**
+      - crates/crustline-net/**
+      - crates/crustline-node/**
+      - crates/crustline-sdk/**
+      - test-game/**
+      - tools/experiments/**
+      - Cargo.lock
+      - .github/workflows/sdk.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so that a new compiler release cannot fail an unrelated change.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  library:
+    name: C and C++ (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked -p crustline-sdk
+      - name: Use the library from C and C++
+        env:
+          LIBRARY: ${{ runner.os == 'Windows' && 'target/debug/crustline_sdk.dll.lib' || 'target/debug/libcrustline_sdk.so' }}
+          LD_LIBRARY_PATH: target/debug
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          flags="-Wall -Wextra -Werror -Icrates/crustline-sdk/include"
+          for language in c c++; do
+            clang -x $language $flags -D_CRT_SECURE_NO_WARNINGS \
+              crates/crustline-sdk/tests/smoke.c -x none "$LIBRARY" -o target/smoke.exe
+            target/smoke.exe
+          done
+      - name: Nothing else is exported
+        if: runner.os == 'Linux'
+        run: |
+          nm -D --defined-only target/debug/libcrustline_sdk.so | awk '{print $3}' > symbols
+          cat symbols
+          ! grep -v '^crust_' symbols
+
+  game:
+    name: Test game at all levels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: >
+          cargo build --locked -p crustline-sdk -p crustline-node -p crustline-hub
+          -p crustline-client
+      - run: make -C test-game
+      - run: python3 test-game/check.py target/debug

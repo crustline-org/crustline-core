@@ -107,7 +107,7 @@ E1, E2  passed: both Hubs list the server after 0.4 s
 E3      passed: the player signs in with a key
 E4      passed: same ServerID on a new machine from the phrase alone, all Hubs off
 E5      passed: signed in at the new address 0.3 s after the move
-E6      passed: a server published only at Hub A is listed by Hub B after 0.1 s
+E6      passed: a server published only at Hub A is listed by Hub B after 0.3 s
 E6      passed: Hub B is complete 0.2 s after an old copy was restored, and A follows it
 E9      passed: Hub A is switched off, and Hub B still lists every server
 E10     passed: saved address without Hubs, and a new server and a new player with Hub B alone
@@ -130,7 +130,7 @@ How much you get depends on your game:
 |---|---|---|
 | **open.mp** | Name and players are read from the game, nothing to install in it | With a [ready component](adapters/open-mp/README.md) |
 | **SA-MP** | The same way, but not yet tried with an original server | No |
-| **Any other** | With the name you give it | Through a [local web API](docs/local-api.md), from any language |
+| **Any other** | With the name you give it | Through a [C library](docs/sdk.md) or a [local web API](docs/local-api.md) |
 
 ## What is missing
 
@@ -151,7 +151,7 @@ And two things that Crustline does not do. It does not hide the address of a pub
 | You want to | Read |
 |---|---|
 | See what an installation will look like | [Install a node](docs/installation.md) |
-| Connect your own game | [Local API](docs/local-api.md) |
+| Connect your own game | [Library for games](docs/sdk.md) or [local API](docs/local-api.md) |
 | Run a Hub | [Crustline Hub](crates/crustline-hub/README.md) |
 | Know how it works and whom you trust with what | [Architecture](docs/architecture.md) |
 | Write your own implementation | [Specification](docs/spec/README.md) |

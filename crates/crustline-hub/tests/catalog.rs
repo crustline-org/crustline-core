@@ -14,6 +14,7 @@ fn listed(server: &Server, game: &str) -> Record {
         endpoints: Vec::new(),
         players: 0,
         max_players: 8,
+        compat: None,
     };
     let mut draft = server.draft(NOW, "");
     draft.tag = game.into();

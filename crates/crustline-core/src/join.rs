@@ -10,6 +10,10 @@
 //! 3. The player signs the same values with a key that only this server sees.
 //!
 //! Neither signature is valid for another server, connection or attempt.
+//!
+//! The same exchange also works inside an encrypted connection of a game, see
+//! [`Place::Game`]. Its signatures are of no use at the node, and the other way
+//! round.
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use hkdf::Hkdf;
@@ -23,18 +27,37 @@ use crate::signature;
 
 const NODE_LABEL: &[u8] = b"crustline/v1/endpoint\0";
 const PLAYER_LABEL: &[u8] = b"crustline/v1/join\0";
+const GAME_SERVER_LABEL: &[u8] = b"crustline/v1/game-endpoint\0";
+const GAME_PLAYER_LABEL: &[u8] = b"crustline/v1/game-join\0";
+const GAME_CHANNEL_LABEL: &[u8] = b"crustline/v1/game-channel\0";
 const PLAYER_KEY_LABEL: &[u8] = b"crustline/pid/v1";
+
+/// Which connection a sign-in belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The one between the player's program and the node.
+    Node,
+    /// The one between the game and the game server.
+    Game,
+}
+
+/// Names the connection of a game. `binding` is a secret that only the two ends
+/// of it can compute, such as keying material that TLS exports (RFC 5705).
+pub fn game_channel(binding: &[u8]) -> [u8; 32] {
+    Sha256::digest([GAME_CHANNEL_LABEL, binding].concat()).into()
+}
 
 /// One attempt to sign in, as both sides see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
+    pub place: Place,
     pub network: Network,
     pub server: SubjectId,
     pub client_nonce: [u8; 32],
     pub server_nonce: [u8; 32],
-    /// SHA-256 of the public key in the certificate of the node, in the form
-    /// of a `SubjectPublicKeyInfo`. Each side takes it from its own end of
-    /// the connection.
+    /// Names the connection. Each side takes it from its own end. For the
+    /// node, it is SHA-256 of the public key in its certificate, in the form of
+    /// a `SubjectPublicKeyInfo`. For a game, see [`game_channel`].
     pub channel: [u8; 32],
     /// When the node forgets the attempt, in Unix milliseconds.
     pub expires: u64,
@@ -42,24 +65,30 @@ pub struct Attempt {
 
 impl Attempt {
     pub fn sign_as_node(&self, key: &SigningKey) -> [u8; 64] {
-        key.sign(&self.message(NODE_LABEL, None)).to_bytes()
+        key.sign(&self.message(None)).to_bytes()
     }
 
     pub fn is_signed_by_node(&self, key: &[u8; 32], signature: &[u8; 64]) -> bool {
-        signature::verify(key, &self.message(NODE_LABEL, None), signature)
+        signature::verify(key, &self.message(None), signature)
     }
 
     pub fn sign_as_player(&self, key: &SigningKey) -> [u8; 64] {
         let player = key.verifying_key().to_bytes();
-        key.sign(&self.message(PLAYER_LABEL, Some(&player)))
-            .to_bytes()
+        key.sign(&self.message(Some(&player))).to_bytes()
     }
 
     pub fn is_signed_by_player(&self, player: &[u8; 32], signature: &[u8; 64]) -> bool {
-        signature::verify(player, &self.message(PLAYER_LABEL, Some(player)), signature)
+        signature::verify(player, &self.message(Some(player)), signature)
     }
 
-    fn message(&self, label: &[u8], player: Option<&[u8; 32]>) -> Vec<u8> {
+    /// What the player signs, or the server if there is no player.
+    fn message(&self, player: Option<&[u8; 32]>) -> Vec<u8> {
+        let label = match (self.place, player) {
+            (Place::Node, None) => NODE_LABEL,
+            (Place::Node, Some(_)) => PLAYER_LABEL,
+            (Place::Game, None) => GAME_SERVER_LABEL,
+            (Place::Game, Some(_)) => GAME_PLAYER_LABEL,
+        };
         let bytes = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
         let payload = cbor::encode(&Value::fields([
             (0, bytes(&self.network.0)),
@@ -91,6 +120,7 @@ mod tests {
 
     fn attempt() -> Attempt {
         Attempt {
+            place: Place::Node,
             network: Network([1; 8]),
             server: SubjectId([2; 32]),
             client_nonce: [3; 32],
@@ -110,7 +140,8 @@ mod tests {
         assert!(attempt().is_signed_by_player(&public, &player));
         assert!(!attempt().is_signed_by_node(&public, &player));
         assert!(!attempt().is_signed_by_player(&public, &node));
-        let changes: [fn(&mut Attempt); 6] = [
+        let changes: [fn(&mut Attempt); 7] = [
+            |attempt| attempt.place = Place::Game,
             |attempt| attempt.network.0[0] ^= 1,
             |attempt| attempt.server.0[0] ^= 1,
             |attempt| attempt.client_nonce[0] ^= 1,

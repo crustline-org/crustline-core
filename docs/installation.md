@@ -94,7 +94,7 @@ You decide during the installation when new versions are installed. The system l
 
 If you notice a problem later, go back with `crustline-setup update --previous`. `crustline-setup status` shows what is available, what it waits for and what has failed.
 
-To change your choice, edit `config/crustd.toml`. It applies from the next look for updates:
+To change your choice, open **Updates** in the owner panel, or edit `config/crustd.toml`. It applies from the next look for updates:
 
 ```toml
 [update]

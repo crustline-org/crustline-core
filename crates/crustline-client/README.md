@@ -21,6 +21,20 @@ A server chooses the addresses in its announcement, so `join` connects only to p
 
 A Hub cannot add a server that does not exist, change what a server says about itself, or hide a server that another Hub returns. Everything a server says about itself, such as its name and number of players, is only its own word.
 
+## Start a game
+
+```sh
+crustline launch --hub 'https://192.0.2.1:8443#<HubID>' --setup game.json <ServerID> -- ./game --its-options
+```
+
+signs in like `join`, checks that the game fits the server, and starts it. The game has to contain the [Crustline library](../../docs/sdk.md). It asks this program for tokens and proofs, for this server only, and never gets the secret. Other programs cannot ask, because only the game is told the password.
+
+| Option | Meaning |
+|---|---|
+| `--nickname NAME` | What to be called in the game |
+| `--setup FILE` | Comes with the game and [says what it is](../../docs/sdk.md#say-which-games-fit) |
+| `--accept-unknown` | Start even if it is not known whether the game fits the server |
+
 ## Finding Hubs
 
 One `--hub` is enough. The client finds others until it can ask three, or as many as `--ask` says, and remembers in `hubs.txt` those that have answered. From then on it works without `--hub`, even if the first Hub is gone.

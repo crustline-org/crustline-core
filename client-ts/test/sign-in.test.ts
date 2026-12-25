@@ -130,7 +130,7 @@ test("a replaced working key is refused by a player who knows the new one", asyn
   const [oldNode, newNode] = [await old.start(t), await restored.start(t)];
   const { identity } = await signIn(HOST, newNode.port, targetOf(restored), secret());
   await assert.rejects(signIn(HOST, oldNode.port, targetOf(old, identity), secret()), isImpostor("stale"));
-  // Without that knowledge the old key still works, as CRUST-5, section 7, says.
+  // Without that knowledge the old key still works, as CRUST-5, section 8, says.
   assert.equal((await signIn(HOST, oldNode.port, targetOf(old), secret())).isNew, true);
 });
 

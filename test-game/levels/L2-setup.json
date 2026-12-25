@@ -1,0 +1,23 @@
+{
+  "game": "org.example.arena",
+  "engine": "org.example.arena",
+  "protocol": {
+    "name": "arena-sealed",
+    "version": 2
+  },
+  "build": "1.0",
+  "components": {
+    "arena-client": "1.1.0"
+  },
+  "capabilities": [
+    "chat"
+  ],
+  "adapters": [
+    {
+      "id": "org.example.arena-sealed",
+      "api": 1,
+      "version": "1.1.0",
+      "publisher": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+    }
+  ]
+}

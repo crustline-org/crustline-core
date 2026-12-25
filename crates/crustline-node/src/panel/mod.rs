@@ -6,11 +6,13 @@
 //! - [`access`] decides who is the owner.
 //! - [`config`] changes the settings.
 //! - [`report`] describes the state of the node.
+//! - [`updates`] shows new versions and when they are installed.
 
 pub mod access;
 mod assets;
 pub mod config;
 pub mod report;
+pub mod updates;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -30,10 +32,11 @@ use tokio::net::TcpListener;
 use crate::accounts::Accounts;
 use crate::endpoint::Endpoint;
 use crate::hub_state::HubBoard;
-use crate::loopback::{bearer, local_host};
 use access::{Access, AccessFile};
 use config::{Config, Form, Refusal};
+use crustline_net::loopback::{bearer, local_host};
 use report::{BanView, Overview, PlayerView, Server};
+use updates::{Choice, Updates};
 
 const MAX_BODY: usize = 4096;
 const PAGE: usize = 50;
@@ -116,6 +119,7 @@ impl Panel {
             .route("/api/bans", get(bans).post(ban))
             .route("/api/bans/{player}", delete(lift_ban))
             .route("/api/settings", get(settings).put(change_settings))
+            .route("/api/updates", get(updates).put(choose_updates))
             .route("/api/session", delete(sign_out))
             .route_layer(from_fn_with_state(self.clone(), require_session));
         Router::new()
@@ -139,6 +143,20 @@ impl Panel {
                 .with_accounts(|accounts| action(accounts, now))
         };
         blocking(task).await
+    }
+
+    /// Works with the settings file, if there is one.
+    async fn with_settings<T: Send + 'static>(
+        self: Arc<Self>,
+        action: impl FnOnce(&Config) -> Result<T, Refusal> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let task = move || {
+            Ok(match &self.config {
+                Some(config) => action(config).map_err(Failure::from),
+                None => Err(NOT_INSTALLED),
+            })
+        };
+        blocking(task).await?
     }
 }
 
@@ -183,6 +201,16 @@ impl IntoResponse for Failure {
             }
         };
         (status, Json(Explanation { error })).into_response()
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Invalid(reason) => Self::Invalid(reason),
+            Refusal::Outdated => Self::Outdated,
+            Refusal::Internal(error) => Self::Internal(error),
+        }
     }
 }
 
@@ -283,11 +311,21 @@ async fn overview(State(panel): State<Arc<Panel>>) -> Result<Json<Overview>, Fai
         .with_accounts(|accounts, now| accounts.totals(now));
     let totals = totals.await?;
     let now = (panel.clock)();
+    let look = panel.clone();
+    let updates = blocking(move || {
+        let updates = look
+            .config
+            .as_ref()
+            .map(|config| Updates::load(&config.home));
+        Ok(updates::check(updates.unwrap_or(Ok(None)), now))
+    });
+    let updates = updates.await?;
     let hubs = panel.hubs.hubs();
     Ok(Json(Overview::new(
         &panel.server,
         &hubs,
         totals,
+        updates,
         panel.started,
         now,
     )))
@@ -402,8 +440,8 @@ const NOT_INSTALLED: Failure =
     Failure::Unknown("this node was started with options, so there is no settings file");
 
 async fn settings(State(panel): State<Arc<Panel>>) -> Result<Json<Form>, Failure> {
-    let task = move || panel.config.as_ref().map(Config::read).transpose();
-    blocking(task).await?.map(Json).ok_or(NOT_INSTALLED)
+    let read = |config: &Config| Ok(config.read()?);
+    panel.with_settings(read).await.map(Json)
 }
 
 /// Answers first and restarts the node afterwards.
@@ -412,21 +450,30 @@ async fn change_settings(
     body: Result<Json<Form>, JsonRejection>,
 ) -> Result<StatusCode, Failure> {
     let Json(form) = body?;
-    let task = move || {
-        let Some(config) = &panel.config else {
-            return Ok(Err(NOT_INSTALLED));
-        };
-        match config.write(&form) {
-            Ok(()) => {
-                config.changed.notify_one();
-                Ok(Ok(StatusCode::NO_CONTENT))
-            }
-            Err(Refusal::Invalid(reason)) => Ok(Err(Failure::Invalid(reason))),
-            Err(Refusal::Outdated) => Ok(Err(Failure::Outdated)),
-            Err(Refusal::Internal(error)) => Err(error),
-        }
+    let change = move |config: &Config| {
+        config.write(&form)?;
+        config.changed.notify_one();
+        Ok(StatusCode::NO_CONTENT)
     };
-    blocking(task).await?
+    panel.with_settings(change).await
+}
+
+async fn updates(State(panel): State<Arc<Panel>>) -> Result<Json<Updates>, Failure> {
+    let load = |config: &Config| Ok(Updates::load(&config.home)?);
+    let updates = panel.with_settings(load).await?;
+    updates.map(Json).ok_or(Failure::Unknown(
+        "the installer does not manage the versions of this node",
+    ))
+}
+
+async fn choose_updates(
+    State(panel): State<Arc<Panel>>,
+    body: Result<Json<Choice>, JsonRejection>,
+) -> Result<StatusCode, Failure> {
+    let Json(choice) = body?;
+    let save = move |config: &Config| choice.save(config);
+    panel.with_settings(save).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn parse_player(text: &str) -> Result<[u8; 32], Failure> {
