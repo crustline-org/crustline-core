@@ -9,7 +9,7 @@
 //! and has no update policy, data migration, installation journal or rollback.
 
 mod error;
-mod files;
+pub mod files;
 mod install;
 mod profile;
 mod release;
@@ -19,6 +19,7 @@ mod updater;
 
 pub use error::{Error, SourceStatus};
 pub use install::{Installed, fetch_verified};
+pub use profile::check_keys;
 pub use release::{Release, ReleaseKind};
 pub use source::{FetchError, Source};
 pub use updater::{RepoId, Report, Updater};

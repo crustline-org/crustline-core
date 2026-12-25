@@ -30,7 +30,9 @@ The node does not intercept or replace anything. A server can be in the engine's
 
 ```text
 CompatDescriptor {
-  game_id         : text                 game identifier in the publisher's namespace
+  game_id         : text, up to 64 bytes in UTF-8   game identifier in the publisher's namespace.
+                                         Compared byte by byte, without case folding or normalization.
+                                         In network records it is carried in the tag field (11.2), not in the body
   engine_id       : text                 identifier of the multiplayer engine
   mp_protocol     : { name: text, version: u32 | [min, max] }
   game_build      : [text]               acceptable game builds: exact identifiers or a range

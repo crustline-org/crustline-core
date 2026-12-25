@@ -1,17 +1,21 @@
-"""Key files used by the proof of concept.
+"""Keys of the people who sign.
 
-Private keys are plain PEM files, which is acceptable for test keys only. Real
-release keys are meant to live on hardware tokens and never to pass through here.
+A private key is either a plain PEM file, which is acceptable for tests only, or
+stays on a hardware token that is reached through PKCS#11, such as a YubiKey. A
+token is named by an address: `hsm:<key number>?label=<token label>`.
 """
 
 import json
 import os
 import re
+from getpass import getpass
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
-from securesystemslib.signer import CryptoSigner, Key, SSlibKey
+from securesystemslib.exceptions import UnsupportedLibraryError
+from securesystemslib.signer import CryptoSigner, HSMSigner, Key, Signer, SSlibKey
 
 from crust_release.errors import ReleaseError
 
@@ -19,6 +23,7 @@ ALGORITHMS = {
     "p256": CryptoSigner.generate_ecdsa,
     "ed25519": CryptoSigner.generate_ed25519,
 }
+HARDWARE_PREFIX = "hsm:"
 SCHEMES = {"ecdsa-sha2-nistp256", "ed25519"}
 
 # Shown to signers next to a key. TUF clients ignore fields they do not know.
@@ -47,12 +52,36 @@ def create_test_key(name: str, directory: Path, algorithm: str) -> Path:
         raise ReleaseError(f"{private_path} already exists") from None
     with os.fdopen(descriptor, "wb") as file:
         file.write(signer.private_bytes)
-    public = {"keyid": signer.public_key.keyid, "key": signer.public_key.to_dict()}
-    public_path.write_text(json.dumps(public, indent=2) + "\n")
+    _write_public_key(public_path, signer.public_key)
     return private_path
 
 
-def load_signer(path: Path) -> CryptoSigner:
+def import_public_key(name: str, directory: Path, address: str) -> Path:
+    """Write `<name>.pub.json` for a key on a token. The private key stays there."""
+    check_owner_name(name)
+    if not address.startswith(HARDWARE_PREFIX):
+        raise ReleaseError(f"expected the address of a token, such as hsm:2, got {address!r}")
+    path = directory / f"{name}.pub.json"
+    if path.exists():
+        raise ReleaseError(f"{path} already exists")
+    key = load_signer(address).public_key
+    directory.mkdir(parents=True, exist_ok=True)
+    _write_public_key(path, key)
+    return path
+
+
+def _write_public_key(path: Path, key: Key) -> None:
+    public = {"keyid": key.keyid, "key": key.to_dict()}
+    path.write_text(json.dumps(public, indent=2) + "\n")
+
+
+def load_signer(key: str) -> Signer:
+    """A signer for a private key file or for the address of a token."""
+    if key.startswith(HARDWARE_PREFIX):
+        signer = _load_hardware_signer(key)
+        check_key(signer.public_key, key)
+        return signer
+    path = Path(key)
     try:
         private_key = load_pem_private_key(path.read_bytes(), password=None)
         signer = CryptoSigner(private_key)
@@ -60,6 +89,33 @@ def load_signer(path: Path) -> CryptoSigner:
         raise ReleaseError(f"cannot read private key {path}: {error}") from error
     check_key(signer.public_key, str(path))
     return signer
+
+
+def _load_hardware_signer(address: str) -> HSMSigner:
+    entered: list[str] = []
+
+    def pin(_: str) -> str:
+        # Several roles are signed in a row. A wrong PIN is not tried again,
+        # because the first failure ends the program.
+        if not entered:
+            entered.append(getpass(f"PIN for {address}: "))
+        return entered[0]
+
+    try:
+        location = urlsplit(address)
+        number = int(location.path) if location.path else None
+        label = dict(parse_qsl(location.query)).get("label")
+        uri, public_key = HSMSigner.import_(number, label, pin)
+        return HSMSigner.from_priv_key_uri(uri, public_key, pin)
+    except UnsupportedLibraryError as error:
+        raise ReleaseError("install crust-release[hsm] to use hardware keys") from error
+    except Exception as error:  # The drivers of tokens raise errors of many kinds.
+        raise ReleaseError(f"cannot use the key {address}: {describe_error(error)}") from error
+
+
+def describe_error(error: BaseException) -> str:
+    """Token errors often have no text of their own, only a telling class name."""
+    return str(error) or type(error).__name__
 
 
 def load_public_key(path: Path, owner: str) -> Key:

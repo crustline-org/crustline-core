@@ -3,7 +3,7 @@
 Prepares, signs and publishes Crustline releases as [TUF](https://theupdateframework.io/) metadata. It works on local directories and needs no network, so a release does not depend on any hosting service.
 
 > [!WARNING]
-> **Proof of concept, for test keys only.** Private keys are plain files. Hardware keys are not supported yet, and no real release has been made with this tool.
+> **Proof of concept, for test keys only.** Hardware keys have been tried only with a software token, and no real release has been made with this tool.
 
 ## How a release is made
 
@@ -49,15 +49,18 @@ uv run crust-release publish $dirs --online-key demo/keys/online-1.pem
 uv run crust-release status $dirs
 ```
 
-`status` shows the release, and `demo/repo` can now be offered by any static file server.
+`status` shows the release, and `demo/repo` can now be offered by any static file server, or sent to Hubs with [`crust-offer`](../crates/crust-mirror/README.md).
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
 | `test-key` | Generate a P-256 or Ed25519 key pair for tests |
+| `import-key` | Read a public key from a [hardware token](#hardware-keys) |
 | `init` | Stage a new repository from a [profile](profiles/poc.toml) |
 | `add-release` | Stage files for a channel |
+| `change-keys` | Stage the keys and thresholds of a changed profile |
+| `renew` | Stage new versions of roles with a later expiry date |
 | `review` | Show what is staged and who has signed it |
 | `sign` | Review, optionally compare with your own build, and sign |
 | `merge` | Take over signatures from a copy of the staging directory |
@@ -77,6 +80,40 @@ uv run crust-release status $dirs
 | A key counts once, and its identifier must belong to it | A repeated key would lower the threshold |
 | Metadata of one role stays within 8192 bytes | Some networks stall a connection after a small amount of data |
 | `timestamp.json` is written last | Clients start from it, so they never see a half-published release |
+
+## Hardware keys
+
+A private key can stay on a token that offers PKCS#11, such as a YubiKey with a P-256 key in PIV slot 9c. Name the driver of the token, then use an address wherever a key file is expected:
+
+```sh
+export PYKCS11LIB=/usr/lib/x86_64-linux-gnu/libykcs11.so
+uv run --extra hsm crust-release import-key alice --out demo/keys --key hsm:2
+uv run --extra hsm crust-release sign $dirs --key hsm:2
+```
+
+The number is the PKCS#11 identifier of the key, and slot 9c is number 2. With several tokens connected, add the label of one: `"hsm:2?label=YubiKey+PIV+%23123"`, where `%23` stands for `#`. The tool asks for the PIN once per command and never repeats a wrong one.
+
+The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them.
+
+## Replacing keys
+
+Edit the profile, then stage the difference. Everything after that works as for a release:
+
+```sh
+uv run crust-release change-keys $dirs --profile demo/poc.toml
+```
+
+Only the roles that the change affects are staged, and the review shows who leaves and who joins. A new root needs enough signatures of the **previous** keys and of the **new** ones, so neither side can act alone. An online key is replaced the same way, and the next `publish` uses the new one. Nodes and Hubs follow the change by themselves, even from the very first root.
+
+If fewer than the required number of previous keys remain, the repository cannot be continued. Nodes then need a new RepoID from their operators.
+
+Offline metadata expires too, and nodes stop accepting releases when it does. Renew it in time:
+
+```sh
+uv run crust-release renew $dirs --role root --role targets --role stable --role stable-priority
+```
+
+`status` shows the expiry dates.
 
 ## Release descriptions
 
@@ -109,8 +146,7 @@ Keeping these fields out of the metadata leaves room for more releases. A releas
 
 ## Not included yet
 
-- hardware keys;
-- replacing keys or changing thresholds, and renewing root and targets metadata before they expire;
+- adding or removing channels;
 - requirements other than `min_secure_version`, such as database schema and protocol versions;
 - hashes of file fragments for resumable downloads.
 

@@ -66,7 +66,8 @@ The order in which records arrive does not affect the result: the function that 
 
 | Case | Condition | Action |
 |---|---|---|
-| Duplicate | `h(r) = hwm.h` | Nothing. Not written to the log. Response "already present" |
+| Duplicate | `h(r) = hwm.h` **and the record is stored** | Nothing. Not written to the log. Response "already present" |
+| Repeated acceptance | `h(r) = hwm.h`, but the record is not in `Store_H`: it was deleted under local policy or left the scope | The record is stored again and entered in the log. Otherwise a Hub that has returned a game to its scope could not obtain the current records |
 | Stale | `ver(r)` is lower than `hwm` by generation or by `ts` | Rejected with `stale`. Not stored |
 | Sequence conflict | The generation and `ts` are equal, `h(r) ≠ hwm.h` | The record with the lower hash is the current one. The subject receives the objective mark `equivocated`. One pair per key is kept as evidence under the rule below. Both records of the pair are entered in the log ([4.8](#48-synchronization-mechanisms)) |
 
@@ -229,7 +230,7 @@ The row remains conditional: the second half of K-6, a measurement on 10,000 rec
 | Temporary refusals under policy without step 6 | 2,400 |
 | Temporary refusals under policy with step 6 | 0 |
 
-Partial replication has not been modeled. It remains a condition of gate P0.
+Partial replication was modeled later; the result is below in this section. The digest buckets themselves, several slots and profile B have not been modeled: they remain a condition of gate P0.
 
 **Digest comparison.** For each pair (scope, type) of long-lived records, the records are distributed into 256 buckets by the first byte of `SHA-256(K)`. The digest of a bucket is the SHA-256 of the sorted list of pairs `(K, h)`. The receiver compares digests and requests the buckets that differ. A digest is an optimization: a false digest from a neighbor leads only to an extra or a missed download, never to accepting something invalid.
 
@@ -237,10 +238,21 @@ Partial replication has not been modeled. It remains a condition of gate P0.
 
 **Full and partial replication.** A Hub announces its scope in its record: `all` or a list of games. Scope is a class 2 rule.
 
-- Records with a game field belong to that game's scope.
-- Identity records are replicated for all subjects that have at least one record in the scope.
+- A record's scope is determined by its key: for `server.profile` and `server.announce` the game identifier is in `tag`. A deletion record has the same key and therefore the same scope.
+- When the game changes, the node publishes a deletion under the previous key and a new record under the new one. Otherwise a Hub with the previous game's scope would not learn that the server has left it, and the profile would stay in the catalog until its lifetime ends.
+- **Identity records are replicated in full, regardless of scope.** Every Hub stores and serves the inception, the current delegation and the revocations of all subjects it has learned about.
 - Records without a game (Hub announcements, statements, lists) form the common scope.
-- Digests are kept separately for each game, so a Hub with a partial scope compares itself with a full-scope Hub on the games they share.
+- Digests are kept separately for each game, so a Hub with a partial scope compares itself with a full-scope Hub on the games they share. Identity records are compared as a separate group of buckets, common to all.
+- When its own scope changes, a Hub resets its own cursors for all neighbors and breaks off open synchronization sessions. Otherwise records that were previously outside the scope would not be requested.
+
+**Correction after modeling partial replication.** Revision 2.1 replicated identity only for subjects that have a record in the scope. The model showed an error: a Hub that has accepted a key revocation deletes the subject's records ([4.5](#45-identity-records)), the subject drops out of the scope, and the revocation is no longer offered to neighbors. A neighbor continues to consider the stolen key valid. The result is from the report of the model's authors (the section on partial replication in the model's README), with 100,000 histories each, and was not rechecked in this document:
+
+| Variant | Histories with violations |
+|---|---|
+| The scope rules as worded before this change | 5,724, of which 4,998 because a revocation did not spread |
+| With four changes: the game in the key, identity in full, a cursor reset when the scope changes, a more precise definition of a duplicate ([4.4](#44-duplicates-and-sequence-conflicts)) | 0 |
+
+An "identity on request" variant was considered and rejected: it also gave no violations in the model, but comparing identity by buckets does not suit it, so a separate mechanism would be needed. The price of the decision taken: a Hub dedicated to certain games stores the identity records of all servers in the network. **[ASSUMPTION]**: this is on the order of a kilobyte per server. A Hub still has no records about players.
 
 ## 4.9 Convergence and acceptable divergence
 
@@ -281,7 +293,7 @@ The last three rows show that the check is sensitive: disabling each of the rule
 
 **What this proves and what it does not.** The absence of violations in 100,000 random histories is not a proof. It is evidence that the rules contain no errors reachable through the model's short histories. The model produced one substantive result: without rule A1, property P3 is violated, and the rule was added to [4.6](#46-expiry-deletion-and-tombstones) for exactly this reason. The first run also showed that Hubs differ in how they store delegations that have already expired within the `Δ` window. This does not affect the validity of records, and P3 compares only those that have not expired.
 
-Limitations of the model: one subject, one slot, three Hubs, no profile B, no partial replication, and no log with cursors. The formal verification in P0 (gate P0) must extend the model to these cases and repeat it independently of the document's authors.
+Limitations of the model: one subject, one slot, three Hubs, no profile B, no partial replication, and no log with cursors. The log with cursors and partial replication were later modeled separately ([4.8](#48-synchronization-mechanisms)). The formal verification in P0 (gate P0) must extend the model to these cases and repeat it independently of the document's authors.
 
 **When different catalogs are normal.** None of these cases is an error:
 
@@ -305,6 +317,7 @@ Limitations of the model: one subject, one slot, three Hubs, no profile B, no pa
 | Outdated backup | On loading, all expired records are deleted. All signatures are verified again. A new `log_id` is created. The Hub enters the `recovering` state. `t_max` is kept separately from the database and is not rolled back with it |
 | Long network partition | After the connection is restored, cursors are outdated, the neighbor answers `cursor_reset`, and a comparison is performed under [4.8](#48-synchronization-mechanisms): digests for long-lived records and a list of headers for short-lived ones. There is no separate mode |
 | Unclean Hub shutdown (power failure, crash) | A new `log_id` is created and the Hub enters the `recovering` state. Reason: the catalog file is written with deferred flushing ([11.7](11-protocols-and-data.md#117-hub-data-model)), and the last changes to `hwm`, `floor_H` and the log may not have reached the disk. Neighbors receive `cursor_reset` and compare again |
+| Change of the Hub's own scope | The Hub's own cursors for all neighbors are reset and open synchronization sessions are broken off ([4.8](#48-synchronization-mechanisms)). The `recovering` state is not required |
 | `recovering` state | The Hub reports it in the `info` response. The catalog is served with this mark. **On entering the state, the Hub resets its own cursors for all neighbors.** Reason: the cursors are stored in a file that is flushed to disk immediately, while the catalog is written with a delay ([11.7](11-protocols-and-data.md#117-hub-data-model)), so after a failure a cursor may be ahead of the catalog, and the missed records would never be requested. The state is cleared after the first full comparison with at least one neighbor: digest comparison for long-lived records and receipt of the header list for short-lived ones. **[ASSUMPTION]**: two are recommended |
 
 Why recovery is safe without the stored `hwm` and `floor_H`. After losing them, a Hub may temporarily accept from a lagging neighbor a stale version that has not yet expired, or a previous delegation that has not yet expired. In the `recovering` state, identity records are requested from neighbors before the subject's other records are accepted. The stale version will be replaced at the first comparison with any neighbor that has a newer version or a tombstone. Neighbors keep a tombstone until every older version has expired ([4.6](#46-expiry-deletion-and-tombstones)). The window in which a stale record is shown is therefore limited to the `recovering` state.

@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
+use crust_mirror::Mirror;
+use crust_updater::RepoId;
 use crustline_core::record::Network;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
 use crustline_hub::sync::pull;
-use crustline_net::hub::HubAddress;
+use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::server::{Limits, serve};
 use crustline_net::tls::Certificate;
@@ -70,6 +72,21 @@ struct RunOptions {
     /// Seconds between two synchronizations with the same Hub.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     sync_interval: u64,
+    /// Carry the signed updates of a repository, given by a file with its first
+    /// root and its RepoID. Can be repeated. The Hubs named with --peer are asked
+    /// for new releases, and anyone may offer them.
+    #[arg(long = "mirror", value_name = "ROOT_FILE=REPO_ID", value_parser = parse_mirror)]
+    mirrors: Vec<(PathBuf, RepoId)>,
+    /// Directory for the updates that this Hub carries.
+    #[arg(long, default_value = "mirror")]
+    mirror_data: PathBuf,
+}
+
+fn parse_mirror(text: &str) -> Result<(PathBuf, RepoId)> {
+    let (root, id) = text
+        .rsplit_once('=')
+        .context("expected ROOT_FILE=REPO_ID")?;
+    Ok((root.into(), id.parse().context("invalid RepoID")?))
 }
 
 const LIMITS: Limits = Limits {
@@ -112,6 +129,13 @@ async fn run(options: RunOptions) -> Result<()> {
     let network = identity.network();
     let store = Store::open(&options.database, network)?;
     let hub = Arc::new(Hub::new(store, system_clock));
+    let mut mirror = Mirror::new(&options.mirror_data);
+    for (root, id) in &options.mirrors {
+        let root =
+            std::fs::read(root).with_context(|| format!("cannot read {}", root.display()))?;
+        mirror.declare(&root, id).await?;
+    }
+    let mirror = Arc::new(mirror);
     let listener = TcpListener::bind(options.listen)
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
@@ -121,10 +145,12 @@ async fn run(options: RunOptions) -> Result<()> {
     let interval = Duration::from_secs(options.sync_interval);
     for address in options.peers {
         let name = address.to_string();
+        let (follower, hub_address) = (mirror.clone(), HubConnector::new(address.clone(), network));
+        tokio::spawn(async move { follower.follow(&hub_address, interval).await });
         let peer = HttpPeer::new(address, network);
         tokio::spawn(pull_regularly(hub.clone(), name, peer, network, interval));
     }
-    let app = router(hub.clone());
+    let app = router(hub.clone()).merge(crust_mirror::router(mirror));
     if options.plain_http {
         println!("listening on http://{address}");
         axum::serve(listener, app)
