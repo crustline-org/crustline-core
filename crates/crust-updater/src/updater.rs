@@ -8,8 +8,8 @@ use fs_err as fs;
 use jiff::Timestamp;
 use semver::Version;
 use sha2::{Digest, Sha256};
-use url::Url;
 
+use crate::address::{Address, Origin};
 use crate::error::{Error, SourceStatus};
 use crate::files::write_atomically;
 use crate::install::{Installation, Installed, fetch_verified};
@@ -48,7 +48,7 @@ impl FromStr for RepoId {
 /// What the sources offer, after verification.
 #[derive(Debug)]
 pub struct Report {
-    pub sources: Vec<(Url, SourceStatus)>,
+    pub sources: Vec<(Address, SourceStatus)>,
     /// Releases for this platform, newest first.
     pub releases: Vec<Release>,
     /// Channels whose metadata was refused, with the reason. A fault in one
@@ -63,7 +63,7 @@ pub struct Report {
 #[derive(Debug)]
 pub struct Updater {
     root: PathBuf,
-    sources: Vec<Url>,
+    sources: Vec<Origin>,
     platform: String,
     stall_timeout: Option<Duration>,
     _lock: fs::File,
@@ -97,13 +97,13 @@ impl Updater {
     }
 
     /// Opens an initialized directory. Sources are tried in the given order.
-    pub fn open(root: &Path, sources: Vec<Url>) -> Result<Self, Error> {
+    pub fn open(root: &Path, sources: Vec<Address>) -> Result<Self, Error> {
         if !first_root_path(root).exists() {
             return Err(Error::NotInitialized(root.to_owned()));
         }
         Ok(Self {
             root: root.to_owned(),
-            sources,
+            sources: sources.into_iter().map(Origin::new).collect(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             stall_timeout: None,
             _lock: lock(root)?,
@@ -141,8 +141,9 @@ impl Updater {
     pub async fn check(&self, now: Timestamp) -> Result<Report, Error> {
         let mut statuses = Vec::new();
         let mut clients: Vec<(usize, u64, Client)> = Vec::new();
-        for (index, url) in self.sources.iter().enumerate() {
-            let status = match self.refresh_from(url, now).await {
+        let repository = self.repo_id()?;
+        for (index, origin) in self.sources.iter().enumerate() {
+            let status = match self.refresh_from(origin, &repository, now).await {
                 Ok((version, client)) => {
                     clients.push((index, version, client));
                     SourceStatus::Current
@@ -150,7 +151,7 @@ impl Updater {
                 Err(TufError::Source(status)) => status,
                 Err(TufError::Store(error)) => return Err(error.into()),
             };
-            statuses.push((url.clone(), status));
+            statuses.push((origin.address.clone(), status));
         }
 
         // A source may have been current only until a later one was asked.
@@ -226,8 +227,8 @@ impl Updater {
             .partition(|(_, status)| *status == SourceStatus::Current);
         let installation = self.installation();
         let mut attempts = Vec::new();
-        for (url, _) in current.into_iter().chain(others) {
-            let result = match self.source(url) {
+        for (address, _) in current.into_iter().chain(others) {
+            let result = match self.source(address).await {
                 Ok(source) => installation.download(&source, &release.target).await,
                 Err(reason) => Err(reason),
             };
@@ -236,7 +237,7 @@ impl Updater {
                     installation.activate(version, file)?;
                     return Ok(Installed::New(version.clone()));
                 }
-                Err(reason) => attempts.push((url.clone(), reason)),
+                Err(reason) => attempts.push((address.clone(), reason)),
             }
         }
         Err(Error::Download {
@@ -245,10 +246,14 @@ impl Updater {
         })
     }
 
-    async fn refresh_from(&self, url: &Url, now: Timestamp) -> Result<(u64, Client), TufError> {
-        let source = self
-            .source(url)
-            .map_err(|reason| TufError::Source(SourceStatus::Unreachable(reason)))?;
+    async fn refresh_from(
+        &self,
+        origin: &Origin,
+        repository: &RepoId,
+        now: Timestamp,
+    ) -> Result<(u64, Client), TufError> {
+        let source = origin.connect(repository).await.map_err(TufError::Source)?;
+        let source = self.with_limits(source);
         let mut client = Client::open(&metadata_dir(&self.root), source, Some(MAX_METADATA_BYTES))?;
         client.refresh(now).await?;
         check_keys(&client.role_keys()).map_err(TufError::Source)?;
@@ -315,7 +320,7 @@ impl Updater {
     async fn fetch_description(
         &self,
         target: &Target,
-        sources: &mut [(Url, SourceStatus)],
+        sources: &mut [(Address, SourceStatus)],
     ) -> Result<Vec<u8>, String> {
         if target.length > MAX_DESCRIPTION_BYTES {
             return Err(format!(
@@ -328,9 +333,9 @@ impl Updater {
                 matches!(status, SourceStatus::Current | SourceStatus::Incomplete(_))
             })
             .partition(|(_, status)| *status == SourceStatus::Current);
-        for (url, status) in current.into_iter().chain(incomplete) {
+        for (address, status) in current.into_iter().chain(incomplete) {
             let mut content = Vec::new();
-            let result = match self.source(url) {
+            let result = match self.source(address).await {
                 Ok(source) => fetch_verified(&source, target, &mut content).await,
                 Err(reason) => Err(reason),
             };
@@ -344,12 +349,26 @@ impl Updater {
         Err("no source delivers its description".to_owned())
     }
 
-    fn source(&self, url: &Url) -> Result<Source, String> {
-        let source = Source::new(url).map_err(|error| error.to_string())?;
-        Ok(match self.stall_timeout {
+    /// The source at an address from a report, with the connection that was made
+    /// for the report if it is still there.
+    async fn source(&self, address: &Address) -> Result<Source, String> {
+        let origin = self
+            .sources
+            .iter()
+            .find(|origin| origin.address == *address);
+        let origin = origin.ok_or("it is not a source of this updater")?;
+        let repository = self.repo_id().map_err(|error| error.to_string())?;
+        let source = origin.source(&repository).await;
+        source
+            .map(|source| self.with_limits(source))
+            .map_err(|status| status.to_string())
+    }
+
+    fn with_limits(&self, source: Source) -> Source {
+        match self.stall_timeout {
             Some(limit) => source.stall_timeout(limit),
             None => source,
-        })
+        }
     }
 
     fn installation(&self) -> Installation<'_> {
