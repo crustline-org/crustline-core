@@ -1,6 +1,6 @@
 [package]
 name = "crustline-sync-cost"
-description = "Measures the traffic and delay of synchronization between two Hubs"
+description = "Measures the traffic and delay of synchronization between Hubs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,4 +17,4 @@ crustline-hub = { path = "../../crates/crustline-hub" }
 crustline-net = { path = "../../crates/crustline-net" }
 ed25519-dalek = "3.0.0"
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

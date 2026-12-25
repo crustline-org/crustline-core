@@ -1,36 +1,115 @@
 # Synchronization cost
 
-Measures the traffic and the delay of [synchronization](../../docs/plan/04-synchronization.md#48-synchronization-mechanisms) between two Hubs with 10,000 servers. This is the second half of check K-6 of the [roadmap](../../docs/plan/15-roadmap.md).
+Measures the traffic and the delay of [synchronization](../../docs/plan/04-synchronization.md#48-synchronization-mechanisms) between real Hubs with 10,000 servers. This is the second half of check K-6 of the [roadmap](../../docs/plan/15-roadmap.md). The first half is the [model](../../model/README.md) of the rules.
+
+**Answer to K-6.** Hubs do not need to compare announcements regularly. With the change log alone, all Hubs converged after a break and after a crash, nothing was lost, and records arrived as fast as with regular comparisons. The comparisons added about 30% traffic and made the slowest records later.
 
 ```sh
 cargo build --release --workspace
+
+# Two methods side by side, about 35 minutes in real time.
+target/release/crustline-sync-cost target/release/crustline-hub methods
+
+# The same in 40 seconds with 600 servers. Shows only whether the Hubs converge.
+target/release/crustline-sync-cost target/release/crustline-hub methods --quick
+
+# What single events cost, about 20 seconds.
 target/release/crustline-sync-cost target/release/crustline-hub
 ```
 
-The tool starts two Hubs as separate processes. The second one reads the first one every second through a proxy that counts bytes. At the end, the tool compares the headers of all records in both Hubs and fails if they differ.
+The Hubs run as separate processes and read each other through proxies that count bytes. The proxies can also delay the bytes and break the connection. The tool fails if records are lost or if the Hubs end up with different records.
 
-## Results
+## Two methods
 
-One run on 2026-12-25, both Hubs on one Linux machine. The records take 8.80 MB: 10,000 inceptions, 10,000 delegations and 10,000 announcements with a body of about 250 bytes. Bytes include HTTP but not TCP, and there is no compression and no TLS.
+The plan drops the regular comparison of server announcements on the condition that K-6 finds no harm in it. The tool therefore runs two sets of Hubs at the same time and publishes the same records to both:
+
+| Method | How announcements travel |
+|---|---|
+| Log only | Through the change log. All headers are compared only after a cursor reset |
+| Log and comparison | The same, and every link also compares all headers every 10 minutes |
+
+Each set is a chain of three Hubs, A - B - C, in which neighbours read each other every 60 seconds. Every link has a round trip of 100 ms. Each server publishes to one Hub and renews its announcement every 5 minutes, as in the plan.
+
+| Minutes | What happens |
+|---|---|
+| 0 to 5 | All servers announce themselves for the first time |
+| 5 to 15 | Steady state |
+| 15 to 25 | The connection between B and C is broken. Servers keep publishing on both sides |
+| 22 | Published to C only: 100 servers of A move to C with a new key delegation, 100 servers of C withdraw their announcement, and 100 servers of A sign two different announcements for one moment, followed by a newer one that all Hubs get |
+| 25 to 28 | The connection is back. Then the tool checks that every Hub has the proof of all 100 contradictions |
+| 28 to 30 | C is killed and stays down. Its servers publish to B |
+| 30 to 33 | C is back |
+| 33 to 36 | Nothing is published. Then the tool compares the Hubs with each other and with what was published |
+
+### Results
+
+One run on 2026-12-25 on one Linux machine with 4 processors. 76,180 records were published to each set of Hubs.
+
+| Steady state | Log only | Log and comparison |
+|---|---:|---:|
+| Traffic per link and minute | 727 kB | 943 kB |
+| Delay to a neighbour, median | 27.8 s | 28.5 s |
+| Delay to a neighbour, 95% | 52.7 s | 55.6 s |
+| Delay to a neighbour, longest | 56.8 s | 75.4 s |
+| Delay over two links, median | 58.2 s | 57.9 s |
+| Delay over two links, 95% | 91.3 s | 94.2 s |
+| Delay over two links, longest | 97.4 s | 113.1 s |
+
+| After an interruption | Log only | Log and comparison |
+|---|---:|---:|
+| Everything missed has arrived, after a break of 10 minutes | 72.0 s | 73.8 s |
+| Everything missed has arrived, after a crash and 2 minutes of absence | 60.9 s | 61.1 s |
+| Traffic between B and C in the 3 minutes after the break | 10.33 MB | 12.98 MB |
+| Traffic between B and C in the 3 minutes after the crash | 12.25 MB | 14.53 MB |
+
+| Property ([4.9](../../docs/plan/04-synchronization.md#49-convergence-and-acceptable-divergence)) | Log only | Log and comparison |
+|---|---|---|
+| All three Hubs hold the same records at the end | yes | yes |
+| Every current record arrived, including withdrawals and new delegations | yes | yes |
+| Every Hub has the proof of all contradictions 3 minutes after the break | yes | yes |
+| Times a Hub went back to an older version | 0 | 0 |
+
+### What follows
+
+- **The regular comparison found nothing to repair.** Its only effects were more traffic and, while a comparison was running, a later reading of the log. One comparison takes about 200 requests one after another, which is some 20 seconds on this link.
+- **The delay is mostly the wait for the next reading.** Half of the 60 seconds between two readings is the median for each link.
+- **A crash still causes full comparisons, as the plan demands.** The returning Hub compares itself with its neighbour. The neighbour then compares itself twice, because the Hub starts a new log when it starts and another one when it has recovered.
+
+
+### Does the tool notice errors?
+
+It was tried with two Hubs that were broken on purpose, in the quick variant. Both were rejected:
+
+| Broken rule | Found |
+|---|---|
+| Evidence of a contradiction is not requested if a newer version is known | All contradictions missing in A and B, with both methods. A regular comparison does not repair this |
+| The log leaves out one announcement in 97 | Lost records with both methods. The regular comparison repaired most of them, but not those lost after the last comparison |
+
+## Single events between two Hubs
+
+One run on 2026-12-25, both Hubs on one Linux machine. The records take 8.96 MB: 10,000 inceptions, 10,000 delegations and 10,000 announcements with a body of about 250 bytes. Bytes include HTTP but not TCP, and there is no compression and no TLS.
 
 | Event | Time | Received | Sent |
 |---|---|---|---|
-| First comparison, everything is missing | 3.1 s | 11.00 MB | 752 kB |
-| Ten readings without changes | 10.0 s | 1470 B | 1200 B |
-| One minute of new announcements, with publishing | 0.7 s | 1.08 MB | 76 kB |
-| List of all headers, nothing is missing | 0.1 s | 2.07 MB | 18 kB |
-| Return after a crash, a minute missed | 0.4 s | 2.94 MB | 92 kB |
+| First comparison, everything is missing | 3.3 s | 11.32 MB | 752 kB |
+| Ten readings without changes | 10.0 s | 1470 B | 1220 B |
+| One minute of new announcements, with publishing | 0.8 s | 1.14 MB | 76 kB |
+| List of all headers, nothing is missing | 0.1 s | 2.23 MB | 18 kB |
+| Return after a crash, a minute missed | 0.6 s | 3.13 MB | 92 kB |
 
 One minute of announcements means 2,000 of them, because each server renews its announcement every 5 minutes and the plan reads the log every 60 seconds.
 
-## What follows
+### What follows
 
 - **The Hubs converge without a regular comparison of announcements,** also after the second Hub was stopped without warning and missed changes.
 - **Constant traffic is about 1.2 MB per minute for each neighbour that is read,** or 150 kbit/s, if every announcement comes from that neighbour. Announcements that are already known cost only their header.
 - **A regular comparison would be cheap as well.** Reading the list of all headers every 10 minutes adds about 2 MB to about 12 MB. It is unnecessary rather than too expensive.
 
-## Limits of the measurement
+## Limits of the measurements
 
-- The delay does not include a real network. Requests follow one after another, so the distance matters: a minute of announcements takes about 60 round trips, which is 6 seconds at 100 ms each. The first comparison takes about 600 round trips, or a minute.
+- The comparison lists all headers. The plan would compare digests of buckets first. That saves little for announcements, because a fifth of them changes every minute.
+- The break and the crash happened once, with three Hubs and clocks that agree. Random histories with wrong clocks and lost writes are covered by the [model](../../model/README.md).
+- TLS is not measured.
+- The measurements of single events do not include a network delay. Requests follow one after another, so the distance matters: a minute of announcements takes about 60 round trips, which is 6 seconds at 100 ms each. The first comparison takes about 600 round trips, or a minute.
 - The digests that the plan describes for long-lived records are not implemented. The Hub reads the full list of headers instead, but only when the log cannot be continued.
-- The second Hub was killed as a process. A power failure can also lose data that the operating system has not written yet.
+- The Hubs were killed as processes. A power failure can also lose data that the operating system has not written yet.
