@@ -92,6 +92,7 @@ The next milestone is a small proof of concept on real machines, meant to test t
 |---|---|
 | [Architecture](docs/architecture.md) | Components, identity, synchronization, sign-in, updates and known limits |
 | [Architecture plan](docs/plan/README.md) | The full plan: decisions, reasons, tests, gates and open questions |
+| [Connect your game](docs/sdk.md) | The library for games and engines, with a C interface |
 | [Technology](docs/technology.md) | Technology choices, reasons, risks and open checks |
 | [Roadmap](docs/roadmap.md) | Proof of concept, MVP slices and later stages |
 | [Specification](docs/spec/README.md) | Planned protocol documents, CRUST-1 to CRUST-10 |
@@ -101,4 +102,4 @@ The [documentation index](docs/README.md) lists what is still to come.
 
 ## License
 
-The node and Hub are licensed under the [Apache License 2.0](LICENSE). The SDK will be available under MIT or Apache-2.0, the protocol specification is under CC BY 4.0, and everything else in this repository is under Apache-2.0. See [Licensing](LICENSING.md) for details.
+The node and Hub are licensed under the [Apache License 2.0](LICENSE). The [library for games](docs/sdk.md) is available under MIT or Apache-2.0, the protocol specification is under CC BY 4.0, and everything else in this repository is under Apache-2.0. See [Licensing](LICENSING.md) for details.

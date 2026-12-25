@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crustline_core::identity::{ENDPOINT, RootKeys};
-use crustline_core::join::{Attempt, Place, player_key};
+use crustline_core::join::{Attempt, Place, game_channel, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
@@ -172,6 +172,7 @@ fn records() {
 struct JoinFile {
     player_keys: Vec<PlayerKeyCase>,
     attempts: Vec<AttemptCase>,
+    game_attempts: Vec<AttemptCase>,
     node_keys: Vec<NodeKeyCase>,
 }
 
@@ -188,6 +189,8 @@ struct AttemptCase {
     server_id: String,
     client_nonce: String,
     server_nonce: String,
+    /// Only for a game.
+    binding: Option<String>,
     channel: String,
     expires: String,
     node_seed: String,
@@ -212,14 +215,20 @@ struct NodeKeyCase {
 fn sign_in_messages() {
     let file: JoinFile = load("join.json");
     assert!(!file.player_keys.is_empty() && !file.attempts.is_empty());
+    assert!(!file.game_attempts.is_empty());
     for case in &file.player_keys {
         let secret = Entropy::new(array(&case.secret));
         let key = player_key(&secret, SubjectId(array(&case.server_id)));
         assert_eq!(hex::encode(key.to_bytes()), case.seed);
     }
-    for case in &file.attempts {
+    let at_node = file.attempts.iter().map(|case| (Place::Node, case));
+    let in_game = file.game_attempts.iter().map(|case| (Place::Game, case));
+    for (place, case) in at_node.chain(in_game) {
+        if let Some(binding) = &case.binding {
+            assert_eq!(game_channel(&bytes(binding)), array(&case.channel));
+        }
         let attempt = Attempt {
-            place: Place::Node,
+            place,
             network: Network(array(&case.net)),
             server: SubjectId(array(&case.server_id)),
             client_nonce: array(&case.client_nonce),

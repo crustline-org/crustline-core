@@ -732,6 +732,24 @@ def join_vectors():
             "player_signature": seal(player, by_player, b"crustline/v1/join\0").hex(),
         })  # fmt: skip
 
+    game_attempts = []
+    for expires, size in [(0, 16), (NOW + 30_000, 32), (2**64 - 1, 1024)]:
+        nonces = [hashlib.sha256(b"%s game nonce %d" % (side, size)).digest() for side in (b"client", b"server")]
+        binding = bytes(i * 7 % 256 for i in range(size))
+        channel = hashlib.sha256(b"crustline/v1/game-channel\0" + binding).digest()
+        player = player_key(secrets[1], server.id)
+        public_key = bytes(player.verify_key)
+        fields = {0: NET, 1: server.id, 2: nonces[0], 3: nonces[1], 4: channel, 5: expires}
+        by_node, by_player = cbor(fields | {6: None}), cbor(fields | {6: public_key})
+        game_attempts.append({
+            "net": NET.hex(), "server_id": server.id.hex(), "client_nonce": nonces[0].hex(),
+            "server_nonce": nonces[1].hex(), "binding": binding.hex(), "channel": channel.hex(),
+            "expires": str(expires), "node_seed": bytes(node).hex(),
+            "node_signature": seal(node, by_node, b"crustline/v1/game-endpoint\0").hex(),
+            "player_seed": bytes(player).hex(),
+            "player_signature": seal(player, by_player, b"crustline/v1/game-join\0").hex(),
+        })  # fmt: skip
+
     replacement = SigningKey(hashlib.sha256(b"crustline vector new node").digest())
     caps = ("announce", "endpoint")
 
@@ -782,7 +800,7 @@ def join_vectors():
     delegated("begins one second later than permitted", "future_ts", node, start=soon + 1)
     delegated("revoked and at its end", "expired", None, end=NOW // 1000 - 1)
     delegated("signed by a stranger", "bad_signature", node, signer=other.root)
-    return {"player_keys": player_keys, "attempts": attempts, "node_keys": cases}
+    return {"player_keys": player_keys, "attempts": attempts, "game_attempts": game_attempts, "node_keys": cases}
 
 
 def write(folder, name, content):

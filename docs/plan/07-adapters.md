@@ -134,6 +134,19 @@ crust_identity_*                                 only for the launcher or the si
                                                  These calls are not available in the game process
 ```
 
+**Differences in the implementation (slice V5).** The [guide for developers](../sdk.md) describes what exists.
+
+| Plan | Implementation | Reason |
+|---|---|---|
+| `crust_set_compat`, `PUT compat` | A field `compat` of the status | The status is repeated all the time, so a restarted node learns both at once |
+| `crust_discover`, `crust_resolve`, `crust_check_compat`, `crust_join_*` in the library | The client does this and then starts the game: `crustline launch` | Verifying records needs all of the client. The library stays small and has no code that needs updates when the protocol changes. A server browser inside the game can be added later |
+| `conn` in `crust_auth_*` | The binding of the connection | The library knows nothing about the connections of the game |
+| Unix socket and named pipe | Only loopback with a token | Every engine can use it. The other two can be added without a change of the interface |
+| `identity/confirm`, `merge/resolve`, namespaces, role hints | Not included | They belong to identity mapping, which does not exist yet |
+| An adapter's own comparison function ([7.3](#73-compatibility-descriptor), rule 2) | Not included, so nothing can relax the result | No adapter needs one yet |
+| Adapters and the library with their own update repository (R3-10) | Not included | An embedded library is updated together with its game |
+| The library is called `libcrustline` | `libcrustline_sdk` | On Windows, the client is `crustline.exe`, and both would claim the same names for debugging files |
+
 **Rules of revision 2.2 (`tech/01-language-sdk.md`, 5.4 and 5.5).**
 
 | Rule | Reason | Due |

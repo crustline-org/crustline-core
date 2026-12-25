@@ -2,7 +2,7 @@
 
 `crustd` runs beside your game server. Through the local API, the game server lets signed-in players in, hears of bans, and tells the node how many people are playing. It is plain HTTP with JSON on the same machine, so any language that can send a web request will do. For open.mp there is a [ready component](../adapters/open-mp/README.md).
 
-For C, C++ and engines that load native libraries, a small library over this API is in progress.
+For C, C++ and engines that load native libraries, there is a [library](sdk.md) that does all of this for you.
 
 > [!IMPORTANT]
 > There is no public release yet, and details may still change.
@@ -65,6 +65,29 @@ When the player leaves, send `{"player": "3f1c…a90e"}` to `/local/v1/session/e
 > [!WARNING]
 > **Whoever shows the token first is taken for the player.** If your engine sends it over an unencrypted connection, somebody on the way can steal it. The short lifetime and single use limit this but do not prevent it.
 
+### Without a token
+
+If the game has its own encrypted connection, the player can sign in inside it. Then there is nothing to steal. The [guide for the library](sdk.md#sign-in-inside-your-connection-l2) explains the exchange. These are the requests behind it:
+
+1. The player's game sends a random `client_nonce`. Pass it on with the `binding`, which both ends of the connection compute and nobody else knows:
+
+```http
+POST /local/v1/auth/begin
+
+{"client_nonce": "<64 hexadecimal digits>", "binding": "<32 to 2048 hexadecimal digits>"}
+```
+
+2. Send the whole answer to the player's game. It has `server_nonce`, `expires`, `identity` and `signature`.
+3. The player's game answers with a proof. Pass it on within 30 seconds:
+
+```http
+POST /local/v1/auth/finish
+
+{"server_nonce": "…", "player": "3f1c…a90e", "signature": "…", "nickname": "Alice"}
+```
+
+The answer is the same as for a token. [CRUST-5](spec/crust-5-sign-in.md#7-sign-in-inside-the-connection-of-a-game) defines the values.
+
 ## Remove banned players
 
 The owner bans players in the panel. A banned player cannot sign in or use a token any more. To remove somebody who is already playing, your game server asks for events all the time:
@@ -107,6 +130,8 @@ PUT /local/v1/status
 
 `name` is optional. Repeat the request at least every 60 seconds, for example every 20, and after changes. If you stop, the node takes the game for stopped and withdraws the server from the catalogs, unless it can [ask the game](../crates/crustline-node/README.md#openmp-and-sa-mp) by itself.
 
+The optional field `compat` says which games fit your server. The node publishes it, and the player's client compares it with the game before it starts. The guide for the library [explains the fields](sdk.md#say-which-games-fit). A mistake in it is refused with `malformed`, and a request without it removes it.
+
 ## Requests
 
 All paths begin with `/local/v1/`.
@@ -114,8 +139,10 @@ All paths begin with `/local/v1/`.
 | Request | Right | Body | Answer |
 |---|---|---|---|
 | `GET info` | any | | `api`, `server_id`, `network`, `game` |
-| `PUT status` | `status` | `name` (optional), `players`, `max_players` | `{}` |
+| `PUT status` | `status` | `name` (optional), `players`, `max_players`, `compat` (optional) | `{}` |
 | `POST token/verify` | `auth` | `token` | `player`, `nickname`, `is_new` |
+| `POST auth/begin` | `auth` | `client_nonce`, `binding` | `server_nonce`, `expires`, `identity`, `signature` |
+| `POST auth/finish` | `auth` | `server_nonce`, `player`, `signature`, `nickname` (optional) | `player`, `nickname`, `is_new` |
 | `POST session/end` | `auth` | `player` | `{}` |
 | `POST players/check` | `auth` | `players`, at most 1000 | `banned` |
 | `GET events?after=&wait=` | `events` | | `cursor`, `reset`, `events` |
@@ -136,11 +163,12 @@ Times are in Unix milliseconds. `expires` is `null` for a ban without an end. Ig
 | 401 | `no_access` | The token of the adapter is missing or unknown |
 | 403 | `missing_right` | The adapter may not do this |
 | 403 | `token_invalid` | The login token is unknown, used or too old. The player has to sign in again |
-| 403 | `banned` | The player was banned after signing in. `reason` and `expires` say more |
+| 403 | `unproven` | `auth/finish`: the proof is wrong, too late, or was used already |
+| 403 | `banned` | The player is banned. `reason` and `expires` say more |
 | 403 | `forbidden` | The request came from a website, or for a host other than this machine |
 | 404 | `unknown_method` | This version of `crustd` does not have this request |
 | 500 | `internal` | The node failed. Its log says why |
 
 ## What an adapter cannot do
 
-No request returns a key, signs a record, or bans anybody. An adapter with the right `auth` decides who enters its own game and nothing else, and one without it cannot use login tokens. Requests from a browser are refused, so a website cannot reach the API of a machine that shows it.
+No request returns a key, signs a record, or bans anybody. An adapter with the right `auth` decides who enters its own game and nothing else, and one without it cannot let anybody in. What a player signs for a game is of no use at the node. Requests from a browser are refused, so a website cannot reach the API of a machine that shows it.

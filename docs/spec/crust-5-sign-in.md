@@ -55,7 +55,8 @@ begin-answer = {
   1 => uint,                 ; expires, Unix milliseconds
   2 => [* bytes],            ; identity: records of the node, each in the wire form of CRUST-1
   3 => bytes .size 64,       ; node_signature
-  * uint => any              ; unknown fields, keys 4 and above
+  ? 4 => { * uint => any },  ; compat: which games fit the server
+  * uint => any              ; unknown fields, keys 5 and above
 }
 
 finish-request = [
@@ -82,6 +83,7 @@ finish-answer = {
 - Nonces MUST come from a cryptographically secure random generator and MUST NOT be used twice.
 - A request body is at most 1024 bytes long. A client MUST limit how much of an answer it reads. 64 KiB is enough for every answer of this draft.
 - Unknown fields of an answer are ignored. No signature covers them, so a client MUST NOT base a security decision on them.
+- `compat` is the same descriptor as in the announcement of the server. It only helps honest players to avoid a server where they cannot play.
 - `present` belongs to the test room of the proof of concept and will disappear.
 - `nickname` consists of 1 to 24 printable ASCII characters, without a space at either end. The node refuses others. It identifies nobody, and the player's signature does not cover it.
 - `token` consists of 20 characters `A-Z2-7`, chosen at random. Section 6 says what it is worth. A client MUST give it only to the game that it starts for this server.
@@ -180,7 +182,30 @@ What the node remembers for strangers has a limit. When it is reached, the node 
 
 The client does not compare `expires` with its own clock, because the two clocks may differ.
 
-## 7. What the sign-in protects against
+## 7. Sign-in inside the connection of a game
+
+A token says nothing about the connection on which it is shown. If the game has an encrypted connection of its own, the exchange of this document can take place inside it instead, between the player's program and the node, with the game and the game server in the middle:
+
+1. The player's program creates `client_nonce`. The game sends it to the game server.
+2. The game server passes it to the node, together with the binding of the connection. The node creates an attempt as in section 6 and returns `server_nonce`, `expires`, the identity records and its signature. The game server sends them to the game.
+3. The player's program verifies them as in section 4, with the binding that the game has taken from its own end. It MUST NOT sign if a step fails.
+4. The game sends `server_nonce`, `player` and the signature to the game server, which passes them to the node. The node proceeds as in section 6 and tells the game server who the player is. It issues no token.
+
+The attempt has the same fields. The channel and the labels are different:
+
+```text
+channel          = SHA-256("crustline/v1/game-channel\0" || binding)
+node_signature   = Ed25519-Sign(working key, "crustline/v1/game-endpoint\0" || SHA-256(attempt with player = null))
+player_signature = Ed25519-Sign(player key,  "crustline/v1/game-join\0"     || SHA-256(attempt with player = public key))
+```
+
+- The **binding** is 16 to 1024 bytes that only the two ends of this one connection can compute. With TLS 1.3, it SHOULD be 32 bytes of exported keying material ([RFC 8446, section 7.5](https://www.rfc-editor.org/rfc/rfc8446#section-7.5)). It MUST NOT be sent to the other end.
+- Because of the labels, a game server cannot use its node to pose as the node, nor use what a player signs for a game to sign in at the node.
+- The player's program MUST sign only for the server that the player has chosen, and MUST NOT give the account secret or a player key to the game.
+
+How the parts on one machine talk to each other is not part of the protocol. The [local API](../local-api.md) describes it for `crustd`.
+
+## 8. What the sign-in protects against
 
 | Attack | Why it fails |
 |---|---|
@@ -193,7 +218,7 @@ The client does not compare `expires` with its own clock, because the two clocks
 
 It does not hide which server the player connects to, and it does not protect a player whose secret was stolen.
 
-## 8. Open points
+## 9. Open points
 
 | Point | Choice in this draft |
 |---|---|
