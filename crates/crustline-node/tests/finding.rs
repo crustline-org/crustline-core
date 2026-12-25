@@ -3,6 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use crustline_client::finder::{Finder, Search};
@@ -38,14 +39,24 @@ fn identity(dir: &TempDir, phrase: u8) -> LocalIdentity {
     LocalIdentity::create(&path, NET, &Entropy::new([phrase; 32]), system_clock()).unwrap()
 }
 
+/// A port that stays free until its Hub starts. The system would choose one from
+/// the range that it also uses for outgoing connections, and could take it back.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(21_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl TestHub {
     /// A Hub that knows only `peer`. No games means all games.
     async fn start(phrase: u8, peer: Option<&TestHub>, games: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let id = identity(&dir, phrase).id();
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
+        let port = free_port();
         let address = HubAddress::from_parts("127.0.0.1", port).unwrap();
         let address = address.with_id(id);
         let options = Options {
