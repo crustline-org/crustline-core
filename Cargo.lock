@@ -280,6 +280,7 @@ dependencies = [
  "clap",
  "crustline-core",
  "ed25519-dalek",
+ "getrandom",
  "hex",
  "http-body-util",
  "rusqlite",
