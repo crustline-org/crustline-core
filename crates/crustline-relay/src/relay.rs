@@ -148,8 +148,15 @@ impl Relay {
                 }
             });
         }
+        // First and at once. Otherwise a tunnel could end by itself because its
+        // other connection is closed, and give that as the reason.
+        for seat in lock(&self.state.seats).values() {
+            seat.control.close(VarInt::from_u32(0), b"the relay stops");
+        }
         self.endpoint.close(VarInt::from_u32(0), b"the relay stops");
         let _ = tokio::time::timeout(Duration::from_secs(1), self.endpoint.wait_idle()).await;
+        // Then the ports are free when this returns.
+        tasks.shutdown().await;
     }
 }
 

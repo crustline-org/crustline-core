@@ -80,6 +80,13 @@ impl TestRelay {
     async fn stop(self) {
         self.stop.send(()).unwrap();
         self.task.await.unwrap();
+        // The socket is closed in the background a moment later.
+        let is_free = async {
+            while UdpSocket::bind(local(self.address.port)).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, is_free).await.unwrap();
     }
 }
 

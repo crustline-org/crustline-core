@@ -26,6 +26,9 @@ pub struct Schedule {
     /// The least time between two announcements. Every change reaches all Hubs,
     /// so a busy server must not announce each player who comes or goes.
     pub spacing: Duration,
+    /// The same if players have to connect to another address, such as after a
+    /// relay has failed.
+    pub move_spacing: Duration,
     /// Before the next attempt with a Hub that could not be reached.
     pub retry: Duration,
     /// How long a Hub may fail before the node looks for another one.
@@ -49,6 +52,7 @@ impl Default for Schedule {
         Self {
             renewal: Duration::from_secs(5 * 60),
             spacing: Duration::from_secs(60),
+            move_spacing: Duration::from_secs(5),
             retry: Duration::from_secs(15),
             patience: Duration::from_secs(5 * 60),
             search: Duration::from_secs(5 * 60),
@@ -134,11 +138,7 @@ pub async fn run(
     tokio::pin!(stop);
     loop {
         let status = reports.borrow_and_update().clone();
-        let pause = if status == told {
-            schedule.renewal
-        } else {
-            schedule.spacing
-        };
+        let pause = schedule.pause(told.as_ref(), status.as_ref());
         let is_needed = status.is_some() || told.is_some();
         let due = told_at.map_or_else(Instant::now, |time| time + pause);
         tokio::select! {
@@ -172,6 +172,23 @@ pub async fn run(
         eprintln!("a Hub was not told that the server stops; it will notice within 15 minutes");
     }
     Ok(())
+}
+
+impl Schedule {
+    /// How long after the last announcement the next one follows.
+    fn pause(&self, told: Option<&Status>, status: Option<&Status>) -> Duration {
+        if status == told {
+            self.renewal
+        } else if endpoints_of(status) == endpoints_of(told) {
+            self.spacing
+        } else {
+            self.move_spacing
+        }
+    }
+}
+
+fn endpoints_of(status: Option<&Status>) -> &[Endpoint] {
+    status.map_or(&[], |status| &status.endpoints)
 }
 
 /// Signs what the Hubs should know now.
@@ -479,4 +496,38 @@ async fn deliver(hub: &HubClient, batch: &[Record]) -> Result<()> {
         refused.map_or("", String::as_str).escape_debug()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crustline_core::announcement::{Purpose, Transport};
+
+    use super::*;
+
+    #[test]
+    fn a_new_address_does_not_wait_as_long_as_a_new_player() {
+        let status = |players, ports: &[u16]| Status {
+            players,
+            endpoints: ports
+                .iter()
+                .map(|port| Endpoint {
+                    kind: Kind::Relay,
+                    purpose: Purpose::Node,
+                    transport: Transport::Tcp,
+                    host: "relay.example".into(),
+                    port: *port,
+                    priority: 0,
+                })
+                .collect(),
+            ..Status::default()
+        };
+        let schedule = Schedule::default();
+        let told = status(1, &[7000]);
+        let pause = |status: Option<Status>| schedule.pause(Some(&told), status.as_ref());
+        assert_eq!(pause(Some(told.clone())), schedule.renewal);
+        assert_eq!(pause(Some(status(2, &[7000]))), schedule.spacing);
+        let both = status(1, &[7000, 7100]);
+        assert_eq!(pause(Some(both)), schedule.move_spacing);
+        assert_eq!(pause(None), schedule.move_spacing);
+    }
 }

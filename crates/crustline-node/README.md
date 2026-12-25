@@ -87,7 +87,7 @@ address = "127.0.0.1:27015" # where this machine reaches the game, never publish
 relays = ["203.0.113.5:7445#<RelayID>"] # up to four, the preferred one first
 ```
 
-- **No way back.** The node announces only addresses of relays. If none can be reached, the server is offline until one is back. It never shows its own address instead.
+- **No way back.** The node announces only addresses of relays. A relay that comes or goes is announced within a few seconds. If none can be reached, the server is offline until one is back. It never shows its own address instead.
 - **Nothing is open.** The node listens for sign-ins only on this machine and opens the tunnels itself. Let the game listen on `127.0.0.1` as well, or close its port, because an open one can be found.
 - **Only named Hubs.** The node reaches them through the relay. It does not look for others, and it runs no Hub of its own.
 - **Updates by hand.** The updater would contact the Hubs directly, so it does not run by itself. `crustline-setup update --reveal-address` updates once and shows your address to the Hubs.

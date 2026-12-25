@@ -36,6 +36,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Between two attempts to reach the relay: at first, and at most.
 const RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
+/// Between the ends of the two connections of a tunnel.
+const CLOSING: Duration = Duration::from_secs(1);
 const CLEANING: Duration = Duration::from_secs(10);
 
 thread_local! {
@@ -231,7 +233,11 @@ impl Tunnel {
         tasks.spawn(accept(control.clone(), targets));
         let reason = tokio::select! {
             reason = control.closed() => reason,
-            reason = self.game.closed() => reason,
+            // The relay closes the other one as well, and says why.
+            reason = self.game.closed() => {
+                let why = tokio::time::timeout(CLOSING, control.closed()).await;
+                why.unwrap_or(reason)
+            }
         };
         self.endpoint.close(VarInt::from_u32(0), b"");
         format!("the tunnel has ended: {reason}")
