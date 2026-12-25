@@ -8,6 +8,7 @@ use crustline_core::{Code, DELTA_MS};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::replicate::{Header, append_change};
+use super::room::check_count;
 use super::scope::Scope;
 use super::{Moment, build_identity, load_delegations, load_inception, stored_record};
 
@@ -51,6 +52,8 @@ impl From<Code> for Refusal {
 pub(super) struct Admission {
     pub network: Network,
     pub scope: Scope,
+    /// There is hardly room for more, so identities may have been forgotten.
+    pub is_full: bool,
 }
 
 /// The outer result carries failures of the database, the inner one the
@@ -203,10 +206,17 @@ fn verify<'a>(
             valid_until,
         }),
         Err(code @ (Code::BadChain | Code::Disputed)) => {
-            let known = identity.and_then(|identity| identity.generation(slot));
+            // Whether the delegation may still arrive.
+            let is_early = match identity {
+                None => !admission.is_full,
+                Some(identity) => match identity.generation(slot) {
+                    None => identity.has_room_for(slot),
+                    Some(known) => known < *generation,
+                },
+            };
             Err(Refusal {
                 code,
-                may_change: known.is_none_or(|known| known < *generation) && record.expires() > now,
+                may_change: is_early && record.expires() > now,
             })
         }
         Err(code) => Err(code.into()),
@@ -312,6 +322,11 @@ fn greatest_version(tx: &Transaction, record: &Record) -> Result<Option<(Moment,
 fn accept_version(tx: &Transaction, new: &Valid, now: u64) -> Verdict<Outcome> {
     let hash = new.record.hash().0;
     match greatest_version(tx, new.record)? {
+        None => {
+            if let Err(refusal) = check_count(tx, new.record.subject_id())? {
+                return Ok(Err(refusal));
+            }
+        }
         Some((moment, _)) if new.moment() < moment => return Ok(Err(Code::Stale.into())),
         Some((moment, known)) if new.moment() == moment => {
             let stored = stored_half(tx, new.record)?;

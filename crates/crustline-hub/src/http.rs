@@ -205,6 +205,13 @@ async fn records(
     ])))
 }
 
+const BAD_PLACE: Failure = Failure::BadRequest("`after` is not a place in the list");
+
+/// The database cannot count further than this.
+fn row(number: u64) -> Option<u64> {
+    i64::try_from(number).is_ok().then_some(number)
+}
+
 #[derive(Deserialize)]
 struct CatalogQuery {
     game: Option<String>,
@@ -217,8 +224,9 @@ async fn servers(
     State(hub): State<Arc<Hub>>,
     Query(query): Query<CatalogQuery>,
 ) -> Result<Cbor, Failure> {
+    let after = row(query.after).ok_or(BAD_PLACE)?;
     let page = hub
-        .with_store(move |store, now| store.servers(query.game.as_deref(), query.after, now))
+        .with_store(move |store, now| store.servers(query.game.as_deref(), after, now))
         .await?;
     Ok(Cbor(map([
         write_listed(page.servers),
@@ -294,11 +302,11 @@ async fn sync_heads(
 ) -> Result<Cbor, Failure> {
     let read = |text: &str| {
         let (section, row) = text.split_once(':')?;
-        Some((section.parse().ok()?, row.parse().ok()?))
+        Some((section.parse().ok()?, self::row(row.parse().ok()?)?))
     };
     let after = query
         .after
-        .map(|text| read(&text).ok_or(Failure::BadRequest("`after` is not a place in the list")))
+        .map(|text| read(&text).ok_or(BAD_PLACE))
         .transpose()?;
     let scope = read_games(query.games)?;
     let page = hub

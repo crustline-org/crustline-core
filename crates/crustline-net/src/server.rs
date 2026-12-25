@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::files;
 use crate::progress::Progress;
 pub use crate::senders::SenderLimits;
 use crate::senders::{Place, Senders};
@@ -34,7 +35,8 @@ const MAX_COST: u64 = 100;
 
 #[derive(Clone, Copy)]
 pub struct Limits {
-    /// Connections at the same time. Others wait.
+    /// Connections at the same time. A further one takes the place of the
+    /// oldest one from the network that has the most.
     pub connections: usize,
     /// After this time, a connection takes no more requests and ends with the
     /// last transfer. The other side can open a new one.
@@ -64,19 +66,15 @@ pub async fn serve(
     limits: Limits,
     stop: impl Future<Output = ()>,
 ) {
-    let slots = Arc::new(Semaphore::new(limits.connections));
+    let slots = Arc::new(Semaphore::new(limits.connections.min(files::allow_many())));
     let (stopping, stopped) = watch::channel(());
     let senders = Senders::new(limits.sender);
     let mut cleaning = tokio::time::interval(CLEANING);
     let mut connections = JoinSet::new();
     tokio::pin!(stop);
     loop {
-        let accept = async {
-            let slot = slots.clone().acquire_owned().await;
-            (listener.accept().await, slot)
-        };
-        let (result, slot) = tokio::select! {
-            accepted = accept => accepted,
+        let result = tokio::select! {
+            accepted = listener.accept() => accepted,
             Some(_) = connections.join_next() => continue,
             _ = cleaning.tick() => {
                 senders.forget_idle(Instant::now());
@@ -96,6 +94,14 @@ pub async fn serve(
         let Some(place) = senders.connect(address.ip(), Instant::now()) else {
             continue;
         };
+        let slot = match slots.clone().try_acquire_owned() {
+            Ok(slot) => Ok(slot),
+            Err(_) => {
+                senders.make_room();
+                slots.clone().acquire_owned().await
+            }
+        };
+        let closed = place.closed();
         let certificate = certificate.clone();
         let router = router
             .clone()
@@ -104,7 +110,10 @@ pub async fn serve(
         connections.spawn(async move {
             // Fails when the sender is dropped.
             let stop = async { drop(stopped.changed().await) };
-            serve_connection(stream, &certificate, router, limits, stop).await;
+            tokio::select! {
+                () = serve_connection(stream, &certificate, router, limits, stop) => {}
+                () = closed.notified() => {}
+            }
             drop(slot);
         });
     }
