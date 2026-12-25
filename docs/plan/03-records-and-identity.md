@@ -84,7 +84,7 @@ h(r)    = SHA-256(payload)
 
 The label for a record signature is `"crustline/v1/record\0"`. Every other signing purpose (player sign-in, endpoint proof, token) uses its own label, so that a signature made for one purpose does not fit another.
 
-**Replacement key** of a record: `K = (type, subject, tag)`.
+**Replacement key** of a record: `K = (type, subject, tag)`. For the types `server.profile` and `server.announce` the `tag` field contains the game identifier ([4.8](04-synchronization.md#48-synchronization-mechanisms), [11.2](11-protocols-and-data.md#112-record-types)). The game is therefore part of the key, and a record's scope is known from its header, including for a deletion record with an empty body.
 
 **Change from revision 1.** Previously the order of versions was set by an author's counter with no upper bound. The holder of a stolen key could publish a record with the maximum counter value and block updates forever. Now the order is set by the author's signing time, and every verifier rejects records from the future ([4.2](04-synchronization.md#42-three-classes-of-rules), rule V4). The order is still determined only by the author: the verifier does not order records by its own clock, it only bounds the value from above.
 

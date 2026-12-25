@@ -187,7 +187,7 @@ Success condition: the catalog, sign-in, connecting and installation of the rele
 | R6-9 | Change log compaction: a cursor older than the horizon gives `cursor_reset`, a switch to the reconciliation of [4.8](04-synchronization.md#48-synchronization-mechanisms) (digests for long-lived records, a header list for short-lived ones), convergence | V2 |
 | R6-10 | Database damage: empty start, `recovering` state, convergence | V2 |
 | R6-11 | A partition for 24 hours of real time and for 30 days with the clock moved: convergence after it heals | V2 |
-| R6-12 | A Hub with a partial scope converges with a full one on the shared game, does not store the rest and has the identity records it needs | V2 |
+| R6-12 | A Hub with a partial scope converges with a full one on the shared game and does not store announcements and profiles of other games. It stores identity records for all subjects. A key revocation reaches a Hub with a different scope. A server changes its game: the previous profile disappears at Hubs of the previous game. After its scope is extended, a Hub obtains the current records, including those with a version equal to `hwm` | V2 |
 | R6-13 | An outdated Hub backup: what has expired is removed, signatures are rechecked, after reconciliation nothing outdated is served | V2 |
 | R6-14 | A `ts` from the future is rejected. A record made with a stolen key with `ts = now + Δ`, then a new delegation: the owner publishes immediately | V2 |
 | R6-15 | Two Hubs with different admission have different catalogs, and the test treats this as normal. Two with the same admission converge. Presentation rules do not change synchronization responses | V2 |
