@@ -41,14 +41,54 @@ pub fn write_info(info: &Info) -> Value {
 
 /// Reads the network identifier of a neighbour.
 pub fn read_network(body: &[u8]) -> Option<Network> {
-    // Later versions may add fields, so only the first one is looked at.
+    match read_info_field(body, 0)? {
+        Value::Bytes(network) => Some(Network(network.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+/// Reads which games a neighbour stores.
+pub fn read_scope(body: &[u8]) -> Option<Scope> {
+    match read_info_field(body, 4)? {
+        Value::Null => Some(Scope::default()),
+        games => {
+            let games = read_byte_strings(games)?.into_iter();
+            let games: Vec<_> = games
+                .map(String::from_utf8)
+                .collect::<Result<_, _>>()
+                .ok()?;
+            // An empty list would be confused with every game.
+            (!games.is_empty()).then(|| Scope::new(games))
+        }
+    }
+}
+
+/// Later versions may add fields, so the others are not looked at.
+fn read_info_field(body: &[u8], key: u64) -> Option<Value> {
     let Value::Map(fields) = cbor::decode(body).ok()? else {
         return None;
     };
-    match fields.into_iter().next()? {
-        (Value::Uint(0), Value::Bytes(network)) => Some(Network(network.try_into().ok()?)),
-        _ => None,
-    }
+    let mut fields = fields.into_iter();
+    let (_, value) = fields.find(|(found, _)| *found == Value::Uint(key))?;
+    Some(value)
+}
+
+/// Most games in a request. A Hub that stores more asks for all.
+const MAX_GAMES: usize = 50;
+
+/// Writes the games for `games=`, or `None` to ask for all.
+pub fn write_games(scope: &Scope) -> Option<String> {
+    let games: Vec<_> = scope.games()?.map(hex::encode).collect();
+    (games.len() <= MAX_GAMES).then(|| games.join(","))
+}
+
+pub fn read_games(text: &str) -> Option<Scope> {
+    let games = text.split(',').take(MAX_GAMES + 1).map(|game| {
+        let game = String::from_utf8(hex::decode(game).ok()?).ok()?;
+        Some(game).filter(|game| !game.is_empty())
+    });
+    let games = games.collect::<Option<Vec<_>>>()?;
+    (games.len() <= MAX_GAMES).then(|| Scope::new(games))
 }
 
 pub fn write_log(page: &LogPage) -> Value {
@@ -256,6 +296,29 @@ mod tests {
                 next,
             };
             assert_eq!(read_heads(&cbor::encode(&write_heads(&page))), Some(page));
+        }
+    }
+
+    #[test]
+    fn the_games_of_a_hub_survive_the_way() {
+        let games = |count: usize| Scope::new((0..count).map(|game| format!("game {game}")));
+        for scope in [games(0), games(1), games(3)] {
+            let info = Info {
+                network: Network([1; 8]),
+                now: 2,
+                max_batch: 3,
+                state: State::Ok,
+                scope: scope.clone(),
+            };
+            let body = cbor::encode(&write_info(&info));
+            assert_eq!(read_scope(&body), Some(scope));
+            assert_eq!(read_network(&body), Some(info.network));
+        }
+        assert_eq!(read_games(&write_games(&games(3)).unwrap()), Some(games(3)));
+        assert_eq!(write_games(&games(0)), None);
+        assert_eq!(write_games(&games(MAX_GAMES + 1)), None);
+        for text in ["", "xx", "00,", &vec!["61"; MAX_GAMES + 1].join(",")] {
+            assert_eq!(read_games(text), None, "{text}");
         }
     }
 

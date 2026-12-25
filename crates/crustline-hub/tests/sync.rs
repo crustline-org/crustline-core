@@ -111,8 +111,13 @@ impl TestHub {
     }
 
     async fn log_id(&self) -> [u8; 16] {
-        self.store(|store, now| Ok(store.log_page(None, now)?.position.log_id))
-            .await
+        self.store(|store, now| {
+            Ok(store
+                .log_page(None, &Scope::default(), now)?
+                .position
+                .log_id)
+        })
+        .await
     }
 
     async fn pair(&self, server: &Server) -> Option<[Vec<u8>; 2]> {
@@ -126,13 +131,18 @@ impl TestHub {
 struct Local(TestHub);
 
 impl Peer for Local {
+    async fn scope(&self) -> Result<Scope> {
+        let task = |store: &mut Store, _| Ok(store.scope().clone());
+        self.0.hub.with_store(task).await
+    }
+
     async fn log(&self, since: Option<Position>) -> Result<LogPage> {
-        let task = move |store: &mut Store, now| store.log_page(since, now);
+        let task = move |store: &mut Store, now| store.log_page(since, &Scope::default(), now);
         self.0.hub.with_store(task).await
     }
 
     async fn heads(&self, after: Option<(u8, u64)>) -> Result<HeadsPage> {
-        let task = move |store: &mut Store, now| store.heads_page(after, now);
+        let task = move |store: &mut Store, now| store.heads_page(after, &Scope::default(), now);
         self.0.hub.with_store(task).await
     }
 
@@ -494,6 +504,9 @@ async fn a_cursor_older_than_the_log_leads_to_a_full_comparison() {
 async fn a_log_that_does_not_advance_is_refused() {
     struct Endless;
     impl Peer for Endless {
+        async fn scope(&self) -> Result<Scope> {
+            Ok(Scope::default())
+        }
         async fn log(&self, since: Option<Position>) -> Result<LogPage> {
             Ok(LogPage {
                 now: NOW,
@@ -608,7 +621,9 @@ async fn hubs_converge_after_random_histories() {
         }
         let mut contents = Vec::new();
         for hub in &hubs {
-            let heads = hub.store(|store, now| store.heads_page(None, now)).await;
+            let heads = hub
+                .store(|store, now| store.heads_page(None, &Scope::default(), now))
+                .await;
             assert!(heads.next.is_none());
             let mut headers = heads.headers;
             headers.sort_by_key(|header| (header.hash, header.evidence));
@@ -665,6 +680,38 @@ async fn a_game_that_returns_to_the_scope_is_complete_again() {
     let c = TestHub::new("c");
     c.pull(&b).await;
     assert_eq!(c.count(&server).await, 1);
+}
+
+/// A Hub with only some of the games cannot tell what else was lost.
+#[tokio::test]
+async fn recovery_ends_when_the_neighbours_have_all_games_together() {
+    let [chess, go, all, lost] = ["chess", "go", "all", "lost"].map(TestHub::new);
+    let server = Server::new(1);
+    let records = ["chess", "go"].map(|game| announce(&server, NOW, game));
+    chess.set_scope(&["chess"]).await;
+    go.set_scope(&["go", "poker"]).await;
+    for hub in [&chess, &go, &all] {
+        hub.introduce(&server).await;
+        hub.publish(&records.each_ref()).await;
+    }
+
+    lost.set_scope(&["chess", "go"]).await;
+    lost.store(|store, _| store.begin_recovery()).await;
+    lost.pull(&chess).await;
+    lost.pull(&chess).await;
+    assert_eq!(lost.state().await, State::Recovering);
+    assert_eq!(lost.count(&server).await, 1);
+    lost.pull(&go).await;
+    assert_eq!(lost.state().await, State::Ok);
+    assert_eq!(lost.count(&server).await, 2);
+
+    lost.set_scope(&[]).await;
+    lost.store(|store, _| store.begin_recovery()).await;
+    lost.pull(&chess).await;
+    lost.pull(&go).await;
+    assert_eq!(lost.state().await, State::Recovering);
+    lost.pull(&all).await;
+    assert_eq!(lost.state().await, State::Ok);
 }
 
 /// Every pair of Hubs has to agree on the games that both of them store.
@@ -727,7 +774,8 @@ async fn hubs_with_different_scopes_converge() {
         for (a, b) in [(0, 1), (1, 2), (0, 2)] {
             let mut contents = Vec::new();
             for hub in [a, b] {
-                let heads = hubs[hub].store(|store, now| store.heads_page(None, now));
+                let heads =
+                    hubs[hub].store(|store, now| store.heads_page(None, &Scope::default(), now));
                 let mut headers = heads.await.headers;
                 headers.retain(|header| {
                     header.is_identity()

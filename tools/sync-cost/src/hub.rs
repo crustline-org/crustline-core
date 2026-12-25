@@ -48,6 +48,8 @@ impl RunningHub {
             .arg("--identity")
             .arg(&identity)
             .arg("--plain-http")
+            // Only the chosen links are measured.
+            .args(["--neighbours", "0"])
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         for neighbour in neighbours {

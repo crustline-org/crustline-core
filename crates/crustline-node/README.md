@@ -42,9 +42,18 @@ listen = "127.0.0.1:7444"
 
 With `enabled = true` under `[hub]`, the node also runs a Hub. It listens on TCP 8443, synchronizes with the Hubs in `hubs`, and carries the updates that the owner trusts. It needs its own identity in `keys/hub.identity`. If the Hub fails, the game server is not affected.
 
+The Hub of a `public` server also [finds other Hubs](../crustline-hub/README.md#finding-other-hubs) and announces itself at the host of `address` with the port of `listen`. The Hub of a `private` server does neither. Two more settings are possible:
+
+```toml
+[hub]
+enabled = true
+public_address = "hub.example.org:8443" # if it differs from the address of the server
+games = ["org.example.game"]            # store only servers of these games
+```
+
 ## open.mp and SA-MP
 
-With `--query` the node asks the game server for its name, players and slots over the [query protocol](https://open.mp/docs/tutorials/QueryMechanism) of SA-MP, which open.mp also answers. Nothing has to be installed in the game server. Queries have to be allowed there, which is the default (`enable_query` in the `config.json` of open.mp).
+With `--query` the node asks the game server for its name, players and slots over the [query protocol](https://open.mp/docs/tutorials/QueryMechanism) of SA-MP, which open.mp also answers. Nothing has to be installed in the game server for this. The [component for open.mp](../../adapters/open-mp/README.md) adds sign-in and removes banned players. Queries have to be allowed there, which is the default (`enable_query` in the `config.json` of open.mp).
 
 ```sh
 crustd run --hub 'https://127.0.0.1:8443#<HubID>' \
@@ -90,7 +99,7 @@ The game server, or an adapter inside it, exchanges the tokens of players and he
 crustd adapter add my-game
 ```
 
-The [documentation of the local API](../../docs/local-api.md) describes every request.
+The [documentation of the local API](../../docs/local-api.md) describes every request. For open.mp there is a [ready component](../../adapters/open-mp/README.md).
 
 ## Owner panel
 
@@ -109,7 +118,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
-A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
+A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game, such as the one [for open.mp](../../adapters/open-mp/README.md), listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
 
 ## Another machine
 

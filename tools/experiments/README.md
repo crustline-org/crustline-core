@@ -9,7 +9,7 @@ cargo build --workspace
 python3 tools/experiments/rehearse.py target/debug
 ```
 
-Two Hubs, four game servers and two players run as separate processes, each with its own directory. The rehearsal needs Python 3.10 and nothing else, and takes a few seconds.
+Five Hubs, five game servers and two players run as separate processes, each with its own directory. The rehearsal needs Python 3.10 and nothing else, and takes a few seconds.
 
 | Experiment | What the rehearsal does |
 |---|---|
@@ -20,6 +20,7 @@ Two Hubs, four game servers and two players run as separate processes, each with
 | E6 | A server published at one Hub appears at the other, also after that Hub was restored from an old copy |
 | E9 | The first Hub is switched off for good |
 | E10 | The saved address works without any Hub. A new server and a new player need only the remaining Hub |
+| V2 | Not one of the experiments: two Hubs that know only a third one find each other and go on without it. One of them stores a single game and loses its database |
 
 Two parts are checked elsewhere: changed records and repeated sign-ins in the tests of [`crustline-node`](../../crates/crustline-node/tests), and signed updates (E7, E8) in the tests of the [release tool](../../release/tests/test_updater.py).
 

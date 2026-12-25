@@ -124,6 +124,16 @@ sudo crustline-setup hub on
 
 The Hub gets a recovery phrase of its own and needs TCP port 8443. It synchronizes with the Hubs that your server uses, and passes on the signed updates. `crustline-setup status` shows its address, which you can give to others.
 
+If your server is public, the Hub finds more Hubs by itself and announces its address, so that others find it too. If your server is private, it does neither.
+
+To store only servers of your own game, add its identifier to `config/crustd.toml` and restart the node:
+
+```toml
+[hub]
+enabled = true
+games = ["org.example.game"]
+```
+
 ## Move to another machine
 
 Install the node on the new machine, choose *Move an existing server here*, and enter the recovery phrase. The ServerID stays the same. The key on the old machine stops working as soon as the Hubs hear of the new one.
