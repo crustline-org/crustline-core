@@ -40,7 +40,10 @@ Your node announces the server to up to five Hubs, and to each of them directly.
 This is the panel of a server that has just lost a Hub:
 
 <p>
-<img src="docs/images/panel-overview.png" width="100%" alt="Owner panel of the example server Driftline Roleplay: 37 of 200 players online, 2 of 3 Hubs show the server. The Hub hub.northwind.example does not answer, the other two list the server.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-overview-dark.png">
+  <img src="docs/images/panel-overview-light.png" width="100%" alt="Owner panel of the example server Driftline Roleplay: 37 of 200 players online, 2 of 3 Hubs show the server. The Hub hub.northwind.example does not answer, the other two list the server.">
+</picture>
 </p>
 
 **Check it:** [`a_server_moves_to_other_hubs_when_some_disappear`](crates/crustline-node/tests/finding.rs) and [`a_player_who_knew_one_hub_does_not_need_it_any_more`](crates/crustline-node/tests/finding.rs)
@@ -58,7 +61,10 @@ The words do not contain your player list. That is one file, `accounts.db`, so b
 Click **Ban**. The player sees your reason and is out of the running game. In our automatic checks with an open.mp server, that took less than half a second.
 
 <p>
-<img src="docs/images/panel-ban.png" width="100%" alt="Dialog in the owner panel: Ban this player, reason Speed hack, length 7 days, buttons Cancel and Ban player.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-ban-dark.png">
+  <img src="docs/images/panel-ban-light.png" width="100%" alt="Dialog in the owner panel: Ban this player, reason Speed hack, length 7 days, buttons Cancel and Ban player.">
+</picture>
 </p>
 
 A new nickname does not help them, because you ban a key and not a name. A new identity does: no system without real names can prevent that, and we do not claim to.
