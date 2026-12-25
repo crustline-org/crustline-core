@@ -1,12 +1,14 @@
-//! Runs the test vectors that accompany CRUST-1 and CRUST-2.
+//! Runs the test vectors that accompany CRUST-1, CRUST-2 and CRUST-5.
 
 use std::path::Path;
 
-use crustline_core::identity::RootKeys;
+use crustline_core::identity::{ENDPOINT, RootKeys};
+use crustline_core::join::{Attempt, player_key};
 use crustline_core::phrase::Entropy;
-use crustline_core::record::Network;
+use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
 use crustline_core::{Code, cbor, signature};
+use ed25519_dalek::SigningKey;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -164,4 +166,97 @@ fn records() {
         }
     }
     report(&failures, scenarios.len());
+}
+
+#[derive(Deserialize)]
+struct JoinFile {
+    player_keys: Vec<PlayerKeyCase>,
+    attempts: Vec<AttemptCase>,
+    node_keys: Vec<NodeKeyCase>,
+}
+
+#[derive(Deserialize)]
+struct PlayerKeyCase {
+    secret: String,
+    server_id: String,
+    seed: String,
+}
+
+#[derive(Deserialize)]
+struct AttemptCase {
+    net: String,
+    server_id: String,
+    client_nonce: String,
+    server_nonce: String,
+    channel: String,
+    expires: String,
+    node_seed: String,
+    node_signature: String,
+    player_seed: String,
+    player_signature: String,
+}
+
+#[derive(Deserialize)]
+struct NodeKeyCase {
+    name: String,
+    net: String,
+    server_id: String,
+    now: u64,
+    known: Vec<String>,
+    shown: Vec<String>,
+    result: String,
+    key: Option<String>,
+}
+
+#[test]
+fn sign_in_messages() {
+    let file: JoinFile = load("join.json");
+    assert!(!file.player_keys.is_empty() && !file.attempts.is_empty());
+    for case in &file.player_keys {
+        let secret = Entropy::new(array(&case.secret));
+        let key = player_key(&secret, SubjectId(array(&case.server_id)));
+        assert_eq!(hex::encode(key.to_bytes()), case.seed);
+    }
+    for case in &file.attempts {
+        let attempt = Attempt {
+            network: Network(array(&case.net)),
+            server: SubjectId(array(&case.server_id)),
+            client_nonce: array(&case.client_nonce),
+            server_nonce: array(&case.server_nonce),
+            channel: array(&case.channel),
+            expires: case.expires.parse().unwrap(),
+        };
+        let key = |seed: &str| SigningKey::from_bytes(&array(seed));
+        let by_node = attempt.sign_as_node(&key(&case.node_seed));
+        let by_player = attempt.sign_as_player(&key(&case.player_seed));
+        assert_eq!(hex::encode(by_node), case.node_signature);
+        assert_eq!(hex::encode(by_player), case.player_signature);
+    }
+}
+
+#[test]
+fn keys_of_nodes() {
+    let file: JoinFile = load("join.json");
+    let find = |case: &NodeKeyCase| -> Result<[u8; 32], Code> {
+        let mut verifier = Verifier::new(Network(array(&case.net)));
+        for wire in &case.known {
+            let _ = verifier.process(&bytes(wire), case.now);
+        }
+        for wire in &case.shown {
+            verifier.process(&bytes(wire), case.now)?;
+        }
+        let server = SubjectId(array(&case.server_id));
+        let identity = verifier.identity(server).ok_or(Code::BadChain)?;
+        identity.working_key("node", ENDPOINT, case.now).copied()
+    };
+    let failures: Vec<_> = file
+        .node_keys
+        .iter()
+        .filter(|case| match find(case) {
+            Ok(key) => case.key.as_deref() != Some(&hex::encode(key)),
+            Err(code) => case.result != code.as_str(),
+        })
+        .map(|case| case.name.clone())
+        .collect();
+    report(&failures, file.node_keys.len());
 }

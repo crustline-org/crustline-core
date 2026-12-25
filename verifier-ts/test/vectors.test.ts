@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { InvalidCbor, decode, encode } from "../src/cbor.ts";
 import { verify } from "../src/ed25519.ts";
 import { InvalidPhrase, decodePhrase, deriveIdentity } from "../src/identity.ts";
+import { Refusal } from "../src/record.ts";
 import { Verifier } from "../src/verifier.ts";
 
 const load = (name: string) => JSON.parse(readFileSync(new URL(`../../docs/spec/vectors/${name}`, import.meta.url), "utf8"));
@@ -56,5 +57,17 @@ for (const { name, net, now, steps } of load("records.json")) {
     const verifier = new Verifier(bytes(net));
     const results = steps.map((step: { wire: string; now?: number }) => verifier.process(bytes(step.wire), BigInt(step.now ?? now)));
     assert.deepEqual(results, steps.map((step: { result: string }) => step.result));
+  });
+}
+
+for (const { name, net, server_id, now, known, shown, result, key } of load("join.json").node_keys) {
+  test(`join.json: key of the node: ${name}`, () => {
+    const verifier = new Verifier(bytes(net));
+    for (const wire of known) verifier.process(bytes(wire), BigInt(now));
+    const refused = shown.map((wire: string) => verifier.process(bytes(wire), BigInt(now))).find((code: string) => code !== "ok");
+    if (refused !== undefined) return assert.equal(refused, result);
+    const find = () => verifier.workingKey(bytes(server_id), "node", "endpoint", BigInt(now));
+    if (result === "ok") assert.equal(hex(find()), key);
+    else assert.throws(find, (error) => error instanceof Refusal && error.code === result);
   });
 }
