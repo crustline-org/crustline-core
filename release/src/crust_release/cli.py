@@ -1,0 +1,229 @@
+"""Command line of `crust-release`."""
+
+import argparse
+import sys
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+
+from crust_release import publish, staging
+from crust_release.errors import ReleaseError
+from crust_release.keys import ALGORITHMS, create_test_key, load_signer
+from crust_release.profile import load_profile
+from crust_release.releases import REGULAR, RELEASE_TYPES, Release
+from crust_release.repository import Repository
+from crust_release.review import describe_staged, describe_state
+from crust_release.staging import Staged, Staging
+from crust_release.verify import verify_repository
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        args.command(args)
+    except ReleaseError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _test_key(args: argparse.Namespace) -> None:
+    path = create_test_key(args.name, args.out, args.algorithm)
+    print(f"Test key written to {path}. Do not use it for real releases.")
+
+
+def _init(args: argparse.Namespace) -> None:
+    if Repository(args.repo).exists():
+        raise ReleaseError(f"{args.repo} already holds a repository")
+    target = _empty_staging(args)
+    staging.stage_new_repository(target, load_profile(args.profile), _now())
+    _print_review(args)
+
+
+def _add_release(args: argparse.Namespace) -> None:
+    target = _empty_staging(args)
+    state = Repository(args.repo).load()
+    artifacts = [
+        (
+            Release(
+                channel=args.channel,
+                component=args.component,
+                version=args.version,
+                platform=platform,
+                type=args.type,
+                min_supported_version=args.min_supported_version,
+                enforce_after=args.enforce_after,
+            ),
+            Path(file),
+        )
+        for platform, file in map(_pair, args.artifact)
+    ]
+    staging.stage_release(target, state, artifacts, args.drop, _now())
+    _print_review(args)
+
+
+def _review(args: argparse.Namespace) -> None:
+    _print_review(args)
+
+
+def _sign(args: argparse.Namespace) -> None:
+    signer = load_signer(args.key)
+    staged = _load_staged(args)
+    print(describe_staged(staged))
+    _compare_builds(staged, dict(map(_pair, args.built)))
+    if not args.yes and not _confirmed("Sign this? [y/N] "):
+        raise ReleaseError("not signed")
+    roles = staging.sign(Staging(args.staging), staged, signer)
+    print(f"Signed: {', '.join(roles)}")
+
+
+def _merge(args: argparse.Namespace) -> None:
+    staged = _load_staged(args)
+    other = Staging(args.other).load(Repository(args.repo), _now())
+    added = staging.merge(Staging(args.staging), staged, other)
+    print(f"Signatures added: {added}")
+
+
+def _publish(args: argparse.Namespace) -> None:
+    signer = load_signer(args.online_key)
+    paths = publish.publish(Repository(args.repo), Staging(args.staging), signer, _now())
+    print(f"Published. Files verified by a client: {len(paths)}")
+
+
+def _refresh(args: argparse.Namespace) -> None:
+    timestamp = publish.refresh(Repository(args.repo), load_signer(args.online_key), _now())
+    print(f"Timestamp version {timestamp.version} expires {timestamp.expires}")
+
+
+def _verify(args: argparse.Namespace) -> None:
+    try:
+        trusted_root = args.trusted_root.read_bytes()
+    except OSError as error:
+        raise ReleaseError(f"cannot read {args.trusted_root}: {error.strerror}") from error
+    for path in verify_repository(Repository(args.repo), trusted_root):
+        print(f"verified {path}")
+
+
+def _status(args: argparse.Namespace) -> None:
+    print(describe_state(Repository(args.repo).load()))
+    if Staging(args.staging).exists():
+        print("\nStaged:")
+        _print_review(args)
+
+
+def _compare_builds(staged: Staged, built: dict[str, str]) -> None:
+    targets = {target.path: target for target in staged.new_targets()}
+    unknown = built.keys() - targets.keys()
+    if unknown:
+        raise ReleaseError(f"no such staged file: {', '.join(sorted(unknown))}")
+    for path, target in sorted(targets.items()):
+        if path not in built:
+            print(f"warning: {path} was not compared with a build of your own")
+            continue
+        _, digest = staging.measure(Path(built[path]), path)
+        if digest != target.hashes["sha256"]:
+            raise ReleaseError(f"{path} differs from your build, which has sha256 {digest}")
+        print(f"{path} matches your build")
+
+
+def _load_staged(args: argparse.Namespace) -> Staged:
+    return Staging(args.staging).load(Repository(args.repo), _now())
+
+
+def _print_review(args: argparse.Namespace) -> None:
+    print(describe_staged(_load_staged(args)))
+
+
+def _empty_staging(args: argparse.Namespace) -> Staging:
+    target = Staging(args.staging)
+    if target.exists():
+        raise ReleaseError(f"{args.staging} already exists, publish or remove it first")
+    return target
+
+
+def _confirmed(question: str) -> bool:
+    try:
+        return input(question).strip().lower() == "y"
+    except EOFError:
+        return False
+
+
+def _pair(text: str) -> tuple[str, str]:
+    name, separator, value = text.partition("=")
+    if not separator or not name or not value:
+        raise ReleaseError(f"expected NAME=FILE, got {text!r}")
+    return name, value
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="crust-release", description="Prepare, sign and publish Crustline releases."
+    )
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    repo = argparse.ArgumentParser(add_help=False)
+    repo.add_argument("--repo", type=Path, required=True, help="published repository")
+    both = argparse.ArgumentParser(add_help=False, parents=[repo])
+    both.add_argument("--staging", type=Path, required=True, help="work in progress")
+
+    def command(name, function, help, parents=()):
+        sub = commands.add_parser(name, help=help, description=help, parents=parents)
+        sub.set_defaults(command=function)
+        return sub
+
+    sub = command("test-key", _test_key, "Generate a key pair for tests.")
+    sub.add_argument("name", help="name of the key owner")
+    sub.add_argument("--out", type=Path, required=True, help="directory for the key files")
+    sub.add_argument("--algorithm", choices=ALGORITHMS, default="p256")
+
+    sub = command("init", _init, "Stage a new repository from a profile.", [both])
+    sub.add_argument("--profile", type=Path, required=True)
+
+    sub = command("add-release", _add_release, "Stage a release in a channel.", [both])
+    sub.add_argument("--channel", required=True)
+    sub.add_argument("--version", required=True)
+    sub.add_argument("--component", default="crustd")
+    sub.add_argument(
+        "--artifact", action="append", required=True, metavar="PLATFORM=FILE",
+        help="e.g. linux-x86_64=target/release/crustd, repeatable",
+    )  # fmt: skip
+    sub.add_argument("--type", choices=RELEASE_TYPES, default=REGULAR)
+    sub.add_argument("--min-supported-version")
+    sub.add_argument("--enforce-after", metavar="DATE", help="e.g. 2027-06-01T00:00:00Z")
+    sub.add_argument(
+        "--drop", action="append", default=[], metavar="VERSION",
+        help="stop offering an old version, repeatable",
+    )  # fmt: skip
+
+    command("review", _review, "Show what is staged and who has signed it.", [both])
+
+    sub = command("sign", _sign, "Review the staged changes and sign them.", [both])
+    sub.add_argument("--key", type=Path, required=True)
+    sub.add_argument(
+        "--built", action="append", default=[], metavar="TARGET=FILE",
+        help="compare a staged file with your own build, repeatable",
+    )  # fmt: skip
+    sub.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+
+    sub = command("merge", _merge, "Take over signatures from a copy of the staging.", [both])
+    sub.add_argument("--from", dest="other", type=Path, required=True)
+
+    sub = command("publish", _publish, "Publish the staged changes.", [both])
+    sub.add_argument("--online-key", type=Path, required=True)
+
+    sub = command("refresh", _refresh, "Renew the timestamp. Meant to run daily.", [repo])
+    sub.add_argument("--online-key", type=Path, required=True)
+
+    sub = command("verify", _verify, "Check a repository as a client would.", [repo])
+    sub.add_argument("--trusted-root", type=Path, required=True)
+
+    command("status", _status, "Show the published state and what is staged.", [both])
+    return parser
+
+
+if __name__ == "__main__":
+    sys.exit(main())

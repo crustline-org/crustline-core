@@ -1,0 +1,39 @@
+# Proof-of-concept profile: three people, two online keys. Test keys only.
+# Key files are looked up relative to this file.
+
+[keys]
+alice = "keys/alice.pub.json"
+bob = "keys/bob.pub.json"
+carol = "keys/carol.pub.json"
+online-1 = "keys/online-1.pub.json"
+online-2 = "keys/online-2.pub.json"
+
+[roles.root]
+keys = ["alice", "bob", "carol"]
+threshold = 2
+expires_days = 365
+
+[roles.targets]
+keys = ["alice", "bob", "carol"]
+threshold = 2
+expires_days = 180
+
+[roles.snapshot]
+keys = ["online-1", "online-2"]
+threshold = 1
+expires_days = 90
+
+[roles.timestamp]
+keys = ["online-1", "online-2"]
+threshold = 1
+expires_days = 7
+
+[channels.stable]
+keys = ["alice", "bob", "carol"]
+threshold = 2
+expires_days = 180
+
+[channels.stable-priority]
+keys = ["alice", "bob", "carol"]
+threshold = 3
+expires_days = 180

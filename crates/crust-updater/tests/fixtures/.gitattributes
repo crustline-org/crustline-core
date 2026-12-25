@@ -1,0 +1,5 @@
+# Signed files must keep their exact bytes on every platform.
+metadata/** -text
+targets/** -text
+**/metadata/** -text
+**/targets/** -text
