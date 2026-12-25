@@ -99,17 +99,17 @@ impl Place {
         HttpPeer::new(self.address(), NET)
     }
 
-    async fn has(&self, server: &Server) -> bool {
+    async fn has(&self, server: &Server) -> anyhow::Result<bool> {
         let connector = HubConnector::new(self.address(), NET);
         let path = format!("id/{}", hex::encode(server.id().0));
-        connector.get(&path, &[]).await.unwrap().is_some()
+        Ok(connector.get(&path, &[]).await?.is_some())
     }
 
     /// Whom this Hub tells others about.
-    async fn lists(&self) -> Vec<SubjectId> {
-        let hubs = self.client().hubs().await.unwrap();
+    async fn lists(&self) -> anyhow::Result<Vec<SubjectId>> {
+        let hubs = self.client().hubs().await?;
         let id = |records: &Vec<Vec<u8>>| Record::parse(&records[2]).unwrap().subject_id();
-        hubs.iter().map(id).collect()
+        Ok(hubs.iter().map(id).collect())
     }
 }
 
@@ -137,14 +137,18 @@ async fn publish(place: &Place, seed: u8) -> Server {
     server
 }
 
-async fn eventually(what: &str, condition: impl AsyncFn() -> bool) {
+async fn eventually(what: &str, condition: impl AsyncFn() -> anyhow::Result<bool>) {
+    let mut failure = None;
     for _ in 0..200 {
-        if condition().await {
-            return;
+        match condition().await {
+            Ok(true) => return,
+            Ok(false) => failure = None,
+            // A busy machine may not answer in time.
+            Err(error) => failure = Some(error),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("timeout: {what}");
+    panic!("timeout: {what}, {failure:?}");
 }
 
 /// The first Hub knows nobody, the others know only the first one. When it is
@@ -158,8 +162,8 @@ async fn hubs_find_each_other_through_a_common_neighbour() {
     let c_running = c.start(&[a]).await;
     for place in &places {
         eventually("every Hub has seen every other one", async || {
-            let listed = place.lists().await;
-            places.iter().all(|place| listed.contains(&place.id))
+            let listed = place.lists().await?;
+            Ok(places.iter().all(|place| listed.contains(&place.id)))
         })
         .await;
     }
@@ -241,7 +245,7 @@ async fn a_false_address_is_not_passed_on() {
     let _b = b.start(&[]).await;
     let server = publish(&b, 11).await;
     eventually("a finds b at the address", async || a.has(&server).await).await;
-    assert!(!a.lists().await.contains(&impostor));
+    assert!(!a.lists().await.unwrap().contains(&impostor));
 }
 
 /// By default a stranger cannot make a Hub connect to its local network.
@@ -276,13 +280,13 @@ async fn hubs_for_different_games_do_not_read_each_other() {
         running.push(start(options).await);
     }
     eventually("they have met", async || {
-        chess.lists().await.contains(&go.id) && go.lists().await.contains(&chess.id)
+        Ok(chess.lists().await?.contains(&go.id) && go.lists().await?.contains(&chess.id))
     })
     .await;
     _all.stop().await;
     let server = publish(&go, 11).await;
     tokio::time::sleep(10 * INTERVAL).await;
-    assert!(!chess.has(&server).await);
+    assert!(!chess.has(&server).await.unwrap());
 }
 
 /// Hubs that have enough neighbours still try others from time to time.
@@ -297,8 +301,8 @@ async fn a_new_hub_is_read_although_all_places_are_taken() {
         running.push(start(options).await);
     }
     eventually("the places of a are taken", async || {
-        let listed = a.lists().await;
-        listed.contains(&b.id) && listed.contains(&c.id)
+        let listed = a.lists().await?;
+        Ok(listed.contains(&b.id) && listed.contains(&c.id))
     })
     .await;
     tokio::time::sleep(3 * INTERVAL).await;
@@ -306,7 +310,7 @@ async fn a_new_hub_is_read_although_all_places_are_taken() {
     options.neighbours = 1;
     running.push(start(options).await);
     eventually("the new Hub is known", async || {
-        a.lists().await.contains(&new.id)
+        Ok(a.lists().await?.contains(&new.id))
     })
     .await;
     let server = publish(new, 11).await;
@@ -328,11 +332,11 @@ async fn a_lost_database_is_filled_again() {
     eventually("c has the server again", async || c.has(&server).await).await;
     eventually("the recovery has ended", async || {
         let connector = HubConnector::new(c.address(), NET);
-        let info = connector.get("info", &[]).await.unwrap().unwrap();
+        let info = connector.get("info", &[]).await?.unwrap();
         let cbor::Value::Map(fields) = cbor::decode(&info).unwrap() else {
             panic!("the answer is a map");
         };
-        fields[3].1 == cbor::Value::text("ok")
+        Ok(fields[3].1 == cbor::Value::text("ok"))
     })
     .await;
 }
