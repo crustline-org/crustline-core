@@ -92,6 +92,9 @@ while (crust_poll_event(node, &event) == CRUST_OK) {
 
 When a player leaves, call `crust_session_end(node, player)`.
 
+> [!NOTE]
+> If players sign in on another thread than the one that takes the events, a ban can arrive before that thread has added the player to the game. Then remember the ban and look for it when you add somebody.
+
 ## The player's side
 
 The player starts your game through the client, which signs in to the server first:
