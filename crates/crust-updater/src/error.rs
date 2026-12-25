@@ -1,0 +1,82 @@
+use std::fmt::{self, Write};
+use std::path::PathBuf;
+
+use semver::Version;
+use url::Url;
+
+use crate::updater::RepoId;
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("the root has RepoID {actual}, expected {expected}")]
+    RepoIdMismatch { expected: RepoId, actual: RepoId },
+
+    #[error("{0} is already initialized")]
+    AlreadyInitialized(PathBuf),
+
+    #[error("{0} is not initialized with a trusted root")]
+    NotInitialized(PathBuf),
+
+    #[error("another updater is working in {0}")]
+    Busy(PathBuf),
+
+    #[error("the trusted root is not valid: {0}")]
+    InvalidRoot(String),
+
+    /// No source has metadata that is valid, fresh and not older than what was
+    /// seen before. The installed version keeps working.
+    #[error("no source has current update metadata{}", list(.0))]
+    NoCurrentSource(Vec<(Url, SourceStatus)>),
+
+    #[error("no release {} is offered for this platform", .0.as_ref().map_or(String::new(), Version::to_string))]
+    NotOffered(Option<Version>),
+
+    #[error("version {installed} is installed, going back to {requested} is not allowed")]
+    Downgrade {
+        installed: Version,
+        requested: Version,
+    },
+
+    /// The release exists, but no source delivered its file intact.
+    #[error("release {version} exists but could not be downloaded{}", list(.attempts))]
+    Download {
+        version: Version,
+        attempts: Vec<(Url, String)>,
+    },
+
+    #[error("{0} is damaged")]
+    DamagedState(PathBuf),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+fn list<T: fmt::Display>(entries: &[(Url, T)]) -> String {
+    let mut text = String::new();
+    for (url, detail) in entries {
+        write!(text, "\n  {url}: {detail}").expect("writing to a string cannot fail");
+    }
+    text
+}
+
+/// What an update source turned out to offer.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SourceStatus {
+    #[error("current")]
+    Current,
+
+    /// Its metadata is valid but older than what is already known. Mirrors lag
+    /// from time to time, so this is not a sign of an attack.
+    #[error("behind other sources")]
+    Behind,
+
+    #[error("its metadata has expired")]
+    Expired,
+
+    #[error("unreachable: {0}")]
+    Unreachable(String),
+
+    #[error("rejected: {0}")]
+    Rejected(String),
+}

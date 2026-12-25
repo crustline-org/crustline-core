@@ -1,0 +1,39 @@
+[package]
+name = "crust-updater"
+version = "0.0.0"
+description = "Finds, verifies and installs signed Crustline releases"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/crustline-org/crustline-core"
+publish = false
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+fs-err = "3"
+hex = "0.4"
+jiff = { version = "1", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Young library, kept behind `src/tuf.rs`. Nothing else may use it directly.
+sigstore-tuf = { version = "0.18.0", default-features = false, features = ["aws-lc-rs"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+
+# Standalone until the repository has a Cargo workspace.
+[workspace]
