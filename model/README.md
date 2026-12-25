@@ -1,6 +1,6 @@
 # Synchronization models
 
-Small executable models of the rules that Hubs use to synchronize. They check the *rules* on random adversarial histories, before any Hub exists.
+Small executable models of the rules that Hubs use to synchronize. They check the *rules* on random adversarial histories. They were written before the first Hub.
 
 > [!NOTE]
 > These are not an implementation of Crustline. They say nothing about real networks, encoding, storage or performance. A clean run is evidence that short histories contain no counterexample. It is not a proof.
@@ -217,7 +217,7 @@ One unit of model time is a minute. Long periods are scaled down with their orde
 - Digest buckets themselves. The model compares full lists, so it cannot show buckets that never match.
 - Several servers at once: identities of different servers do not affect each other in these rules.
 - Clocks set forward by mistake, several delegation slots, and root key rotation (profile B).
-- Traffic and delay. The second half of K-6 measures them on 10,000 records with real Hubs.
+- Traffic and delay. The second half of K-6 [measures them](../tools/sync-cost/README.md) with 10,000 servers and real Hubs.
 
 ## Running
 

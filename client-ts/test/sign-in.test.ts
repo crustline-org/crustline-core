@@ -86,7 +86,7 @@ test("the node recognizes a player of the Rust client", async (t) => {
   const [server, hub, folder] = [new Installation(t), await startHub(t), temporaryFolder(t)];
   const { port } = await server.start(t, hub);
   const phrase = phraseIn(run("crustline", folder, ["create-player", "--network", NET]));
-  const join = () => run("crustline", folder, ["join", "--hub", hub, server.serverId]);
+  const join = () => run("crustline", folder, ["join", "--hub", hub, "--allow-network", "127.0.0.0/8", server.serverId]);
   // The node publishes its address to the Hub soon after its start.
   const greeting = await until(join);
   const [, key] = /^Welcome, player ([0-9a-f]{16})/m.exec(greeting)!;

@@ -31,10 +31,12 @@ The rehearsal shows that the programs work together. It does not replace the exp
 
 **Open ports.** TCP 8443 on both Hubs, TCP 7443 on the game server.
 
-**Build.** On a machine with Rust, for the same or an older Linux distribution than the servers have:
+**Build.** On a 64-bit Linux machine with Rust and a C compiler for musl (`musl-tools` on Debian and Ubuntu). The programs contain all their libraries, so they do not depend on the distribution of the servers:
 
 ```sh
-cargo build --release --package crustline-hub --package crustline-node --package crustline-client
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl \
+  --package crustline-hub --package crustline-node --package crustline-client
 ```
 
 **Hubs.** Each operator creates an identity and tells the other one the address with the HubID, but nothing secret. All participants use the same network identifier.
@@ -58,6 +60,17 @@ crustd run --hub 'https://<Hub A>:8443#<HubID>' --hub 'https://<Hub B>:8443#<Hub
 crustline create-player --network 0011223344556677
 crustline join --hub 'https://<Hub A>:8443#<HubID>' --hub 'https://<Hub B>:8443#<HubID>' <ServerID>
 ```
+
+**Updates (E7, E8 and the installation in E10).** Make a repository and two releases with [`crust-release`](../../release/README.md). Both Hubs carry it, so add `--mirror 1.root.json=<RepoID>` to their commands. Offer the first release to Hub B and install it from Hub B alone. Offer the second one for E10, after Hub A is off.
+
+```sh
+crust-offer --repo <repository> --network 0011223344556677 --hub 'https://<Hub B>:8443#<HubID>'
+crust-updater --root /opt/crustline init --trusted-root 1.root.json --repo-id <RepoID>
+crust-updater --root /opt/crustline install --network 0011223344556677 \
+  --hub 'https://<Hub B>:8443#<HubID>'
+```
+
+These two programs are built like the others, with `--package crust-mirror --package crust-updater`.
 
 Then follow the table above. After Hub A is switched off for E9, the network has to work for at least 24 hours.
 
