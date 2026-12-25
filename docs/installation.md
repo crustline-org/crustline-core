@@ -81,7 +81,7 @@ Updates are installed only when you ask for them.
 
 ## Public or private
 
-- **Public:** the Hubs list your server. Everybody can learn its address, and this cannot be undone.
+- **Public:** the Hubs list your server. The node finds more Hubs by itself, so the server stays visible when some disappear. Everybody can learn its address, and this cannot be undone.
 - **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
 
 ## Your own Hub

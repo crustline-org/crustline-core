@@ -7,6 +7,7 @@
 //! max_players = 50
 //! visibility = "public"
 //! hubs = ["https://192.0.2.1:8443#<HubID>"]
+//! publish_to = 5
 //!
 //! [hub]
 //! enabled = false
@@ -62,6 +63,10 @@ pub struct Settings {
     pub visibility: Visibility,
     #[serde(default, with = "hub_addresses")]
     pub hubs: Vec<HubAddress>,
+    /// How many Hubs should show the server. If `hubs` has fewer, the node finds
+    /// the others by itself. With 0 it uses only `hubs`.
+    #[serde(default = "publish_to", skip_serializing_if = "is_default_number")]
+    pub publish_to: usize,
     /// Where to listen for players who sign in (TCP).
     #[serde(default = "sign_in_listen")]
     pub listen: SocketAddr,
@@ -189,6 +194,17 @@ impl Default for LocalApiSettings {
             listen: (Ipv4Addr::LOCALHOST, LOCAL_API_PORT).into(),
         }
     }
+}
+
+/// Section 5 of the architecture plan explains the number.
+pub const PUBLISH_TO: usize = 5;
+
+fn publish_to() -> usize {
+    PUBLISH_TO
+}
+
+fn is_default_number(number: &usize) -> bool {
+    *number == PUBLISH_TO
 }
 
 pub fn sign_in_listen() -> SocketAddr {
@@ -326,6 +342,7 @@ mod tests {
     fn the_hub_is_off_by_default() {
         let settings: Settings = toml::from_str(MINIMAL).unwrap();
         assert!(!settings.hub.enabled);
+        assert_eq!(settings.publish_to, PUBLISH_TO);
         assert_eq!(settings.listen.port(), SIGN_IN_PORT);
         assert_eq!(settings.sign_in_address().to_string(), "192.0.2.7:7443");
     }

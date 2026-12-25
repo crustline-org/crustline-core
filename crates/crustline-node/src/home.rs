@@ -5,7 +5,7 @@
 //! <home>/config/adapters.toml    programs that may use the local API
 //! <home>/keys/server.identity    working key of the server
 //! <home>/keys/hub.identity       working key of the Hub, if there is one
-//! <home>/data/                   databases, which can be large
+//! <home>/data/                   databases, which can be large, and known Hubs
 //! <home>/trust/first-root.json   the update repository that the owner trusts
 //! ```
 //!
@@ -49,6 +49,11 @@ impl Home {
 
     pub fn accounts(&self) -> PathBuf {
         self.0.join("data/accounts.db")
+    }
+
+    /// The Hubs that have answered before.
+    pub fn hub_list(&self) -> PathBuf {
+        self.0.join("data/hubs.txt")
     }
 
     pub fn hub_database(&self) -> PathBuf {

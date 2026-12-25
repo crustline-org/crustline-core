@@ -3,6 +3,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -114,6 +115,11 @@ impl HubAddress {
         self.port
     }
 
+    /// Without encryption, a Hub cannot prove who it is.
+    pub fn is_encrypted(&self) -> bool {
+        self.is_encrypted
+    }
+
     pub fn id(&self) -> Option<SubjectId> {
         self.id
     }
@@ -146,6 +152,8 @@ pub struct HubConnector {
     network: Network,
     /// Where to connect, if the host must not be looked up again.
     resolved: Option<Vec<SocketAddr>>,
+    /// Who answered the first time. A later change is refused.
+    proven: OnceLock<SubjectId>,
     state: Mutex<State>,
 }
 
@@ -155,22 +163,16 @@ struct State {
     channel: Option<Channel>,
     /// Accepts only the certificate that the Hub has proven to be its own.
     client: Option<Client>,
-    /// Who answered the first time. A later change is refused.
-    id: Option<SubjectId>,
 }
 
 impl HubConnector {
     pub fn new(address: HubAddress, network: Network) -> Self {
-        let state = State {
-            channel: None,
-            client: None,
-            id: address.id,
-        };
         Self {
             address,
             network,
             resolved: None,
-            state: Mutex::new(state),
+            proven: OnceLock::new(),
+            state: Mutex::default(),
         }
     }
 
@@ -189,8 +191,13 @@ impl HubConnector {
     }
 
     /// The identity that the Hub has proven, or the one it has to prove.
-    pub async fn id(&self) -> Option<SubjectId> {
-        self.state.lock().await.id
+    pub fn id(&self) -> Option<SubjectId> {
+        self.proven_id().or(self.address.id)
+    }
+
+    /// `None` if the Hub has not proven its identity yet.
+    pub fn proven_id(&self) -> Option<SubjectId> {
+        self.proven.get().copied()
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Vec<u8>>> {
@@ -262,13 +269,14 @@ impl HubConnector {
                         Connection::open((self.address.host.as_str(), self.address.port)).await?
                     }
                 };
-                let id = hello::verify(&mut connection, self.network, state.id).await?;
+                let id = hello::verify(&mut connection, self.network, self.id()).await?;
                 Ok::<_, anyhow::Error>((id, connection.channel()))
             };
             let (id, channel) = tokio::time::timeout(2 * CONNECT_TIMEOUT, prove)
                 .await
                 .context("the Hub does not prove its identity in time")??;
-            state.id = Some(id);
+            // The lock is held, so nobody else sets it.
+            self.proven.get_or_init(|| id);
             state.channel = Some(channel);
         }
         let client = builder

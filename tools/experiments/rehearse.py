@@ -122,12 +122,12 @@ class Server(Machine):
     def server_id(self):
         return re.search(r"\b\w{64}\b", self.run("crustd", "id"))[0]
 
-    def announce(self, name, *hubs):
+    def announce(self, name, *hubs, options=()):
         port = free_port()
         chosen = [part for hub in hubs for part in ("--hub", hub.address)]
         self.start(
             "crustd", "run", *chosen, "--name", name, "--game", GAME,
-            "--address", "127.0.0.1:27015", "--listen", f"127.0.0.1:{port}",
+            "--address", "127.0.0.1:27015", "--listen", f"127.0.0.1:{port}", *options,
         )  # fmt: skip
 
 
@@ -135,9 +135,9 @@ class Player(Machine):
     def create(self):
         self.run("crustline", "create-player", "--network", NETWORK)
 
-    def sees(self, server, *hubs):
+    def sees(self, server, *hubs, options=()):
         chosen = [part for hub in hubs for part in ("--hub", hub.address)]
-        output = self.run("crustline", "servers", "--network", NETWORK, *chosen, expect=None)
+        output = self.run("crustline", "servers", "--network", NETWORK, *chosen, *options, expect=None)
         return server.id in output
 
     def join(self, server, *hubs):
@@ -249,6 +249,21 @@ def experiments(programs: Path, base: Path, machines: list):
         "V2",
         f"two Hubs that knew only a third one found each other after {seconds:.1f} s, and the one"
         " for a single game recovered after it lost its database",
+    )
+
+    allowed = ("--allow-network", "127.0.0.0/8")
+    sixth, wanderer = machine(Server, "sixth-server"), machine(Player, "third-player")
+    sixth.create()
+    sixth.announce("Sixth", second_hub, options=allowed)
+    announced = f"{partial.address.split('#')[0]}: announced"
+    wait_for("the server finds the other Hub", lambda: announced in sixth.output())
+    check(wanderer.sees(sixth, second_hub, options=allowed), "the player knows one Hub")
+    second_hub.stop(abruptly=True)
+    check(wanderer.sees(sixth, options=allowed), "the player does not need the first Hub any more")
+    yield (
+        "V2",
+        "a server and a player that knew only one Hub found the other, and the player still sees"
+        " the server after the first one is gone",
     )
 
 

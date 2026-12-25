@@ -5,15 +5,16 @@
 //! and strangers can cause only a few connections (section 13.5 of the
 //! architecture plan). Neighbours from the configuration are always kept.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use crustline_core::hub_announcement::SYNC;
 use crustline_core::record::SubjectId;
+use crustline_net::candidate::{Route, alternate, announced_address};
 use crustline_net::hub::{HubAddress, HubConnector};
-use crustline_net::outgoing::{self, AddressRange, is_public, network_of};
+use crustline_net::outgoing::{AddressRange, network_of};
 use tokio::time::{Instant, timeout};
 
 use crate::client::HttpPeer;
@@ -30,7 +31,6 @@ const MAX_ATTEMPTS_PER_NETWORK: u32 = 4;
 const MAX_ANNOUNCED: usize = 32;
 /// Failures in a row after which a neighbour is replaced.
 const PATIENCE: u32 = 5;
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A Hub in the address book is checked again after this time, in milliseconds.
 const RECHECK: u64 = 6 * 3_600_000;
@@ -89,10 +89,7 @@ struct Candidate {
 struct Met {
     id: SubjectId,
     address: HubAddress,
-    resolved: Vec<SocketAddr>,
-    /// The network that probably belongs to one operator. `None` for local
-    /// addresses.
-    area: Option<IpAddr>,
+    route: Route,
     scope: Scope,
 }
 
@@ -179,7 +176,7 @@ impl Discovery {
     async fn drop_lost(&mut self) -> Result<()> {
         let mut configured = Vec::new();
         for neighbour in &self.configured {
-            configured.extend(neighbour.id().await);
+            configured.extend(neighbour.id());
         }
         let (kept, lost): (Vec<_>, Vec<_>) = std::mem::take(&mut self.found)
             .into_iter()
@@ -252,7 +249,7 @@ impl Discovery {
         let mut present = HashSet::from([self.own]);
         present.extend(self.found.iter().map(|found| found.id));
         for neighbour in &self.configured {
-            present.extend(neighbour.id().await);
+            present.extend(neighbour.id());
         }
         let is_calm = self.found.len() >= self.places() && !may_replace;
         let known: HashMap<SubjectId, KnownHub> =
@@ -283,44 +280,32 @@ impl Discovery {
     /// Connects to a candidate and asks who it is.
     async fn meet(&mut self, candidate: &Candidate) -> Result<Met> {
         let address = &candidate.address;
-        let resolve = outgoing::resolve(address.host(), address.port(), &self.allowed);
-        let resolved = timeout(RESOLVE_TIMEOUT, resolve).await??;
-        // One address of each kind. A name could lead to very many.
-        let v4 = resolved.iter().find(|address| address.is_ipv4());
-        let v6 = resolved.iter().find(|address| address.is_ipv6());
-        let resolved: Vec<_> = v4.into_iter().chain(v6).copied().collect();
-        let ip = resolved.first().context("the name has no address")?.ip();
-        let is_local = !is_public(ip);
-        if !is_local && !candidate.is_known {
-            for address in &resolved {
+        let route = Route::find(address, &self.allowed).await?;
+        if route.area.is_some() && !candidate.is_known {
+            for address in &route.resolved {
                 self.spend(network_of(address.ip(), 24, 48))?;
             }
         }
-        let ask = self.ask(address, &resolved);
+        let ask = self.ask(address, &route);
         let (id, scope) = timeout(ANSWER_TIMEOUT, ask).await??;
         Ok(Met {
             id,
             address: address.clone().with_id(id),
-            resolved,
-            area: (!is_local).then(|| network_of(ip, 16, 32)),
+            route,
             scope,
         })
     }
 
-    async fn ask(
-        &self,
-        address: &HubAddress,
-        resolved: &[SocketAddr],
-    ) -> Result<(SubjectId, Scope)> {
+    async fn ask(&self, address: &HubAddress, route: &Route) -> Result<(SubjectId, Scope)> {
         let network = self.context.network;
-        let resolved = resolved.to_vec();
+        let resolved = route.resolved.clone();
         let connector = HubConnector::new_resolved(address.clone(), network, resolved);
         let peer = HttpPeer::with_connector(connector, &self.context.scope);
         ensure!(
             peer.network().await? == network,
             "it belongs to another network"
         );
-        let id = peer.id().await.context("the Hub has no identity")?;
+        let id = peer.id().context("the Hub has no identity")?;
         ensure!(id != self.own, "this is the own address");
         Ok((id, peer.scope().await?))
     }
@@ -352,7 +337,8 @@ impl Discovery {
         let is_suitable = met.scope.overlaps(own)
             && (!is_partial(&met.scope) || partial.count() < places / 2)
             && others.iter().all(|found| found.id != met.id)
-            && (met.area.is_none() || others.iter().all(|found| found.area != met.area));
+            && (met.route.area.is_none()
+                || others.iter().all(|found| found.area != met.route.area));
         if !is_suitable {
             return Ok(());
         }
@@ -365,11 +351,11 @@ impl Discovery {
         println!("synchronizing with {}", met.address.to_full_text());
         let network = self.context.network;
         let connect =
-            || HubConnector::new_resolved(met.address.clone(), network, met.resolved.clone());
+            || HubConnector::new_resolved(met.address.clone(), network, met.route.resolved.clone());
         self.found.push(Found {
             neighbour: Neighbour::start(&self.context, connect, Some(PATIENCE)),
             id: met.id,
-            area: met.area,
+            area: met.route.area,
             scope: met.scope,
         });
         self.last_change = Instant::now();
@@ -401,36 +387,8 @@ fn find_addresses(store: &Store, ids: Vec<SubjectId>, now: u64) -> Result<Vec<Cl
         if !announcement.has(SYNC) {
             continue;
         }
-        let mut endpoints = announcement.endpoints.iter();
-        let address = endpoints.find_map(|endpoint| {
-            // Low ports belong to other services, which must not be disturbed.
-            let is_possible = endpoint.port == 443 || endpoint.port >= 1024;
-            let address = HubAddress::from_parts(&endpoint.host, endpoint.port);
-            address.ok().filter(|_| is_possible)
-        });
+        let address = announced_address(&announcement);
         claims.extend(address.map(|address| (id, address)));
     }
     Ok(claims)
-}
-
-/// Takes one item from each list in turn.
-fn alternate<T>(lists: Vec<Vec<T>>) -> Vec<T> {
-    let mut lists: Vec<_> = lists.into_iter().map(VecDeque::from).collect();
-    let mut result = Vec::new();
-    while !lists.is_empty() {
-        result.extend(lists.iter_mut().filter_map(VecDeque::pop_front));
-        lists.retain(|list| !list.is_empty());
-    }
-    result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_source_gets_its_turn() {
-        let mixed = alternate(vec![vec![1, 2, 3], vec![], vec![4], vec![5, 6]]);
-        assert_eq!(mixed, [1, 4, 5, 2, 6, 3]);
-    }
 }

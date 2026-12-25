@@ -6,8 +6,10 @@
 //! - [`server`] serves HTTP over such connections.
 //! - [`hello`] proves who is at the other end of a connection to a Hub.
 //! - [`hub`] sends requests to a Hub that has proven its identity.
+//! - [`candidate`] decides which Hubs named by strangers may be tried.
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
+pub mod candidate;
 mod files;
 pub mod hello;
 pub mod hub;
