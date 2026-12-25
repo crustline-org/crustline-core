@@ -1,0 +1,32 @@
+[package]
+name = "crust-updater"
+description = "Finds, verifies and installs signed Crustline releases"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+fs-err = "3"
+hex = "0.4"
+jiff = { version = "1", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Young library, kept behind `src/tuf.rs`. Nothing else may use it directly.
+sigstore-tuf = { version = "0.18.0", default-features = false, features = ["aws-lc-rs"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

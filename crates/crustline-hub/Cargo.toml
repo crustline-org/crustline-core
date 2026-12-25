@@ -1,0 +1,28 @@
+[package]
+name = "crustline-hub"
+description = "A Crustline Hub: accepts, stores and serves signed records"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8.9", features = ["http2"] }
+clap = { version = "4", features = ["derive"] }
+crustline-core = { path = "../crustline-core" }
+hex = "0.4.3"
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+
+[dev-dependencies]
+ed25519-dalek = "3.0.0"
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

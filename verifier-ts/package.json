@@ -1,0 +1,23 @@
+{
+  "name": "crustline-verifier",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Independent verifier of Crustline records and identity, written from the draft specification alone",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "verify-lines": "node src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "libsodium-wrappers-sumo": "0.9.0",
+    "typescript": "7.1.2"
+  },
+  "dependencies": {
+    "libsodium-wrappers": "0.9.0"
+  }
+}
