@@ -1,0 +1,25 @@
+[package]
+name = "crustline-device"
+description = "Crustline device check: verifies that a player's key lives in a hardware TPM 2.0 chip"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes = "0.9.4"
+cfb-mode = "0.9.1"
+hmac = "0.13.0"
+rsa = { version = "0.10.0", default-features = false, features = ["pkcs1v15", "std"] }
+sha2 = "0.11.3"
+
+[dev-dependencies]
+aes = "0.9.4"
+cfb-mode = "0.9.1"
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+hmac = "0.13.0"
