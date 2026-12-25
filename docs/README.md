@@ -1,0 +1,43 @@
+# Documentation
+
+Start with the [architecture overview](architecture.md) if you are new to Crustline.
+
+## Available now
+
+| Document | Read it to learn |
+|---|---|
+| [Architecture](architecture.md) | How the network is designed, who trusts whom, and what the design cannot do |
+| [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
+| [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
+| [Specification index](spec/README.md) | Which protocol documents are planned |
+| [Glossary](glossary.md) | What the project's terms mean |
+
+## Planned
+
+| Document | Expected |
+|---|---|
+| Full architecture plan, in English | After the current revision is complete |
+| Protocol specification, CRUST-1 to CRUST-10 | Stage P0 |
+| Installation and operator guides | With the MVP |
+| Integration guide for game servers and engines | With the MVP |
+
+## Layout
+
+```text
+docs/
+├── README.md         this index
+├── architecture.md   overview of the design
+├── technology.md     technology choices and their reasons
+├── roadmap.md        stages and what each one proves
+├── glossary.md       terms
+└── spec/
+    └── README.md     index of the protocol specification
+```
+
+## Writing conventions
+
+- Everything in this repository is written in English.
+- State clearly whether something is planned, implemented or tested. Do not present a target as a measurement.
+- Use the terms from the [glossary](glossary.md), and add new ones there.
+- Write diagrams in [Mermaid](https://mermaid.js.org/), so they can be reviewed as text and render on GitHub.
+- The specification defines the protocol. Other documents explain it and link to it.
