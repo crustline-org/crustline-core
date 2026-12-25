@@ -174,7 +174,8 @@ async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> 
     let (catalog, mut identity) = ask(&hubs, &Question::Server(id)).await?;
     let server = catalog
         .servers
-        .first()
+        .iter()
+        .max_by_key(|server| server.ts)
         .context("no Hub knows this server")?;
     identity.extend(saved.into_iter().flat_map(|saved| saved.identity));
     let target = Target {

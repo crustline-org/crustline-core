@@ -1,4 +1,4 @@
-//! The body of a `server.announce` record.
+//! What a `server.announce` record says.
 //!
 //! Provisional: CRUST-3 will define it. The fields follow sections 5.3 and
 //! 11.2 of the architecture plan.
@@ -14,7 +14,8 @@ pub const LIFETIME_MS: u64 = 15 * 60_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     pub name: String,
-    /// Identifies the game, for example `org.example.game`.
+    /// Identifies the game, for example `org.example.game`. It is the tag of the
+    /// record, up to 64 bytes, so each game of a server has its own versions.
     pub game: String,
     pub endpoints: Vec<Endpoint>,
     pub players: u64,
@@ -46,14 +47,14 @@ pub enum Transport {
 }
 
 impl Announcement {
+    /// The body of the record. The game belongs in the tag.
     pub fn to_body(&self) -> Value {
         let endpoints = self.endpoints.iter().map(Endpoint::to_value).collect();
         Value::fields([
             (0, Value::text(&self.name)),
-            (1, Value::text(&self.game)),
-            (2, Value::Array(endpoints)),
-            (3, Value::Uint(self.players)),
-            (4, Value::Uint(self.max_players)),
+            (1, Value::Array(endpoints)),
+            (2, Value::Uint(self.players)),
+            (3, Value::Uint(self.max_players)),
         ])
     }
 
@@ -66,14 +67,14 @@ impl Announcement {
         let body = record.body()?;
         Some(Self {
             name: text(body, 0)?,
-            game: text(body, 1)?,
-            endpoints: match field(body, 2)? {
+            game: String::from_utf8(record.tag().to_vec()).ok()?,
+            endpoints: match field(body, 1)? {
                 // Endpoints of a later version may be of unknown kinds.
                 Value::Array(items) => items.iter().filter_map(Endpoint::from_value).collect(),
                 _ => return None,
             },
-            players: uint(body, 3)?,
-            max_players: uint(body, 4)?,
+            players: uint(body, 2)?,
+            max_players: uint(body, 3)?,
         })
     }
 }
@@ -173,7 +174,7 @@ mod tests {
             network: Network([1; 8]),
             kind: KIND.into(),
             subject: SubjectId([2; 32]),
-            tag: Vec::new(),
+            tag: b"org.example.game".to_vec(),
             ts: 1_000_000,
             expires: 1_000_000 + LIFETIME_MS,
             deleted: false,
@@ -198,7 +199,7 @@ mod tests {
         let Value::Map(mut body) = announcement().to_body() else {
             unreachable!();
         };
-        let Value::Array(endpoints) = &mut body[2].1 else {
+        let Value::Array(endpoints) = &mut body[1].1 else {
             unreachable!();
         };
         endpoints.push(Value::Map(vec![(Value::Uint(0), Value::text("new"))]));

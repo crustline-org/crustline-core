@@ -103,9 +103,16 @@ struct RunningNode {
 }
 
 impl RunningNode {
-    fn start(mut identity: LocalIdentity, name: &str, hubs: &[&TestHub]) -> Self {
+    fn start(identity: LocalIdentity, name: &str, hubs: &[&TestHub]) -> Self {
+        Self::announcing(identity, announcement(name), hubs)
+    }
+
+    fn announcing(
+        mut identity: LocalIdentity,
+        announcement: Announcement,
+        hubs: &[&TestHub],
+    ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let announcement = announcement(name);
         let hubs = hubs.iter().map(|hub| hub.client()).collect();
         let schedule = Schedule {
             renewal: Duration::from_secs(300),
@@ -247,18 +254,47 @@ async fn the_phrase_moves_a_server_to_another_machine() {
     assert_eq!(catalog.refused, [(0, Code::BadChain)]);
 }
 
+/// Even if the node had no chance to say goodbye before.
+#[tokio::test]
+async fn a_server_that_changes_its_game_leaves_the_old_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let node = RunningNode::start(new_identity(&dir), "one", &[&hub]);
+    hub.wait_for(1).await;
+    let before = hub.servers().await;
+    node.task.abort();
+    assert!(node.task.await.is_err());
+
+    let identity = LocalIdentity::open(&dir.path().join("server.identity")).unwrap();
+    let id = identity.id();
+    let mut moved = announcement("two");
+    moved.game = "org.example.other".into();
+    let _node = RunningNode::announcing(identity, moved, &[&hub]);
+    let wait = async {
+        while names(&merge(NET, &[hub.servers().await], system_clock())) != ["two"] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, wait).await.unwrap();
+
+    // The deletion also reaches a client whose other Hub is behind.
+    let current = hub.client.server(id).await.unwrap();
+    let catalog = merge(NET, &[before, vec![current]], system_clock());
+    assert_eq!(names(&catalog), ["two"]);
+}
+
 #[test]
 fn one_moment_is_never_signed_twice() {
     let dir = tempfile::tempdir().unwrap();
     let mut identity = new_identity(&dir);
     let now = system_clock();
-    let first = identity.announce(Some(&announcement("one")), now).unwrap();
+    let first = identity.announce(&announcement("one"), now).unwrap();
     drop(identity);
     let mut identity = LocalIdentity::open(&dir.path().join("server.identity")).unwrap();
-    let second = identity.announce(None, now).unwrap();
+    let second = identity.withdraw("org.example.game", now).unwrap();
     assert_eq!((first.ts(), second.ts()), (now, now + 1));
     let an_hour_back = now - 3_600_000;
-    assert!(identity.announce(None, an_hour_back).is_err());
+    assert!(identity.withdraw("org.example.game", an_hour_back).is_err());
 }
 
 #[test]
@@ -280,7 +316,7 @@ async fn publish_many(hubs: &[&TestHub]) {
         let path = dir.path().join(number.to_string());
         let entropy = Entropy::new([number; 32]);
         let mut server = LocalIdentity::create(&path, NET, &entropy, system_clock()).unwrap();
-        let announced = server.announce(Some(&announcement("many")), system_clock());
+        let announced = server.announce(&announcement("many"), system_clock());
         records.extend(server.records().map(Clone::clone));
         records.push(announced.unwrap());
     }

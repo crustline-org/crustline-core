@@ -166,7 +166,7 @@ impl Server {
             network: NETWORK,
             kind: "server.announce".into(),
             subject: self.inception().subject_id(),
-            tag: Vec::new(),
+            tag: b"org.example.game".to_vec(),
             ts: self.ts,
             expires: self.ts + 15 * 60_000,
             deleted: false,

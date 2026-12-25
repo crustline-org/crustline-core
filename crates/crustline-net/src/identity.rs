@@ -29,6 +29,7 @@ pub struct LocalIdentity {
     inception: Record,
     delegation: Record,
     last_ts: u64,
+    last_game: Option<String>,
 }
 
 /// Creates 32 random bytes for a new recovery phrase.
@@ -64,6 +65,7 @@ impl LocalIdentity {
             inception: root.inception(network),
             delegation: delegation.map_err(|code| anyhow::anyhow!("cannot delegate: {code}"))?,
             last_ts: 0,
+            last_game: None,
         };
         identity.save()?;
         Ok(identity)
@@ -84,10 +86,16 @@ impl LocalIdentity {
                 Value::Bytes(inception),
                 Value::Bytes(delegation),
                 Value::Uint(last_ts),
+                last_game,
             ],
-        ) = <[Value; 4]>::try_from(fields)
+        ) = <[Value; 5]>::try_from(fields)
         else {
             bail!("unexpected fields");
+        };
+        let last_game = match last_game {
+            Value::Text(game) => Some(game),
+            Value::Null => None,
+            _ => bail!("unexpected fields"),
         };
         let parse = |wire: &[u8]| {
             Record::parse(wire).map_err(|code| anyhow::anyhow!("a record is refused: {code}"))
@@ -105,6 +113,7 @@ impl LocalIdentity {
             inception,
             delegation,
             last_ts,
+            last_game,
         })
     }
 
@@ -126,8 +135,21 @@ impl LocalIdentity {
         [&self.inception, &self.delegation]
     }
 
-    /// Signs an announcement, or the withdrawal of all earlier ones.
-    pub fn announce(&mut self, announcement: Option<&Announcement>, now: u64) -> Result<Record> {
+    /// The game that was announced last, even before a restart.
+    pub fn last_game(&self) -> Option<&str> {
+        self.last_game.as_deref()
+    }
+
+    pub fn announce(&mut self, announcement: &Announcement, now: u64) -> Result<Record> {
+        self.sign(&announcement.game, Some(announcement.to_body()), now)
+    }
+
+    /// Signs the deletion of all earlier announcements for the game.
+    pub fn withdraw(&mut self, game: &str, now: u64) -> Result<Record> {
+        self.sign(game, None, now)
+    }
+
+    fn sign(&mut self, game: &str, body: Option<Value>, now: u64) -> Result<Record> {
         // With a clock that went back, the record would seem older than the
         // previous one, or expire at once.
         ensure!(
@@ -139,24 +161,25 @@ impl LocalIdentity {
             network: self.network(),
             kind: announcement::KIND.into(),
             subject: self.id(),
-            tag: Vec::new(),
+            tag: game.into(),
             ts,
             expires: ts + announcement::LIFETIME_MS,
-            deleted: announcement.is_none(),
+            deleted: body.is_none(),
             signer: Signer::Slot {
                 slot: SLOT.into(),
                 generation: self.generation,
             },
             must: Vec::new(),
-            body: announcement.map_or(Value::Map(Vec::new()), Announcement::to_body),
+            body: body.unwrap_or(Value::Map(Vec::new())),
         };
         let record = draft
             .sign(&self.key)
             .map_err(|code| anyhow::anyhow!("the announcement is not valid: {code}"))?;
         // Saved first, so that the same time is never signed twice.
-        let previous = std::mem::replace(&mut self.last_ts, ts);
+        let last_ts = std::mem::replace(&mut self.last_ts, ts);
+        let last_game = self.last_game.replace(game.into());
         if let Err(error) = self.save() {
-            self.last_ts = previous;
+            (self.last_ts, self.last_game) = (last_ts, last_game);
             return Err(error);
         }
         Ok(record)
@@ -168,6 +191,7 @@ impl LocalIdentity {
             Value::Bytes(self.inception.wire().into()),
             Value::Bytes(self.delegation.wire().into()),
             Value::Uint(self.last_ts),
+            self.last_game.as_ref().map_or(Value::Null, Value::text),
         ]);
         private_file::write(&self.path, &cbor::encode(&fields))
     }

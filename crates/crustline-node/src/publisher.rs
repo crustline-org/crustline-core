@@ -43,8 +43,15 @@ pub async fn run(
     schedule: Schedule,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let first = sign(identity, Some(announcement))?;
-    let (sender, receiver) = watch::channel(first);
+    // The node may have stopped without a farewell and got another game.
+    let old_game = identity.last_game().map(String::from);
+    let old_game = old_game.filter(|game| *game != announcement.game);
+    let mut first = Vec::new();
+    if let Some(game) = old_game {
+        first.push(identity.withdraw(&game, system_clock())?);
+    }
+    first.push(identity.announce(announcement, system_clock())?);
+    let (sender, receiver) = watch::channel(batch(identity, first));
     let mut tasks = JoinSet::new();
     for hub in hubs {
         tasks.spawn(serve_hub(hub, receiver.clone(), schedule.retry));
@@ -56,13 +63,14 @@ pub async fn run(
     loop {
         tokio::select! {
             () = &mut stop => break,
-            _ = renewal.tick() => match sign(identity, Some(announcement)) {
-                Ok(batch) => drop(sender.send(batch)),
+            _ = renewal.tick() => match identity.announce(announcement, system_clock()) {
+                Ok(record) => drop(sender.send(batch(identity, vec![record]))),
                 Err(error) => eprintln!("cannot renew the announcement: {error:#}"),
             },
         }
     }
-    sender.send(sign(identity, None)?)?;
+    let farewell = identity.withdraw(&announcement.game, system_clock())?;
+    sender.send(batch(identity, vec![farewell]))?;
     // Each task ends after it has delivered the last batch.
     drop(sender);
     let farewell = async { while tasks.join_next().await.is_some() {} };
@@ -75,11 +83,10 @@ pub async fn run(
     Ok(())
 }
 
-fn sign(identity: &mut LocalIdentity, announcement: Option<&Announcement>) -> Result<Batch> {
-    let record = identity.announce(announcement, system_clock())?;
-    let mut batch: Vec<_> = identity.records().map(Record::clone).into();
-    batch.push(record);
-    Ok(Arc::new(batch))
+/// Adds what a Hub needs to verify the records.
+fn batch(identity: &LocalIdentity, records: Vec<Record>) -> Batch {
+    let proof = identity.records().into_iter().cloned();
+    Arc::new(proof.chain(records).collect())
 }
 
 /// Delivers each new batch, and repeats one that failed until there is a
