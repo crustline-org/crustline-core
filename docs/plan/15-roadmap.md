@@ -205,7 +205,7 @@ A stage is passed only if all criteria are met. The test identifiers are defined
 
 | Criterion | Measurement |
 |---|---|
-| Synchronization | R6-1…R6-22, R7-16 for synchronization |
+| Synchronization | R6-1…R6-22, R6-24, R6-25, R7-16 for synchronization |
 | Identity conflicts | R5-10 |
 | Scenarios | S-2 in full, S-5 in full, S-10 as far as unknown record types are concerned |
 | Convergence on real processes | Three Hubs of three notional operators on different machines. After a partition of 1 minute to 24 hours, the catalogs of Hubs with the same policy match no later than after two reconciliation periods |

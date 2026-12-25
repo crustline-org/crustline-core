@@ -10,7 +10,7 @@ This is the full architecture plan of Crustline: every design decision, the reas
 | **Language** | Translated from the Russian original. If a passage looks wrong or unclear, check it against the original before relying on it |
 
 > [!IMPORTANT]
-> The plan contains no measurements of an implementation. Figures for performance, resources and schedule are targets or calculations. The only result obtained so far is a run of a model of the synchronization rules, described in [4.9a](04-synchronization.md#49a-checking-the-properties-on-adversarial-histories).
+> The plan contains no measurements of an implementation. Figures for performance, resources and schedule are targets or calculations. The only results obtained so far come from models of the synchronization rules, described in [4.8](04-synchronization.md#48-synchronization-mechanisms) and [4.9a](04-synchronization.md#49a-checking-the-properties-on-adversarial-histories).
 
 ## Confidence labels
 
@@ -69,4 +69,6 @@ This is the full architecture plan of Crustline: every design decision, the reas
 
 ## Files mentioned in the plan
 
-The plan refers to earlier revisions (`ARCHITECTURE_PLAN*.md`), technology studies (`tech/00` to `tech/04`) and a model of the synchronization rules (`model/sync_model.py`). These are the team's working files, and they are not part of this repository. The [technology page](../technology.md) summarizes the choices made in the studies.
+The plan refers to earlier revisions (`ARCHITECTURE_PLAN*.md`) and technology studies (`tech/00` to `tech/04`). These are the team's working files, and they are not part of this repository. The [technology page](../technology.md) summarizes the choices made in the studies.
+
+The models of the synchronization rules (`model/`) are being added to this repository in [pull request 9](https://github.com/crustline-org/crustline-core/pull/9).

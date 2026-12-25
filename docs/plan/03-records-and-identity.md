@@ -241,7 +241,7 @@ When it starts, a node performs a **startup check** before its first publication
 
 An identity conflict exists when there are two identity records with valid signatures that cannot both be true:
 
-- two delegations of one slot with the same `gen` and different keys;
+- two delegations of one slot with the same `gen` and different content, that is, a different hash `h`. A different validity period with the same key is also a conflict;
 - two rotation events with the same `n` and different content.
 
 Both records are signed by the same key. Either the key has been compromised, or the owner has signed something contradictory.
