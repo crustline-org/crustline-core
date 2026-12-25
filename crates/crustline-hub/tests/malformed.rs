@@ -11,7 +11,7 @@ use anyhow::Result;
 use axum::body::Body;
 use axum::http::Request;
 use common::{NET, NOW, Server};
-use crustline_core::announcement::{Announcement, Endpoint, Purpose, Transport};
+use crustline_core::announcement::{Announcement, Endpoint, Kind, Purpose, Transport};
 use crustline_core::cbor::{self, Value};
 use crustline_core::record::{Record, RecordHash};
 use crustline_core::verifier::Verifier;
@@ -127,6 +127,7 @@ impl Random {
 /// An announcement that belongs into the catalog.
 fn announce(server: &Server, ts: u64, name: &str) -> Record {
     let endpoint = Endpoint {
+        kind: Kind::Direct,
         purpose: Purpose::Node,
         transport: Transport::Tcp,
         host: "192.0.2.1".into(),

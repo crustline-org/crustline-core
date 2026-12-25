@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crustline_core::announcement::{Announcement, Purpose, Transport};
+use crustline_core::announcement::{Announcement, Kind, Purpose, Transport};
 use crustline_core::record::SubjectId;
 use crustline_net::outgoing::is_public;
 use crustline_net::reach::Outcome;
@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::accounts::{Account, Ban, Totals};
 use crate::hub_state::{HubState, Reach};
+use crate::protected::{RelayState, RelayView, Relays};
 use crate::settings::{HostPort, Visibility};
 use crate::status::{Reports, Status};
 
@@ -21,6 +22,8 @@ pub struct Server {
     /// Where the game is asked for its state, if it can be.
     pub query: Option<HostPort>,
     pub reports: Reports,
+    /// Those of a protected server.
+    pub relays: Option<Relays>,
 }
 
 #[derive(Serialize)]
@@ -40,11 +43,31 @@ pub struct Overview {
     known_players: u64,
     active_bans: u64,
     hubs: Vec<HubView>,
+    relays: Vec<RelayRow>,
     checks: Vec<Check>,
 }
 
 #[derive(Serialize)]
+struct RelayRow {
+    address: String,
+    state: Tunnel,
+    /// Between the node and the relay, there and back.
+    round_trip_ms: Option<u64>,
+    /// Why there is no tunnel.
+    reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Tunnel {
+    Opening,
+    Open,
+    Failed,
+}
+
+#[derive(Serialize)]
 struct AddressView {
+    is_relay: bool,
     purpose: &'static str,
     transport: &'static str,
     host: String,
@@ -114,7 +137,13 @@ impl Overview {
             .filter(|reach| reach.time + REACH_LIFETIME > now)
             .collect();
         let hubs: Vec<_> = hubs.iter().map(|hub| HubView::new(hub, now)).collect();
-        let addresses = announcement.endpoints.iter().map(|endpoint| AddressView {
+        let endpoints = match &server.relays {
+            Some(relays) => relays.endpoints(),
+            None => announcement.endpoints.clone(),
+        };
+        let relays = server.relays.iter().flat_map(Relays::view);
+        let relays: Vec<_> = relays.map(RelayRow::new).collect();
+        let addresses = endpoints.into_iter().map(|endpoint| AddressView {
             purpose: match endpoint.purpose {
                 Purpose::Node => "sign_in",
                 Purpose::Game => "game",
@@ -124,7 +153,8 @@ impl Overview {
                 Transport::Tcp => "TCP",
                 Transport::Quic => "QUIC",
             },
-            host: endpoint.host.clone(),
+            is_relay: endpoint.kind == Kind::Relay,
+            host: endpoint.host,
             port: endpoint.port,
         });
         let addresses: Vec<_> = addresses.collect();
@@ -148,6 +178,16 @@ impl Overview {
                 check_addresses(&addresses, &reach),
             ],
             Visibility::Private => vec![private(), game],
+            Visibility::Protected if relays.iter().all(|relay| relay.state != Tunnel::Open) => {
+                // Without a relay, the Hubs cannot be reached either.
+                vec![check_relays(&relays), game]
+            }
+            Visibility::Protected => vec![
+                check_relays(&relays),
+                check_hubs(&hubs, game_state),
+                game,
+                check_addresses(&addresses, &reach),
+            ],
         };
         checks.extend(updates);
         Self {
@@ -166,6 +206,23 @@ impl Overview {
             known_players: totals.players,
             active_bans: totals.active_bans,
             hubs,
+            relays,
+        }
+    }
+}
+
+impl RelayRow {
+    fn new(relay: RelayView) -> Self {
+        let (state, round_trip, reason) = match relay.state {
+            RelayState::Opening => (Tunnel::Opening, None, None),
+            RelayState::Open { round_trip } => (Tunnel::Open, Some(round_trip), None),
+            RelayState::Failed { reason } => (Tunnel::Failed, None, Some(reason)),
+        };
+        Self {
+            address: relay.address,
+            state,
+            round_trip_ms: round_trip.map(|time| time.as_millis() as u64),
+            reason,
         }
     }
 }
@@ -201,6 +258,39 @@ fn private() -> Check {
     }
 }
 
+fn check_relays(relays: &[RelayRow]) -> Check {
+    let count = |state| relays.iter().filter(|relay| relay.state == state).count();
+    let (total, open) = (relays.len(), count(Tunnel::Open));
+    let (level, text) = if open == total {
+        (
+            Level::Good,
+            format!("{open} of {total} relays forward players. They do not see your address."),
+        )
+    } else if open > 0 {
+        (
+            Level::Notice,
+            format!("Only {open} of {total} relays can be reached. Players use what is left."),
+        )
+    } else if count(Tunnel::Opening) > 0 {
+        (
+            Level::Notice,
+            "The node is contacting the relays for the first time.".into(),
+        )
+    } else {
+        (
+            Level::Problem,
+            "No relay can be reached, so nobody can join. The node keeps trying, and does not \
+             show your address instead."
+                .into(),
+        )
+    };
+    Check {
+        level,
+        title: "Relays",
+        text,
+    }
+}
+
 fn check_hubs(hubs: &[HubView], game: GameState) -> Check {
     let count = |state| hubs.iter().filter(|hub| hub.state == state).count();
     let (total, listed) = (hubs.len(), count(Listing::Listed));
@@ -208,7 +298,7 @@ fn check_hubs(hubs: &[HubView], game: GameState) -> Check {
     let (level, text) = if total == 0 {
         (
             Level::Problem,
-            "Your server is public, but has no Hub to publish to.".into(),
+            "Your server has no Hub to publish to, so no list shows it.".into(),
         )
     } else if game == GameState::Silent {
         (
@@ -358,6 +448,13 @@ fn check_from_outside(address: &AddressView, reach: &[&Reach]) -> Option<(Level,
         );
         return Some((Level::Notice, text));
     }
+    if address.is_relay {
+        let text = format!(
+            "Players cannot sign in through the relay at {at}. Whoever runs it has to open its \
+             TCP and UDP ports in the firewall of that machine and of its hosting provider."
+        );
+        return Some((Level::Problem, text));
+    }
     let reason = match failure {
         Outcome::Refused => {
             "The machine there refuses connections. Check that the port is forwarded to this \
@@ -489,9 +586,27 @@ mod tests {
     }
 
     #[test]
+    fn one_relay_is_enough() {
+        let level = |states: &[Tunnel]| {
+            let relays = states.iter().map(|state| RelayRow {
+                address: "relay.example:7445".into(),
+                state: *state,
+                round_trip_ms: None,
+                reason: None,
+            });
+            check_relays(&relays.collect::<Vec<_>>()).level
+        };
+        assert_eq!(level(&[Tunnel::Open, Tunnel::Open]), Level::Good);
+        assert_eq!(level(&[Tunnel::Open, Tunnel::Failed]), Level::Notice);
+        assert_eq!(level(&[Tunnel::Opening, Tunnel::Failed]), Level::Notice);
+        assert_eq!(level(&[Tunnel::Failed]), Level::Problem);
+    }
+
+    #[test]
     fn a_local_address_is_a_problem() {
         let level = |host: &str| {
             let address = AddressView {
+                is_relay: false,
                 purpose: "game",
                 transport: "UDP",
                 host: host.into(),
@@ -506,7 +621,12 @@ mod tests {
     }
 
     fn from_outside(outcomes: &[Outcome]) -> Check {
+        try_address(false, outcomes)
+    }
+
+    fn try_address(is_relay: bool, outcomes: &[Outcome]) -> Check {
         let address = AddressView {
+            is_relay,
             purpose: "sign_in",
             transport: "TCP",
             host: "8.8.8.8".into(),
@@ -553,8 +673,17 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_relay_is_not_the_firewall_of_the_owner() {
+        let check = try_address(true, &[Outcome::Timeout]);
+        assert_eq!(check.level, Level::Problem);
+        assert!(check.text.contains("Whoever runs it"), "{}", check.text);
+        assert!(!check.text.contains("9.9.9.9"), "{}", check.text);
+    }
+
+    #[test]
     fn a_hub_cannot_put_other_addresses_into_the_panel() {
         let address = AddressView {
+            is_relay: false,
             purpose: "sign_in",
             transport: "TCP",
             host: "8.8.8.8".into(),

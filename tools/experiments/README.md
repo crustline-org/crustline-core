@@ -26,6 +26,26 @@ Two parts are checked elsewhere: changed records and repeated sign-ins in the te
 
 The rehearsal shows that the programs work together. It does not replace the experiments, which are about independent operators and a real network.
 
+## Hidden address
+
+```sh
+cargo build --workspace
+sudo python3 tools/experiments/hidden_address.py target/debug
+```
+
+Checks that nobody learns the address of a server behind a [relay](../../crates/crustline-relay/README.md). It needs Linux, root, `iproute2` and `tcpdump`, and takes about a minute.
+
+Network namespaces take the place of three machines: the server, one with two relays, and the public side with a Hub and a player. The server could reach the public side directly, so an attempt would not fail unnoticed. All packets are captured on both sides.
+
+| Step | What has to happen |
+|---|---|
+| Two relays | The Hub lists the server, a player signs in, and the game answers |
+| The first relay is killed | The player joins through the second |
+| The second is killed as well | Nobody can join, and the node stays silent towards the Hub. With a relay back, players join again |
+| Everything is searched | The server has sent packets only to the tunnel ports of the relays. No packet on the public side and no file of the Hub or the player contains its address |
+| Somebody knows the address | The ports of the node and the game there are closed |
+| The same server without a relay | The search finds the address, so it would have noticed a leak |
+
 ## On real servers
 
 **Machines.** Two servers for Hubs, run by two different people at two different providers, and a third machine for the game server. A small virtual server is enough for each: 1 processor core, 1 GB of memory, 10 GB of disk, a current 64-bit Linux and a public IPv4 address. No domain names and no certificates are needed. The player can be any computer at home.

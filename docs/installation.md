@@ -109,10 +109,13 @@ critical = "auto"          # auto, window or notify
 > [!NOTE]
 > The installer itself, which also does the updates, is not updated by itself yet. Run a newer installer to replace it. Your settings and identity stay.
 
-## Public or private
+## Public, private or protected
 
 - **Public:** the Hubs list your server. The node finds more Hubs by itself, so the server stays visible when some disappear. Everybody can learn its address, and this cannot be undone.
 - **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
+- **Protected:** the Hubs list your server with the address of a [relay](../crates/crustline-relay/README.md), which forwards the players. Only whoever runs the relay learns your address. You need a relay first, best on a second machine of your own.
+
+To install a protected server, add `--relay '<address>:7445#<RelayID>'` to the command, and give as `--address` where the machine reaches the game, such as `127.0.0.1:27015`. Such a node does not update by itself, because the Hubs would see its address. The [README of the node](../crates/crustline-node/README.md#protected-server) has the details.
 
 ## Your own Hub
 

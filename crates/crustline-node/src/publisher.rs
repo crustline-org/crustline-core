@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
-use crustline_core::announcement::Announcement;
+use crustline_core::announcement::{Announcement, Endpoint, Kind};
 use crustline_core::record::{Record, SubjectId};
 use crustline_net::identity::LocalIdentity;
 use crustline_net::reach::Outcome;
@@ -187,11 +187,14 @@ fn sign(
     }
     records.push(match status {
         Some(status) => {
+            let endpoints = [&announcement.endpoints[..], &status.endpoints].concat();
+            ensure_hidden(&endpoints)?;
             let announcement = Announcement {
                 name: status.name.clone(),
                 players: status.players,
                 max_players: status.max_players,
                 compat: status.compat.clone(),
+                endpoints,
                 ..announcement.clone()
             };
             identity.announce(&announcement, system_clock())?
@@ -200,6 +203,18 @@ fn sign(
     });
     *old_game = None;
     Ok(records)
+}
+
+/// Players of a server behind a relay must not learn its own address. Checked
+/// before every signature, because an address that was published stays known.
+fn ensure_hidden(endpoints: &[Endpoint]) -> Result<()> {
+    let is_direct = |endpoint: &&Endpoint| endpoint.kind == Kind::Direct;
+    let direct = endpoints.iter().filter(is_direct).count();
+    ensure!(
+        direct == 0 || direct == endpoints.len(),
+        "a server behind a relay must not announce its own address"
+    );
+    Ok(())
 }
 
 /// Adds what a Hub needs to verify the records.

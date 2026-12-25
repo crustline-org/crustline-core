@@ -20,6 +20,7 @@ pub mod join;
 pub mod phrase;
 pub mod record;
 pub mod signature;
+pub mod tunnel;
 pub mod verifier;
 
 pub use code::Code;

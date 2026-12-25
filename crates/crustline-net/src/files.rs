@@ -3,7 +3,7 @@
 /// Raises the limit as far as the system permits, because many systems start
 /// programs with room for only 1024 files. Returns how many connections one
 /// server may have, so that there are files left for the rest of the program.
-pub(crate) fn allow_many() -> usize {
+pub fn allow_many() -> usize {
     raise().map_or(usize::MAX, |files| (files / 3).max(1))
 }
 

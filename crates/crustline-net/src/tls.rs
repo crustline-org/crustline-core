@@ -5,6 +5,7 @@
 //! certificate. That proof is up to the caller.
 
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, server};
 
+use crate::private_file;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// SHA-256 of the `SubjectPublicKeyInfo` of a certificate. Identifies the
@@ -44,8 +47,29 @@ impl Certificate {
     /// Creates a certificate with a new key. Because every connection is
     /// proven anew, nothing has to be kept from one start to the next.
     pub fn generate() -> Result<Self> {
-        let key = rcgen::KeyPair::generate()?;
-        let certificate = rcgen::CertificateParams::default().self_signed(&key)?;
+        Self::with_key(&rcgen::KeyPair::generate()?)
+    }
+
+    /// Creates a certificate with the key in a file, and the file if there is
+    /// none. For a program that others recognize by its [`Channel`].
+    pub fn open(path: &Path) -> Result<Self> {
+        let key = match std::fs::read(path) {
+            Ok(bytes) => rcgen::KeyPair::try_from(bytes)
+                .with_context(|| format!("{} is damaged", path.display()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let key = rcgen::KeyPair::generate()?;
+                private_file::write(path, key.serialized_der())?;
+                key
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        Self::with_key(&key)
+    }
+
+    fn with_key(key: &rcgen::KeyPair) -> Result<Self> {
+        let certificate = rcgen::CertificateParams::default().self_signed(key)?;
         let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let mut config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -60,6 +84,11 @@ impl Certificate {
 
     pub fn channel(&self) -> Channel {
         self.channel
+    }
+
+    /// For protocols other than TLS over TCP.
+    pub fn config(&self) -> ServerConfig {
+        self.acceptor.config().as_ref().clone()
     }
 
     /// Encrypts a connection that somebody has opened.
@@ -162,7 +191,7 @@ impl Drop for Connection {
 }
 
 /// With a `channel`, only its certificate is accepted.
-pub(crate) fn client_config(channel: Option<Channel>) -> Result<ClientConfig> {
+pub fn client_config(channel: Option<Channel>) -> Result<ClientConfig> {
     let provider = provider();
     let verifier = Verifier {
         provider: provider.clone(),
