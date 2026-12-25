@@ -204,7 +204,7 @@ impl HubConnector {
         if self.address.is_encrypted {
             let prove = async {
                 let mut connection =
-                    Connection::open(&self.address.host, self.address.port).await?;
+                    Connection::open((self.address.host.as_str(), self.address.port)).await?;
                 let id = hello::verify(&mut connection, self.network, state.id).await?;
                 Ok::<_, anyhow::Error>((id, connection.channel()))
             };

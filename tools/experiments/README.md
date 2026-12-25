@@ -31,10 +31,12 @@ The rehearsal shows that the programs work together. It does not replace the exp
 
 **Open ports.** TCP 8443 on both Hubs, TCP 7443 on the game server.
 
-**Build.** On a machine with Rust, for the same or an older Linux distribution than the servers have:
+**Build.** On a 64-bit Linux machine with Rust and a C compiler for musl (`musl-tools` on Debian and Ubuntu). The programs contain all their libraries, so they do not depend on the distribution of the servers:
 
 ```sh
-cargo build --release --package crustline-hub --package crustline-node --package crustline-client
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl \
+  --package crustline-hub --package crustline-node --package crustline-client
 ```
 
 **Hubs.** Each operator creates an identity and tells the other one the address with the HubID, but nothing secret. All participants use the same network identifier.

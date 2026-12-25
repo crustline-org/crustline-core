@@ -129,7 +129,8 @@ class Player(Machine):
 
     def join(self, server, *hubs):
         chosen = [part for hub in hubs for part in ("--hub", hub.address)]
-        return self.run("crustline", "join", *chosen, server.id, expect=None)
+        allowed = ("--allow-network", "127.0.0.0/8")
+        return self.run("crustline", "join", *chosen, *allowed, server.id, expect=None)
 
 
 def experiments(programs: Path, base: Path, machines: list):
