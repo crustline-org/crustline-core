@@ -26,7 +26,7 @@ mod updater;
 
 pub use address::Address;
 pub use error::{Error, SourceStatus};
-pub use install::{Installed, active_program, fetch_verified};
+pub use install::{Installed, active_program, fetch_verified, is_insecure};
 pub use profile::check_keys;
 pub use release::{Release, ReleaseKind};
 pub use source::{FetchError, Source};

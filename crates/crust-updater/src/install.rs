@@ -235,6 +235,14 @@ pub fn active_program(root: &Path) -> Result<Option<(Version, PathBuf)>, Error> 
     Ok(Some((version, directory.join(program_name()))))
 }
 
+/// Whether the installed version is below the highest minimum that any release
+/// declared. A node that went back to it runs, but should not for long.
+pub fn is_insecure(root: &Path) -> Result<bool, Error> {
+    let installation = Installation { root };
+    let minimum = installation.min_secure_version()?;
+    Ok(minimum.is_some() && installation.active()? < minimum)
+}
+
 fn program_name() -> String {
     format!("{COMPONENT}{}", std::env::consts::EXE_SUFFIX)
 }

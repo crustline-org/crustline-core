@@ -401,6 +401,46 @@ fn only_one_updater_works_on_a_directory() {
     assert!(matches!(error, Error::Busy(_)), "{error}");
 }
 
+#[tokio::test]
+async fn a_mandatory_release_is_not_skipped() {
+    let server = Server::honest("newer").await;
+    let node = Node::new();
+    let updater = node.updater(&[&server.url]);
+    let mut report = updater.check(now()).await.unwrap();
+    let release = |text, kind| {
+        let mut release = report.releases[0].clone();
+        (release.version, release.kind) = (version(text), kind);
+        release
+    };
+    let mandatory = || ReleaseKind::Mandatory {
+        min_supported_version: version("1.0.0"),
+        enforce_after: now(),
+    };
+    report.releases = vec![
+        release("1.4.0", ReleaseKind::Regular),
+        release("1.3.0", mandatory()),
+        release("1.2.0", mandatory()),
+        release("1.1.0", ReleaseKind::Regular),
+        release("1.0.1", ReleaseKind::Critical),
+    ];
+    let candidates = || -> Vec<_> {
+        let candidates = updater.candidates(&report).unwrap();
+        candidates.iter().map(|r| r.version.to_string()).collect()
+    };
+    // The first installation may take any.
+    assert_eq!(candidates().len(), 5);
+    updater
+        .install(&report, Some(&version("1.0.1")))
+        .await
+        .unwrap();
+    assert_eq!(candidates(), ["1.2.0", "1.1.0"]);
+
+    // One that failed here must not block the ones after it.
+    let state = node.directory.path().join("state");
+    std::fs::write(state.join("unfit"), r#"{"1.2.0": "it fails"}"#).unwrap();
+    assert_eq!(candidates(), ["1.3.0", "1.1.0"]);
+}
+
 // Release descriptions.
 
 async fn unusable(server: &Server) -> (Vec<String>, Vec<(String, String)>) {

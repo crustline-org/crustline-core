@@ -33,6 +33,8 @@ enabled = true
 listen = "127.0.0.1:0"
 ```
 
+`[update]` says [when updates are installed](../../docs/installation.md#updates).
+
 `visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself.
 
 With `enabled = true` under `[hub]`, the node also runs a Hub. It listens on TCP 8443, synchronizes with the Hubs in `hubs`, and carries the updates that the owner trusts. It needs its own identity in `keys/hub.identity`. If the Hub fails, the game server is not affected.

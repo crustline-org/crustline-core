@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crust_updater::trial::{Outcome, Service, Watch, on_trial};
-use crust_updater::{Installed, Updater};
+use crust_updater::{Installed, Updater, is_insecure};
 use crustline_client::join::{NodeConnection, Target};
 use crustline_net::hello;
 use crustline_net::identity::LocalIdentity;
@@ -312,6 +312,9 @@ impl Installation {
         println!("Updates:    {}", describe(settings));
         if let Some(version) = on_trial(self.home.path())? {
             println!("  {version} is on trial. If it fails, the version before returns");
+        }
+        if is_insecure(self.home.path())? {
+            println!("  WARNING: the installed version has a known security hole");
         }
         let report = Report::load(&self.home.update_report());
         if let Some(available) = &report.available {
