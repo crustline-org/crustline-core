@@ -7,13 +7,15 @@ use crustline_core::DELTA_MS;
 use crustline_core::record::RecordHash;
 
 use crate::http::Hub;
-use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, Position};
+use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, Position, Scope};
 
 /// Bounds the work caused by one neighbour in one session.
 const MAX_PAGES: usize = 10_000;
 
 /// Another Hub, as seen by the reader. Its answers are not trusted.
 pub trait Peer: Sync {
+    /// The games whose servers it stores.
+    fn scope(&self) -> impl Future<Output = Result<Scope>> + Send;
     fn log(&self, since: Option<Position>) -> impl Future<Output = Result<LogPage>> + Send;
     fn heads(&self, after: Option<(u8, u64)>) -> impl Future<Output = Result<HeadsPage>> + Send;
     fn fetch(
@@ -42,7 +44,6 @@ pub async fn pull(hub: &Arc<Hub>, name: &str, peer: &impl Peer) -> Result<()> {
             return session.process(deferred).await.map(drop);
         }
         session.set_cursor(end).await?;
-        hub.with_store(|store, _| store.finish_recovery()).await?;
         page = peer.log(Some(end)).await?;
         ensure!(!page.reset, "the neighbour started a new log meanwhile");
     }
@@ -65,7 +66,15 @@ pub async fn pull(hub: &Arc<Hub>, name: &str, peer: &impl Peer) -> Result<()> {
         page = peer.log(Some(position)).await?;
         ensure!(!page.reset, "the neighbour started a new log meanwhile");
     }
-    session.process(deferred).await.map(drop)
+    session.process(deferred).await?;
+    let is_complete = may_advance && !page.more;
+    if is_complete && hub.with_store(|store, _| Ok(store.is_recovering())).await? {
+        let scope = peer.scope().await?;
+        let name = name.to_owned();
+        hub.with_store(move |store, _| store.finish_recovery(&name, scope))
+            .await?;
+    }
+    Ok(())
 }
 
 struct Session<'a, P> {

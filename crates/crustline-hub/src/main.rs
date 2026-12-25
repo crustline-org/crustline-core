@@ -9,6 +9,7 @@ use crustline_core::record::Network;
 use crustline_hub::service;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
+use crustline_net::outgoing::AddressRange;
 use crustline_net::system_clock;
 
 /// Experimental Crustline Hub.
@@ -58,6 +59,19 @@ struct RunOptions {
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "peer", value_name = "ADDRESS")]
     peers: Vec<HubAddress>,
+    /// Find other Hubs until this many are synchronized with, including those
+    /// named with --peer. With 0, only those are used.
+    #[arg(long, value_name = "NUMBER", default_value_t = 4)]
+    neighbours: usize,
+    /// Where others reach this Hub, such as 192.0.2.1:8443. The address is
+    /// announced to everybody, which cannot be undone. Without it, other Hubs do
+    /// not find this one.
+    #[arg(long, value_name = "HOST:PORT", value_parser = parse_public_address)]
+    public_address: Option<HubAddress>,
+    /// Allow Hubs that are found to be in this local network, such as
+    /// 192.168.1.0/24. Can be repeated.
+    #[arg(long = "allow-network", value_name = "NETWORK")]
+    allowed_networks: Vec<AddressRange>,
     /// Store only servers of this game, such as org.example.game. Can be
     /// repeated. By default, servers of all games are stored.
     #[arg(long = "game", value_name = "GAME")]
@@ -80,6 +94,12 @@ fn parse_mirror(text: &str) -> Result<(PathBuf, RepoId)> {
         .rsplit_once('=')
         .context("expected ROOT_FILE=REPO_ID")?;
     Ok((root.into(), id.parse().context("invalid RepoID")?))
+}
+
+fn parse_public_address(text: &str) -> Result<HubAddress> {
+    let (host, port) = text.rsplit_once(':').context("expected HOST:PORT")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    HubAddress::from_parts(host, port.parse().context("the port is not a number")?)
 }
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
@@ -118,6 +138,9 @@ async fn run(options: RunOptions) -> Result<()> {
         listen: options.listen,
         plain_http: options.plain_http,
         peers: options.peers,
+        neighbours: options.neighbours,
+        public_address: options.public_address,
+        allowed_networks: options.allowed_networks,
         games: options.games,
         sync_interval: Duration::from_secs(options.sync_interval),
         mirrors: options.mirrors,

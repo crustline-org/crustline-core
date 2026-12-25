@@ -2,12 +2,15 @@
 //!
 //! - `accept` decides about records and stores them.
 //! - `replicate` serves changes to neighbours and takes in theirs.
+//! - `hubs` is the address book of other Hubs.
 
 mod accept;
+mod hubs;
 mod replicate;
 mod run_file;
 mod scope;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,6 +22,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use accept::Admission;
 pub use accept::Outcome;
+pub use hubs::{KnownHub, MAX_SAMPLE};
 pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position};
 use run_file::{Run, RunFile};
 pub use scope::Scope;
@@ -69,7 +73,8 @@ pub struct CatalogPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Ok,
-    /// Data may have been lost. Ends with a full comparison with a neighbour.
+    /// Data may have been lost. Ends when this Hub has compared everything with
+    /// neighbours that together store all of its games.
     Recovering,
     /// The system clock is behind a time this Hub has already seen.
     ClockSuspect,
@@ -91,6 +96,9 @@ pub struct Store {
     run_file: Option<RunFile>,
     run_id: [u8; 16],
     recovering: bool,
+    /// The neighbours read completely since the recovery began, and which games
+    /// they store.
+    compared: HashMap<String, Scope>,
     system_clock: u64,
     t_max: u64,
     saved_t_max: u64,
@@ -128,6 +136,7 @@ impl Store {
             SCHEMA_VERSION => false,
             other => bail!("the database has unknown schema version {other}"),
         };
+        hubs::prepare(&tx)?;
         let (stored, t_max, run_id, is_clean, recovering) = tx.query_row(
             "SELECT network, t_max, run_id, is_clean, recovering FROM meta",
             [],
@@ -159,11 +168,13 @@ impl Store {
             run_file,
             run_id,
             recovering,
+            compared: HashMap::new(),
             system_clock: t_max,
             t_max,
             saved_t_max: t_max,
         };
-        if !is_as_left {
+        // It is not known which neighbours an earlier recovery has reached.
+        if !is_as_left || recovering {
             store.begin_recovery()?;
         }
         // If the program stops before this line, the next start finds two
@@ -191,6 +202,7 @@ impl Store {
         tx.execute_batch("DELETE FROM cursors; DELETE FROM deferred;")?;
         tx.commit()?;
         self.recovering = true;
+        self.compared.clear();
         Ok(())
     }
 
@@ -207,6 +219,7 @@ impl Store {
         tx.execute_batch("DELETE FROM cursors; DELETE FROM deferred;")?;
         tx.commit()?;
         self.admission.scope = scope;
+        self.compared.clear();
         Ok(())
     }
 
