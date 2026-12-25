@@ -16,12 +16,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 
+use crate::progress::Progress;
 pub use crate::senders::SenderLimits;
 use crate::senders::{Place, Senders};
 use crate::tls::Certificate;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// For requests that are under way when a connection has to end.
+/// For requests that are under way when the server stops.
 const FAREWELL: Duration = Duration::from_secs(5);
 
 /// How often idle senders are forgotten.
@@ -35,10 +36,13 @@ const MAX_COST: u64 = 100;
 pub struct Limits {
     /// Connections at the same time. Others wait.
     pub connections: usize,
-    /// After this time, a connection takes no more requests. The other side
-    /// can open a new one.
+    /// After this time, a connection takes no more requests and ends with the
+    /// last transfer. The other side can open a new one.
     pub lifetime: Duration,
     pub sender: SenderLimits,
+    /// After its lifetime, a connection ends when a transfer makes no progress
+    /// for this long.
+    pub stall: Duration,
 }
 
 impl Default for Limits {
@@ -47,6 +51,7 @@ impl Default for Limits {
             connections: 1024,
             lifetime: Duration::from_secs(5 * 60),
             sender: SenderLimits::default(),
+            stall: Duration::from_secs(10),
         }
     }
 }
@@ -97,14 +102,9 @@ pub async fn serve(
             .layer(from_fn_with_state(Arc::new(place), limit_requests));
         let mut stopped = stopped.clone();
         connections.spawn(async move {
-            let end = async {
-                tokio::select! {
-                    () = tokio::time::sleep(limits.lifetime) => {}
-                    // Fails when the sender is dropped.
-                    _ = stopped.changed() => {}
-                }
-            };
-            serve_connection(stream, &certificate, router, end).await;
+            // Fails when the sender is dropped.
+            let stop = async { drop(stopped.changed().await) };
+            serve_connection(stream, &certificate, router, limits, stop).await;
             drop(slot);
         });
     }
@@ -131,7 +131,8 @@ async fn serve_connection(
     stream: TcpStream,
     certificate: &Certificate,
     router: Router,
-    end: impl Future<Output = ()>,
+    limits: Limits,
+    stop: impl Future<Output = ()>,
 ) {
     let handshake = certificate.accept(stream);
     let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await else {
@@ -139,11 +140,21 @@ async fn serve_connection(
     };
     let builder = Builder::new(TokioExecutor::new());
     let service = TowerToHyperService::new(router);
-    let connection = builder.serve_connection(TokioIo::new(stream), service);
-    tokio::pin!(connection);
+    let progress = Progress::default();
+    let stream = TokioIo::new(progress.watch(stream));
+    let connection = builder.serve_connection(stream, service);
+    tokio::pin!(connection, stop);
     tokio::select! {
         _ = connection.as_mut() => return,
-        () = end => connection.as_mut().graceful_shutdown(),
+        () = &mut stop => connection.as_mut().graceful_shutdown(),
+        () = tokio::time::sleep(limits.lifetime) => {
+            connection.as_mut().graceful_shutdown();
+            tokio::select! {
+                _ = connection.as_mut() => return,
+                () = progress.stalled(limits.stall) => return,
+                () = &mut stop => {}
+            }
+        }
     }
     let _ = tokio::time::timeout(FAREWELL, connection).await;
 }

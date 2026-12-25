@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axum::Router;
+use axum::body::Body;
 use axum::routing::{get, post};
 use crustline_core::Code;
 use crustline_core::phrase::Entropy;
@@ -14,9 +15,11 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::server::{Limits, SenderLimits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::{Certificate, connect};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_util::io::ReaderStream;
 
 const NET: Network = Network(*b"net-test");
 
@@ -25,6 +28,24 @@ fn identity(phrase: u8, network: Network) -> LocalIdentity {
     let entropy = Entropy::new([phrase; 32]);
     let path = dir.path().join("hub.identity");
     LocalIdentity::create(&path, network, &entropy, system_clock()).unwrap()
+}
+
+const PARTS: usize = 20;
+
+/// Sends some parts of a file regularly, and then nothing unless it is complete.
+fn slow(parts: usize) -> Body {
+    let (mut sender, receiver) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        for _ in 0..parts {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sender.write_all(&[1; 4096]).await?;
+        }
+        if parts < PARTS {
+            std::future::pending::<()>().await;
+        }
+        sender.shutdown().await
+    });
+    Body::from_stream(ReaderStream::new(receiver))
 }
 
 struct TestHub {
@@ -51,11 +72,14 @@ impl TestHub {
         let router = Router::new()
             .route("/crustline/v1/greeting", get(|| async { "hello" }))
             .route("/crustline/v1/echo", post(|body: String| async { body }))
+            .route("/crustline/v1/slow", get(|| async { slow(PARTS) }))
+            .route("/crustline/v1/stalled", get(|| async { slow(2) }))
             .merge(hello::router(identity, certificate.channel()));
         let limits = Limits {
             connections: 10,
             lifetime,
             sender,
+            stall: Duration::from_millis(300),
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async { drop(stopped.await) };
@@ -166,6 +190,23 @@ async fn the_end_of_a_connection_does_not_disturb_requests() {
         assert!(connector.get("greeting", &[]).await.unwrap().is_some());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Release files are large, and some connections are slow.
+#[tokio::test]
+async fn only_a_transfer_without_progress_is_cut_off() {
+    let lifetime = Duration::from_millis(50);
+    let hub = TestHub::start(&identity(1, NET), 0, lifetime).await;
+    let connector = hub.connector();
+    let client = connector.connect().await.unwrap();
+    let get = async |path| {
+        let url = connector.url(path).unwrap();
+        client.get(url).send().await.unwrap().bytes().await
+    };
+    assert_eq!(get("slow").await.unwrap().len(), PARTS * 4096);
+    let limit = Duration::from_secs(5);
+    let stalled = tokio::time::timeout(limit, get("stalled")).await;
+    assert!(stalled.expect("the Hub ends the connection").is_err());
 }
 
 /// The client waits instead of giving up in the middle of a long catalog.
