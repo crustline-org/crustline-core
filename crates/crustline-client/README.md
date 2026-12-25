@@ -13,6 +13,24 @@ crustline create-player --network 0011223344556677
 crustline join --hub 'https://127.0.0.1:8443#<HubID>' --allow-network 127.0.0.0/8 <ServerID>
 ```
 
+## Move to another computer
+
+`create-player` shows a recovery phrase of 24 words once. On the new computer, enter it with the same network:
+
+```sh
+crustline restore-player --network 0011223344556677
+```
+
+Every server recognizes the player, because the key for each server comes from the phrase and the ServerID. Three things to know:
+
+- **The phrase does not contain the list of servers.** Join each of them once more by its ServerID, with a `--hub`.
+- **Both computers work.** The old one stays signed in as the same player, and there is no way yet to shut out only one of them.
+- **A player already on the computer is not replaced.** Choose another file with `--player`, and name it in `join`, `play` and `launch` too.
+
+Without a terminal, the phrase is read from the standard input. It is not an option of the command, because other programs can see those.
+
+## Find and join servers
+
 All Hubs are asked at the same time. After 4 seconds the client uses what has arrived, even from a Hub that stopped in the middle of its answer, and says which Hubs did not finish.
 
 `join` saves the server. The next time it connects directly, without any Hub, and asks the Hubs only if the server is no longer at the saved address.

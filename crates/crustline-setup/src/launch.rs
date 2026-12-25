@@ -66,13 +66,18 @@ pub use as_service::run;
 
 /// Windows expects the program of a service to answer it, so this one stays
 /// and runs the node beside it.
+///
+/// It also starts the node again after a failure. Windows could do that, but it
+/// keeps its plan to restart a service even if somebody stops it meanwhile. The
+/// old version would then come back in the middle of an update.
 #[cfg(windows)]
 mod as_service {
     use std::ffi::OsString;
     use std::fs::{File, OpenOptions};
-    use std::process::{Child, Stdio};
+    use std::io::Write;
+    use std::process::{Child, ExitStatus, Stdio};
     use std::sync::OnceLock;
-    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
     use fs_err as fs;
@@ -88,6 +93,8 @@ mod as_service {
 
     /// The node says goodbye to the Hubs before it stops.
     const PATIENCE: Duration = Duration::from_secs(15);
+    /// Between a failure of the node and its next start.
+    const PAUSE: Duration = Duration::from_secs(5);
     const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 
     static NODE: OnceLock<(Home, Option<PathBuf>)> = OnceLock::new();
@@ -107,6 +114,40 @@ mod as_service {
             let text = format!("the service has failed: {error:#}\n");
             let _ = fs::write(home.path().join("data/service-error.txt"), text);
         }
+    }
+
+    /// Runs the node until the service is stopped.
+    fn keep_running(home: &Home, fixed: Option<&Path>, stopped: &Receiver<()>) -> Result<()> {
+        loop {
+            let failure = match start(home, fixed) {
+                Ok(node) => match watch(node, stopped)? {
+                    Some(status) => format!("the node has ended: {status}"),
+                    None => return Ok(()),
+                },
+                Err(error) => format!("{error:#}"),
+            };
+            let pause = PAUSE.as_secs();
+            // It is no reason to stop if the log cannot be written.
+            let _ = open_log(home).and_then(|mut log| {
+                writeln!(log, "{failure}; starting it again in {pause} seconds")?;
+                Ok(())
+            });
+            if stopped.recv_timeout(PAUSE) != Err(RecvTimeoutError::Timeout) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Returns how the node has ended, or `None` if it was asked to.
+    fn watch(mut node: Child, stopped: &Receiver<()>) -> Result<Option<ExitStatus>> {
+        while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(500))
+        {
+            if let Some(status) = node.try_wait()? {
+                return Ok(Some(status));
+            }
+        }
+        finish(node)?;
+        Ok(None)
     }
 
     fn serve(home: &Home, fixed: Option<&Path>) -> Result<()> {
@@ -137,18 +178,9 @@ mod as_service {
             })
         };
         let success = ServiceExitCode::Win32(0);
-        report(ServiceState::StartPending, success)?;
-        let result = start(home, fixed).and_then(|mut node| {
-            report(ServiceState::Running, success)?;
-            let pause = Duration::from_millis(500);
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(pause) {
-                if let Some(status) = node.try_wait()? {
-                    anyhow::bail!("the node has ended: {status}");
-                }
-            }
-            report(ServiceState::StopPending, success)?;
-            finish(node)
-        });
+        report(ServiceState::Running, success)?;
+        let result = keep_running(home, fixed, &stopped);
+        let _ = report(ServiceState::StopPending, success);
         // A failure makes Windows start the service again.
         let exit_code = match result {
             Ok(()) => success,

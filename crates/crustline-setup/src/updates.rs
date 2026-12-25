@@ -14,7 +14,7 @@ use crustline_net::system_clock;
 use crustline_net::tls::Connection;
 use crustline_node::home::Home;
 use crustline_node::query::{Query, Timing};
-use crustline_node::settings::Settings;
+use crustline_node::settings::{Settings, Visibility};
 use crustline_node::updates::{Change, Mode, Report, UpdateSettings, Urgent, Wait};
 use jiff::{Timestamp, ZonedDateTime};
 use semver::Version;
@@ -86,7 +86,7 @@ fn load_settings(home: &Home) -> Result<Settings> {
 
 /// Begins to sign in, as a player would. The node has opened its database and
 /// its key by then. It is not finished, because that would leave a player.
-async fn check_node(home: &Home) -> Result<()> {
+pub async fn check_node(home: &Home) -> Result<()> {
     let settings = load_settings(home)?;
     let identity = LocalIdentity::open(&home.server_identity())?;
     let target = Target {
@@ -95,7 +95,7 @@ async fn check_node(home: &Home) -> Result<()> {
         identity: &[],
     };
     let sign_in = async {
-        let mut node = NodeConnection::open(on_this_machine(settings.listen)).await?;
+        let mut node = NodeConnection::open(on_this_machine(settings.sign_in_listen())).await?;
         node.begin(&target, system_clock()).await
     };
     let result = tokio::time::timeout(TIMEOUT, sign_in).await;
@@ -152,8 +152,9 @@ fn players(settings: &Settings) -> Option<u64> {
 impl Installation {
     /// Installs a version on command, and leaves the longer part of its trial to
     /// the scheduled update.
-    pub fn update(&self, version: Option<&Version>) -> Result<()> {
+    pub fn update(&self, version: Option<&Version>, reveal_address: bool) -> Result<()> {
         self.ensure_updatable()?;
+        self.ensure_not_hidden(reveal_address)?;
         let distribution = Distribution::load(&self.home)?;
         let updater = self.updater(&distribution)?;
         if let Some(version) = on_trial(self.home.path())? {
@@ -240,6 +241,7 @@ impl Installation {
             report.available = None;
             return Ok(None);
         }
+        self.ensure_not_hidden(false)?;
         let offered = block_on(updater.check(Timestamp::now()))?;
         print_problems(&offered);
         report.checked = Some(Timestamp::now());
@@ -298,6 +300,19 @@ impl Installation {
         record(report, &outcome);
         report.save(&self.home.update_report())?;
         Ok(outcome)
+    }
+
+    /// Updates do not come through the relays yet, so whoever offers them would
+    /// see the address of a protected server.
+    pub fn ensure_not_hidden(&self, reveal_address: bool) -> Result<()> {
+        let is_hidden = load_settings(&self.home)?.visibility == Visibility::Protected;
+        ensure!(
+            reveal_address || !is_hidden,
+            "nobody looks for updates of a protected server, because the Hubs would see its \
+             address. They would not hear which server it is. If you accept that, run\n\
+             `crustline-setup update --reveal-address`"
+        );
+        Ok(())
     }
 
     fn ensure_updatable(&self) -> Result<()> {

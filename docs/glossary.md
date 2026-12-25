@@ -10,7 +10,8 @@
 | **Full Node** | Node mode that combines a game server with Hub functions |
 | **Dedicated Hub** | Node mode with Hub functions only |
 | **Mirror** | A service that distributes update files and metadata |
-| **Relay** | A service that forwards traffic to a server in Protected mode |
+| **Relay** | A service that forwards traffic to a server in Protected mode, so that players see its address and not that of the server |
+| **RelayID** | The fingerprint of the key of a relay |
 | **Attester** | A service that confirms a player's ownership of an external account |
 
 ## Records and synchronization

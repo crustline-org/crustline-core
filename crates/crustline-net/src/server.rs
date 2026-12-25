@@ -1,14 +1,15 @@
 //! Serves HTTP over TLS, with limits against connections that do nothing.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::HttpBody;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Router};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
@@ -58,6 +59,10 @@ impl Default for Limits {
     }
 }
 
+/// Who has opened the connection of a request. [`serve`] adds it to every one.
+#[derive(Clone, Copy, Debug)]
+pub struct Sender(pub IpAddr);
+
 /// Serves until `stop` completes, then ends the open requests.
 pub async fn serve(
     listener: TcpListener,
@@ -105,6 +110,7 @@ pub async fn serve(
         let certificate = certificate.clone();
         let router = router
             .clone()
+            .layer(Extension(Sender(address.ip().to_canonical())))
             .layer(from_fn_with_state(Arc::new(place), limit_requests));
         let mut stopped = stopped.clone();
         connections.spawn(async move {

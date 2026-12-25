@@ -8,10 +8,12 @@
 //! - [`hub`] sends requests to a Hub that has proven its identity.
 //! - [`loopback`] is for servers that only this machine can reach.
 //! - [`candidate`] decides which Hubs named by strangers may be tried.
+//! - [`files`] asks the system for room for many connections.
+//! - [`reach`] is what a Hub says about the public addresses of a server.
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
 pub mod candidate;
-mod files;
+pub mod files;
 pub mod hello;
 pub mod hub;
 pub mod identity;
@@ -19,6 +21,7 @@ pub mod loopback;
 pub mod outgoing;
 pub mod private_file;
 mod progress;
+pub mod reach;
 mod senders;
 pub mod server;
 pub mod tls;

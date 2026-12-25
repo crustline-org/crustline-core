@@ -35,6 +35,18 @@ With `--public-address 192.0.2.1:8443` a Hub announces itself, so that others fi
 
 To try this on one machine, add `--allow-network 127.0.0.0/8` and a `--public-address` on `127.0.0.1` to each Hub.
 
+## Checking whether a server can be reached
+
+A node cannot see from its own machine whether a firewall keeps players out, so it asks its Hubs. The Hub takes the sign-in addresses from the valid announcement of the server, connects like a player, and lets the server prove its key. The answer says what happened, for example `reachable`, `timeout` or `other_server`. While the check runs, the answer is empty and the node asks again.
+
+Anybody can announce any address, so the check is built to be useless against others:
+
+- **Only public addresses.** Local ones are refused unless `--allow-network` permits them, and so are those of the Hub's own machine. A name is looked up once, and the Hub connects to the result.
+- **Little traffic to strangers.** An address other than the one the request came from is tried once per minute, with at most 10 in one network (IPv4 /24 or IPv6 /48) and 300 in total. The answer then says only `reachable` or `unreachable`.
+- **Only Crustline.** The Hub sends nothing but the beginning of a sign-in. Ports below 1024, except 443, and those of well-known services are not tried.
+
+The result does not decide whether the Hub lists the server. A Hub behind another server that handles TLS does not know where requests come from, so it treats every address as a foreign one. The game's own port is not checked, because each game has its own protocol.
+
 ## A Hub for some games
 
 With `--game org.example.game`, which can be repeated, a Hub stores only servers of these games and refuses others with the code `policy`. It still stores the identity records of all servers, so that it never hides from its neighbours that a key was replaced. The games can be changed at each start; the Hub then compares everything with its neighbours again.
@@ -71,6 +83,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `GET /crustline/v1/info` | Network, time, limits, state and games |
 | `POST /crustline/v1/records` | Publish up to 64 records |
 | `GET /crustline/v1/records/{type}/{subject}` | Records of one subject |
+| `POST /crustline/v1/reach` | Whether this Hub can [reach a server](#checking-whether-a-server-can-be-reached) |
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |
 | `GET /crustline/v1/servers?game=&after=` | Servers with a valid announcement, and what is needed to verify them |
 | `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |

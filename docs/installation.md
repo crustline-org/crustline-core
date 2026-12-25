@@ -12,7 +12,7 @@ The Crustline node runs beside your game server. It announces the server to seve
 | 64-bit Linux with systemd, 64-bit Windows, or Docker | The node runs as a service |
 | Administrator rights | To create the service. The node itself runs without them |
 | The public address of your game server | Players connect to it directly |
-| TCP port 7443 reachable from the internet | Players sign in there |
+| TCP port 7443 reachable from the internet | Players sign in there. For a public server, the [panel](../crates/crustline-node/README.md#is-the-port-open) shows whether Hubs can reach it |
 | The RepoID from an independent source | To recognize a fake installer |
 | Pen and paper | For the recovery phrase |
 
@@ -109,10 +109,13 @@ critical = "auto"          # auto, window or notify
 > [!NOTE]
 > The installer itself, which also does the updates, is not updated by itself yet. Run a newer installer to replace it. Your settings and identity stay.
 
-## Public or private
+## Public, private or protected
 
 - **Public:** the Hubs list your server. The node finds more Hubs by itself, so the server stays visible when some disappear. Everybody can learn its address, and this cannot be undone.
 - **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
+- **Protected:** the Hubs list your server with the address of a [relay](../crates/crustline-relay/README.md), which forwards the players. Only whoever runs the relay learns your address. You need a relay first, best on a second machine of your own.
+
+To install a protected server, add `--relay '<address>:7445#<RelayID>'` to the command, and give as `--address` where the machine reaches the game, such as `127.0.0.1:27015`. Such a node does not update by itself, because the Hubs would see its address. The [README of the node](../crates/crustline-node/README.md#protected-server) has the details.
 
 ## Your own Hub
 

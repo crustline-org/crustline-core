@@ -148,7 +148,9 @@ You should know this before you plan with Crustline.
 - **A server browser with windows and buttons.** The player's program in this repository runs in a terminal.
 - **Invitations.** A private server is not listed anywhere, and players cannot join it yet.
 
-And two things that Crustline does not do. It does not hide the address of a public server, and it does not stop attacks that flood your connection. Your host is still the one to protect you there.
+**Can it hide the address of your server?** Yes, if you choose *Protected* and have a [relay](crates/crustline-relay/README.md): a second machine that players connect to instead. Whoever runs it knows your address, and the first version is new. A *public* server shows its address to everyone.
+
+And one thing that Crustline does not do: it does not stop attacks that flood your connection. A relay takes them in place of your server, but it can be flooded as well. Your host is still the one to protect you there.
 
 **Do you want to be told when it is ready?** Choose **Watch → Custom → Releases** at the top of this page.
 
@@ -158,6 +160,7 @@ And two things that Crustline does not do. It does not hide the address of a pub
 |---|---|
 | See what an installation will look like | [Install a node](docs/installation.md) |
 | Connect your own game | [Library for games](docs/sdk.md) or [local API](docs/local-api.md) |
+| Hide the address of your server | [Crustline relay](crates/crustline-relay/README.md) |
 | Run a Hub | [Crustline Hub](crates/crustline-hub/README.md) |
 | Know how it works and whom you trust with what | [Architecture](docs/architecture.md) |
 | Write your own implementation | [Specification](docs/spec/README.md) |

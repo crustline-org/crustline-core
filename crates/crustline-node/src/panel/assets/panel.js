@@ -167,6 +167,9 @@ const checkRow = (check) =>
 
 function serverState(overview) {
   if (overview.visibility === 'private') return ['', 'Private'];
+  if (overview.visibility === 'protected' && !overview.relays.some((relay) => relay.state === 'open')) {
+    return ['problem', 'No relay'];
+  }
   if (overview.game_state === 'silent') return ['problem', 'Game does not answer'];
   const states = overview.hubs.map((hub) => hub.state);
   if (states.includes('listed')) return ['good', 'Listed'];
@@ -357,9 +360,14 @@ function nodePage(overview) {
         detail('Sign-in address', address('sign_in')),
         detail(
           'Visibility',
-          overview.visibility === 'public'
-            ? 'Public. Anyone can see the server and its address.'
-            : 'Private. No Hub is told about the server.',
+          {
+            public: 'Public. Anyone can see the server and its address.',
+            private: 'Private. No Hub is told about the server.',
+            protected: 'Protected. Anyone can see the server, but only the address of its relays.',
+          }[overview.visibility],
+        ),
+        overview.relays.map((relay) =>
+          detail('Relay', h('span', { class: 'mono wrap-anywhere' }, relay.address), relayText(relay)),
         ),
       ),
     ),
@@ -377,6 +385,12 @@ function nodePage(overview) {
       ),
     ),
   ];
+}
+
+function relayText(relay) {
+  if (relay.state === 'open') return ` Open, ${relay.round_trip_ms} ms there and back.`;
+  if (relay.state === 'opening') return ' Connecting.';
+  return ` Not reached: ${relay.reason}`;
 }
 
 // Settings
@@ -430,10 +444,19 @@ async function settingsPage() {
     h('input', { name, value: settings[name], autocomplete: 'off', ...attributes });
   const hubs = h('textarea', { name: 'hubs', rows: 5, wrap: 'off', class: 'mono', spellcheck: 'false' });
   hubs.value = settings.hubs.join('\n');
+  const relays = h('textarea', { name: 'relays', rows: 2, wrap: 'off', class: 'mono', spellcheck: 'false' });
+  relays.value = settings.relays.join('\n');
   const warning = h(
     'p',
     { class: 'warning', hidden: true },
     'Once published, the address of your server stays known, even if you make it private again.',
+  );
+  const knownAlready = h(
+    'p',
+    { class: 'warning', hidden: true },
+    'Your address has been public, so others may have saved it. To hide the server, get a new ',
+    'address from your hosting provider. Enter as game address where this machine reaches the ',
+    'game, such as 127.0.0.1:7777, and let the game listen only there.',
   );
   const error = h('p', { class: 'field-error', role: 'alert' });
   const button = h('button', { class: 'btn btn-primary' }, 'Save and restart node');
@@ -442,8 +465,9 @@ async function settingsPage() {
     {
       class: 'card settings',
       onchange: () => {
-        const isNew = settings.visibility === 'private';
-        warning.hidden = !(isNew && form.elements.visibility.value === 'public');
+        const { value } = form.elements.visibility;
+        warning.hidden = !(settings.visibility !== 'public' && value === 'public');
+        knownAlready.hidden = !(settings.visibility === 'public' && value === 'protected');
       },
       onsubmit: (event) => {
         event.preventDefault();
@@ -477,7 +501,7 @@ async function settingsPage() {
       field(
         'Game address',
         text('address', { required: true }),
-        'Public address and UDP port of the game.',
+        'Public address and UDP port of the game. If the server is protected, where this machine reaches the game.',
       ),
       field(
         'Sign-in address',
@@ -496,10 +520,24 @@ async function settingsPage() {
         'Hubs show the server and its address to everybody.',
         settings.visibility,
       ),
+      choice(
+        'visibility',
+        'protected',
+        'Protected.',
+        'Hubs show the server with the address of a relay. Players connect through it.',
+        settings.visibility,
+      ),
       choice('visibility', 'private', 'Private.', 'No Hub is told anything.', settings.visibility),
       warning,
+      knownAlready,
     ),
     field('Hubs', hubs, 'One address per line, such as https://hub.example:8443#HUBID.'),
+    field(
+      'Relays',
+      relays,
+      'Only for a protected server. One address per line, such as relay.example:7445#RELAYID. The relay ' +
+        'shows its address when it starts. Whoever runs it knows the address of your server.',
+    ),
     error,
     button,
   );
@@ -515,6 +553,7 @@ async function saveSettings(form, { revision }, { error, button }) {
     revision,
     max_players: Number(values.max_players),
     hubs: values.hubs.split('\n'),
+    relays: values.relays.split('\n'),
   };
   error.textContent = '';
   button.disabled = true;

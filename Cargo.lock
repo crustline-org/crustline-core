@@ -580,6 +580,7 @@ dependencies = [
  "clap",
  "crust-mirror",
  "crust-updater",
+ "crustline-client",
  "crustline-core",
  "crustline-net",
  "ed25519-dalek",
@@ -630,6 +631,7 @@ dependencies = [
  "crustline-core",
  "crustline-hub",
  "crustline-net",
+ "crustline-relay",
  "ed25519-dalek",
  "encoding_rs",
  "hex",
@@ -646,6 +648,41 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "crustline-relay"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "crustline-core",
+ "crustline-net",
+ "ed25519-dalek",
+ "hex",
+ "quinn",
+ "quinn-proto",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "socket2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "crustline-relay-cost"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crustline-core",
+ "crustline-net",
+ "crustline-relay",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -667,6 +704,7 @@ dependencies = [
  "crustline-core",
  "crustline-net",
  "crustline-node",
+ "crustline-relay",
  "embed-manifest",
  "encoding_rs",
  "fs-err",

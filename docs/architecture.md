@@ -65,7 +65,7 @@ flowchart TB
 
 The path from the player to the server never passes through a Hub. A client that already knows a server's identity and address can connect while every Hub is offline.
 
-Crustline does not carry or change game traffic in the Public and Private modes. The engine's own networking stays in place.
+Crustline does not carry or change game traffic in the Public and Private modes. The engine's own networking stays in place. In Protected mode, a relay forwards it unchanged.
 
 ## Components
 
@@ -159,7 +159,9 @@ The owner chooses how the server can be found.
 | **Listed by Hubs** | Yes | No | Yes |
 | **How players connect** | Directly | Directly, by invitation or saved server | Through a relay |
 | **Who learns the real address** | Everyone | People with an invitation | Relay operators, the host and networks on the path |
-| **Planned for** | MVP | MVP | After the MVP |
+| **State** | Planned for the MVP | Planned for the MVP | [First version](../crates/crustline-relay/README.md), complete after the MVP |
+
+In Protected mode, the node opens an encrypted tunnel to each relay that the owner has named. It announces only the addresses of the relays and reaches Hubs through them. If no relay can be reached, the server is offline, and the node does not fall back to its own address.
 
 Without an explicit choice, a server is Private. An address that was once public cannot be made secret again by changing the mode.
 

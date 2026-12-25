@@ -2,11 +2,12 @@ mod hubs;
 
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::catalog::Server;
 use crustline_client::gather::Question;
@@ -42,6 +43,14 @@ enum Command {
     },
     /// Create a player and show the recovery phrase once.
     CreatePlayer {
+        #[command(flatten)]
+        player: PlayerFile,
+        #[command(flatten)]
+        network: NetworkOption,
+    },
+    /// Bring a player to this computer. Reads the recovery phrase from the
+    /// standard input. Servers recognize the player.
+    RestorePlayer {
         #[command(flatten)]
         player: PlayerFile,
         #[command(flatten)]
@@ -155,6 +164,10 @@ async fn main() -> Result<ExitCode> {
             create_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::RestorePlayer { player, network } => {
+            restore_player(&player.path, network.id)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Join { visit, nickname } => {
             let visited = join_server(visit, nickname.as_deref()).await?;
             if let Some(token) = &visited.joined.token {
@@ -241,6 +254,29 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
         path.display()
     );
     println!("the same secret without a password, so keep both private.");
+    println!("On another computer, `crustline restore-player` asks for the phrase.");
+    Ok(())
+}
+
+fn restore_player(path: &Path, network: Network) -> Result<()> {
+    // Profile::create checks this too, but only after the phrase was typed.
+    ensure!(
+        !path.exists(),
+        "{} already contains a player",
+        path.display()
+    );
+    if stdin().is_terminal() {
+        eprintln!("Enter the recovery phrase of 24 words on one line:");
+    }
+    let mut phrase = String::new();
+    stdin().read_line(&mut phrase)?;
+    Profile::create(path, network, Entropy::from_phrase(&phrase)?)?;
+    println!(
+        "The player is restored. The file {} contains the secret",
+        path.display()
+    );
+    println!("without a password, so keep it private. Join your servers by their ServerID");
+    println!("once more, because the phrase does not contain the list of them.");
     Ok(())
 }
 

@@ -96,6 +96,19 @@ test("the node recognizes a player of the Rust client", async (t) => {
   assert.match(join(), /^Welcome back, player /m);
 });
 
+test("the node recognizes a player who was restored from the phrase on another computer", async (t) => {
+  const [server, hub, old, fresh] = [new Installation(t), await startHub(t), temporaryFolder(t), temporaryFolder(t)];
+  await server.start(t, hub);
+  const join = (folder: string) =>
+    run("crustline", folder, ["join", "--hub", hub, "--allow-network", "127.0.0.0/8", server.serverId]);
+  const phrase = phraseIn(run("crustline", old, ["create-player", "--network", NET]));
+  // The node publishes its address to the Hub soon after its start.
+  const [, key] = /^Welcome, player ([0-9a-f]{16})/m.exec(await until(() => join(old)))!;
+  run("crustline", fresh, ["restore-player", "--network", NET], `${phrase}\n`);
+  const [, restored] = /^Welcome back, player ([0-9a-f]{16})/m.exec(join(fresh))!;
+  assert.equal(restored, key);
+});
+
 test("an intermediary with its own certificate is noticed before the player signs", async (t) => {
   const server = new Installation(t);
   const { port } = await server.start(t);

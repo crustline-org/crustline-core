@@ -191,7 +191,7 @@ pub fn state() -> Result<State> {
     let status = service.query_status()?;
     Ok(match status.current_state {
         ServiceState::Running => State::Running,
-        // After a failure, Windows starts it again.
+        // After a failure of the program itself, Windows starts it again.
         ServiceState::Stopped if is_failure(&status.exit_code) => State::Changing,
         ServiceState::Stopped => State::Stopped,
         _ => State::Changing,

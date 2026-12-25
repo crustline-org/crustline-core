@@ -160,13 +160,13 @@ def check_permissions():
     check(owner == "crustline", "the node runs under its own account")
 
 
-def crash():
-    """Ends the node without warning. Returns a function that finds a new one."""
+def crash(name="crustd"):
+    """Ends a program without warning. Returns a function that finds a new one."""
     if IS_WINDOWS:
 
         def process():
-            listing = run("tasklist", "/fi", "imagename eq crustd.exe", "/fo", "csv", "/nh")
-            found = re.search(r'"crustd.exe","(\d+)"', listing)
+            listing = run("tasklist", "/fi", f"imagename eq {name}.exe", "/fo", "csv", "/nh")
+            found = re.search(rf'"{name}.exe","(\d+)"', listing)
             return found and found[1]
 
         old = process()
@@ -174,12 +174,30 @@ def crash():
     else:
 
         def process():
-            result = subprocess.run(["pgrep", "-x", "crustd"], capture_output=True, text=True)
+            result = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
             return result.stdout.strip()
 
         old = process()
         run("kill", "-9", old)
     return lambda: process() and process() != old
+
+
+def check_stop_after_crash():
+    """An update may stop the service while a restart is still due after a failure."""
+
+    def state():
+        return re.search(r"STATE\s+: \d+\s+(\w+)", run("sc", "query", "Crustline"))[1]
+
+    crash()
+    time.sleep(1)
+    # Something else may start it before the restart is due.
+    subprocess.run(["sc", "start", "Crustline"], capture_output=True)
+    wait_for(lambda: state() == "RUNNING", "the service runs after a crash")
+    run("sc", "stop", "Crustline")
+    wait_for(lambda: state() == "STOPPED", "it can be stopped at once")
+    time.sleep(8)
+    check(state() == "STOPPED", "Windows does not start it again")
+    run("sc", "start", "Crustline")
 
 
 def publish(work, version):
@@ -302,6 +320,11 @@ def main():
         check(server_id() == first_id, "installing again keeps the server")
 
         wait_for(is_settled, "the system looks for updates")
+        if IS_WINDOWS:
+            check_stop_after_crash()
+            has_restarted = crash("crustline-setup")
+            wait_for(has_restarted, "the program that runs the node starts again too")
+        wait_for(lambda: "running\n" in setup("status"), "players can sign in after that")
         publish(work, "1.1.0")
         check("1.1.0 is available" in setup("update", "--check"), "the update is announced")
         setup("update")

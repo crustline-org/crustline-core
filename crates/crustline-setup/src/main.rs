@@ -59,6 +59,9 @@ enum Command {
         /// Install this version instead of the newest
         #[arg(long)]
         version: Option<Version>,
+        /// Of a protected server: let the Hubs see the address of this machine
+        #[arg(long)]
+        reveal_address: bool,
         /// Go back to the version before the present one
         #[arg(long, conflicts_with_all = ["check", "version"])]
         previous: bool,
@@ -153,12 +156,20 @@ fn run(options: Options) -> Result<()> {
         Command::Configure(answers) => node.configure(distribution, &answers, prompt),
         Command::Status => node.status(),
         Command::Panel => launch::show_panel_link(&node.home, node.fixed.as_deref()),
-        Command::Update { check: true, .. } => node.check(),
+        Command::Update {
+            check: true,
+            reveal_address,
+            ..
+        } => node.check(reveal_address),
         Command::Update { previous: true, .. } => node.go_back(),
         Command::Update {
             scheduled: true, ..
         } => node.update_as_agreed(),
-        Command::Update { version, .. } => node.update(version.as_ref()),
+        Command::Update {
+            version,
+            reveal_address,
+            ..
+        } => node.update(version.as_ref(), reveal_address),
         Command::Hub { state, phrase_to } => {
             let enable = matches!(state, Switch::On);
             node.hub(enable, phrase_to.as_deref(), prompt)

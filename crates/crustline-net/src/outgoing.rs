@@ -4,13 +4,10 @@
 //! record could make a program send requests into the network of its user
 //! (section 13.5 of the architecture plan, rules E1, E2 and E7). Addresses
 //! from the configuration of the operator do not need them.
-//!
-//! Not checked yet: whether an address belongs to this machine although it is
-//! public.
 
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, ensure};
@@ -142,6 +139,12 @@ pub fn is_public(address: IpAddr) -> bool {
             PUBLIC_V6.contains(address) && !is_in(&NOT_PUBLIC_V6) && !is_isatap
         }
     }
+}
+
+/// Whether the address belongs to this machine, which is so if a socket can
+/// have it. Behind a router, the public address does not.
+pub fn is_own(address: IpAddr) -> bool {
+    UdpSocket::bind((address, 0)).is_ok()
 }
 
 /// Names that lead into a local network or nowhere.
@@ -308,6 +311,12 @@ mod tests {
         ] {
             assert!(!is_public(address.parse().unwrap()), "{address}");
         }
+    }
+
+    #[test]
+    fn this_machine_knows_its_own_addresses() {
+        assert!(is_own("127.0.0.1".parse().unwrap()));
+        assert!(!is_own("192.0.2.1".parse().unwrap()));
     }
 
     #[test]

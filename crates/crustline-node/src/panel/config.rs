@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use crustline_net::hub::HubAddress;
+use crustline_relay::address::RelayAddress;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
@@ -21,6 +22,8 @@ const MAX_NAME: usize = 64;
 /// The game is the tag of a record.
 const MAX_GAME: usize = 64;
 const MAX_HUBS: usize = 16;
+/// Each of them has two addresses in the announcement.
+const MAX_RELAYS: usize = 4;
 const MAX_PLAYERS: u64 = 100_000;
 
 /// The settings of an installed node.
@@ -47,6 +50,8 @@ pub struct Form {
     max_players: u64,
     visibility: Visibility,
     hubs: Vec<String>,
+    /// Used only by a protected server.
+    relays: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -76,6 +81,11 @@ impl Config {
             max_players: settings.max_players,
             visibility: settings.visibility,
             hubs: settings.hubs.iter().map(HubAddress::to_full_text).collect(),
+            relays: settings
+                .relays
+                .iter()
+                .map(RelayAddress::to_string)
+                .collect(),
             query_address: query.map_or_else(String::new, |query| query.address.to_string()),
             query_encoding: encoding.name().into(),
             name: settings.name.unwrap_or_default(),
@@ -159,7 +169,10 @@ impl Form {
         settings.sign_in_address = sign_in_address;
         settings.max_players = self.max_players;
         settings.visibility = self.visibility;
-        Ok(())
+        settings.relays = parse_relays(&self.relays)?;
+        settings
+            .check()
+            .map_err(|error| format!("This is not possible: {error}."))
     }
 }
 
@@ -195,6 +208,25 @@ fn parse_hubs(lines: &[String]) -> Result<Vec<HubAddress>, String> {
         return Err(format!("At most {MAX_HUBS} Hubs are possible."));
     }
     Ok(hubs)
+}
+
+fn parse_relays(lines: &[String]) -> Result<Vec<RelayAddress>, String> {
+    let mut relays = Vec::new();
+    for line in lines.iter().map(|line| line.trim()) {
+        if line.is_empty() {
+            continue;
+        }
+        let relay: RelayAddress = line
+            .parse()
+            .map_err(|error| format!("The relay {line} is not valid: {error:#}."))?;
+        if !relays.contains(&relay) {
+            relays.push(relay);
+        }
+    }
+    if relays.len() > MAX_RELAYS {
+        return Err(format!("At most {MAX_RELAYS} relays are possible."));
+    }
+    Ok(relays)
 }
 
 #[cfg(test)]
@@ -272,7 +304,7 @@ mod tests {
     fn mistakes_change_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let config = config(&directory);
-        let mistakes: [fn(&mut Form); 9] = [
+        let mistakes: [fn(&mut Form); 11] = [
             |form| form.name = " ".into(),
             |form| form.name = "x".repeat(65),
             |form| form.name = "a\nb".into(),
@@ -282,6 +314,8 @@ mod tests {
             |form| form.sign_in_address = "-".into(),
             |form| form.max_players = 100_001,
             |form| form.hubs = vec!["http://hub.example".into()],
+            |form| form.relays = vec!["relay.example:7445".into()],
+            |form| form.visibility = Visibility::Protected,
         ];
         for (index, mistake) in mistakes.into_iter().enumerate() {
             let mut form = config.read().unwrap();
