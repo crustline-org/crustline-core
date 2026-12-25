@@ -21,16 +21,11 @@ axum = { version = "0.8.9", default-features = false, features = ["http2"] }
 clap = { version = "4", features = ["derive"] }
 crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
+crustline-net = { path = "../crustline-net" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
-getrandom = "0.4"
 hex = "0.4.3"
-hyper-util = { version = "0.1", features = ["http2", "server-auto", "service", "tokio"] }
-rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-sha2 = "0.11.3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-rustls = { version = "0.26.6", default-features = false }
 
 [dev-dependencies]
 crustline-hub = { path = "../crustline-hub" }

@@ -9,10 +9,11 @@ use crustline_client::catalog::{Catalog, Server, merge};
 use crustline_client::hub::{Entry, HubClient};
 use crustline_client::join::{Joined, Target, join};
 use crustline_client::profile::{Profile, SavedServer};
-use crustline_client::system_clock;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::hub::HubAddress;
+use crustline_net::{random, system_clock};
 use tokio::task::JoinSet;
 
 /// Experimental Crustline client.
@@ -44,8 +45,8 @@ enum Command {
     Join {
         #[command(flatten)]
         player: PlayerFile,
-        #[arg(long = "hub", value_name = "URL")]
-        hubs: Vec<String>,
+        #[arg(long = "hub", value_name = "ADDRESS")]
+        hubs: Vec<HubAddress>,
         #[arg(value_parser = parse_id)]
         server: SubjectId,
     },
@@ -60,9 +61,10 @@ enum Command {
 
 #[derive(Args)]
 struct Hubs {
-    /// Hub to ask, such as http://192.0.2.1:8080. Repeat it for several Hubs.
-    #[arg(long = "hub", value_name = "URL", required = true)]
-    addresses: Vec<String>,
+    /// Hub to ask, such as https://192.0.2.1:8443#HUBID. Repeat it for
+    /// several Hubs. Without the HubID, whoever answers is accepted.
+    #[arg(long = "hub", value_name = "ADDRESS", required = true)]
+    addresses: Vec<HubAddress>,
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
@@ -124,9 +126,7 @@ enum Question {
 }
 
 fn create_player(path: &Path, network: Network) -> Result<()> {
-    let mut secret = [0; 32];
-    getrandom::fill(&mut secret).map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
-    let secret = Entropy::new(secret);
+    let secret = Entropy::new(random()?);
     let phrase = secret.to_phrase();
     Profile::create(path, network, secret)?;
     println!("Recovery phrase:\n\n{}\n", *phrase);
@@ -138,7 +138,7 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     Ok(())
 }
 
-async fn join_server(path: &Path, addresses: Vec<String>, id: SubjectId) -> Result<()> {
+async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> Result<()> {
     let mut profile = Profile::open(path)?;
     let network = profile.network();
     let saved = profile.server(id).cloned();
@@ -220,7 +220,10 @@ fn short(player: &[u8; 32]) -> String {
 async fn ask(hubs: &Hubs, question: &Question) -> Result<(Catalog, Vec<Vec<u8>>)> {
     let mut tasks = JoinSet::new();
     for (index, address) in hubs.addresses.iter().enumerate() {
-        let (hub, question) = (HubClient::new(address)?, question.clone());
+        let (hub, question) = (
+            HubClient::new(address.clone(), hubs.network),
+            question.clone(),
+        );
         tasks.spawn(async move {
             let answer = match question {
                 Question::Servers(game) => hub.servers(game.as_deref()).await,

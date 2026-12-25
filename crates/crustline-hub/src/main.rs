@@ -1,15 +1,20 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use crustline_core::record::Network;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
 use crustline_hub::sync::pull;
+use crustline_net::hub::HubAddress;
+use crustline_net::identity::{LocalIdentity, new_entropy};
+use crustline_net::server::{Limits, serve};
+use crustline_net::tls::Certificate;
+use crustline_net::{hello, system_clock};
 use tokio::net::TcpListener;
 use tokio::time::MissedTickBehavior;
 
@@ -17,26 +22,60 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Experimental Crustline Hub.
 ///
-/// Speaks HTTP without TLS and has no limits per sender, so do not expose it
-/// to the internet.
+/// Has no limits per sender yet, so do not expose it to the internet for long.
 #[derive(Parser)]
+#[command(args_conflicts_with_subcommands = true)]
 struct Options {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    run: RunOptions,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create the identity of the Hub and show its recovery phrase once.
+    Init {
+        /// File for the working key of the Hub.
+        #[arg(long, default_value = IDENTITY_FILE)]
+        identity: PathBuf,
+        /// Network identifier, 16 hexadecimal digits.
+        #[arg(long, value_parser = parse_network)]
+        network: Network,
+    },
+}
+
+const IDENTITY_FILE: &str = "hub.identity";
+
+#[derive(Args)]
+struct RunOptions {
+    /// File with the working key of the Hub, made by `init`. It also decides
+    /// the network.
+    #[arg(long, default_value = IDENTITY_FILE)]
+    identity: PathBuf,
     /// Database file. Must be on a local disk.
     #[arg(long, default_value = "hub.db")]
     database: PathBuf,
     /// Address to listen on.
-    #[arg(long, default_value = "127.0.0.1:8080")]
+    #[arg(long, default_value = "127.0.0.1:8443")]
     listen: SocketAddr,
-    /// Network identifier, 16 hexadecimal digits.
-    #[arg(long, value_parser = parse_network)]
-    network: Network,
-    /// Hub to synchronize with, such as http://192.0.2.1:8080. Can be repeated.
-    #[arg(long = "peer", value_name = "URL")]
-    peers: Vec<String>,
+    /// Serve without encryption, for another server on this machine that
+    /// handles TLS. Needs a loopback address in --listen.
+    #[arg(long)]
+    plain_http: bool,
+    /// Hub to synchronize with, such as https://192.0.2.1:8443#HUBID. Can be
+    /// repeated. Without the HubID, whoever answers is accepted.
+    #[arg(long = "peer", value_name = "ADDRESS")]
+    peers: Vec<HubAddress>,
     /// Seconds between two synchronizations with the same Hub.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     sync_interval: u64,
 }
+
+const LIMITS: Limits = Limits {
+    connections: 1024,
+    lifetime: Duration::from_secs(5 * 60),
+};
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     let mut network = [0; 8];
@@ -44,36 +83,62 @@ fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     Ok(Network(network))
 }
 
-fn system_clock() -> u64 {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
-    elapsed.map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let options = Options::parse();
-    let store = Store::open(&options.database, options.network)?;
+    match options.command {
+        Some(Command::Init { identity, network }) => init(&identity, network),
+        None => run(options.run).await,
+    }
+}
+
+fn init(path: &Path, network: Network) -> Result<()> {
+    let entropy = new_entropy()?;
+    let identity = LocalIdentity::create(path, network, &entropy, system_clock())?;
+    println!("HubID: {}\n", hex::encode(identity.id().0));
+    println!("Recovery phrase:\n\n{}\n", *entropy.to_phrase());
+    println!("Write it down and keep it secret. It is not stored anywhere, and whoever has");
+    println!("it can pretend to be this Hub.");
+    Ok(())
+}
+
+async fn run(options: RunOptions) -> Result<()> {
+    let identity = LocalIdentity::open(&options.identity)
+        .context("the Hub needs an identity; create one with `crustline-hub init`")?;
+    ensure!(
+        !options.plain_http || options.listen.ip().is_loopback(),
+        "--plain-http is allowed only with a loopback address"
+    );
+    let network = identity.network();
+    let store = Store::open(&options.database, network)?;
     let hub = Arc::new(Hub::new(store, system_clock));
     let listener = TcpListener::bind(options.listen)
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
-    println!("listening on http://{}", listener.local_addr()?);
+    let address = listener.local_addr()?;
 
     tokio::spawn(purge_regularly(hub.clone()));
     let interval = Duration::from_secs(options.sync_interval);
     for address in options.peers {
-        let peer = HttpPeer::new(&address)?;
-        tokio::spawn(pull_regularly(
-            hub.clone(),
-            address,
-            peer,
-            options.network,
-            interval,
-        ));
+        let name = address.to_string();
+        let peer = HttpPeer::new(address, network);
+        tokio::spawn(pull_regularly(hub.clone(), name, peer, network, interval));
     }
-    axum::serve(listener, router(hub.clone()))
-        .with_graceful_shutdown(shutdown_requested())
-        .await?;
+    let app = router(hub.clone());
+    if options.plain_http {
+        println!("listening on http://{address}");
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_requested())
+            .await?;
+    } else {
+        println!(
+            "listening on https://{address}#{}",
+            hex::encode(identity.id().0)
+        );
+        let certificate = Certificate::generate()?;
+        let app = app.merge(hello::router(&identity, certificate.channel()));
+        serve(listener, certificate, app, LIMITS, shutdown_requested()).await;
+    }
     hub.close().await
 }
 

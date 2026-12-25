@@ -9,8 +9,7 @@ use crustline_core::announcement::{Announcement, Endpoint};
 use crustline_core::cbor::{self, Value};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, Record, SubjectId};
-
-use crate::private_file;
+use crustline_net::private_file;
 
 /// Keeps the file within the limits of the CBOR profile.
 const MAX_SERVERS: usize = 1000;

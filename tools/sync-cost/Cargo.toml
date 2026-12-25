@@ -14,7 +14,7 @@ workspace = true
 anyhow = "1"
 crustline-core = { path = "../../crates/crustline-core" }
 crustline-hub = { path = "../../crates/crustline-hub" }
+crustline-net = { path = "../../crates/crustline-net" }
 ed25519-dalek = "3.0.0"
-reqwest = { version = "0.13.5", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }

@@ -5,15 +5,17 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::hub::HubClient;
-use crustline_client::system_clock;
 use crustline_core::announcement::{self, Announcement, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
+use crustline_net::hub::HubAddress;
+use crustline_net::identity::{LocalIdentity, new_entropy};
+use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
-use crustline_node::identity::{ServerIdentity, new_entropy};
 use crustline_node::publisher::{Schedule, run};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 /// Experimental Crustline node.
 #[derive(Parser)]
@@ -47,9 +49,10 @@ struct NetworkOption {
 
 #[derive(Args)]
 struct RunOptions {
-    /// Hub to publish to, such as http://192.0.2.1:8080. Can be repeated.
-    #[arg(long = "hub", value_name = "URL", required = true)]
-    hubs: Vec<String>,
+    /// Hub to publish to, such as https://192.0.2.1:8443#HUBID. Can be
+    /// repeated. Without the HubID, whoever answers is accepted.
+    #[arg(long = "hub", value_name = "ADDRESS", required = true)]
+    hubs: Vec<HubAddress>,
     /// Name of the server, for people.
     #[arg(long)]
     name: String,
@@ -94,7 +97,7 @@ async fn main() -> Result<()> {
         Command::Init(NetworkOption { network }) => {
             let entropy = new_entropy()?;
             let identity =
-                ServerIdentity::create(&options.identity, network, &entropy, system_clock())?;
+                LocalIdentity::create(&options.identity, network, &entropy, system_clock())?;
             println!("ServerID: {}\n", hex::encode(identity.id().0));
             println!("Recovery phrase:\n\n{}\n", *entropy.to_phrase());
             println!("Write it down and keep it secret. It is not stored anywhere, and without");
@@ -113,29 +116,28 @@ async fn main() -> Result<()> {
             stdin().read_line(&mut phrase)?;
             let entropy = Entropy::from_phrase(&phrase)?;
             let identity =
-                ServerIdentity::create(&options.identity, network, &entropy, system_clock())?;
+                LocalIdentity::create(&options.identity, network, &entropy, system_clock())?;
             println!("ServerID: {}", hex::encode(identity.id().0));
             Ok(())
         }
         Command::Id => {
-            let identity = ServerIdentity::open(&options.identity)?;
+            let identity = LocalIdentity::open(&options.identity)?;
             println!("{}", hex::encode(identity.id().0));
             Ok(())
         }
         Command::Run(run_options) => {
-            let mut identity = ServerIdentity::open(&options.identity)?;
-            let hubs = run_options
-                .hubs
-                .iter()
-                .map(|address| HubClient::new(address));
-            let hubs = hubs.collect::<Result<_>>()?;
+            let mut identity = LocalIdentity::open(&options.identity)?;
+            let hubs = run_options.hubs.into_iter();
+            let hubs = hubs.map(|hub| HubClient::new(hub, identity.network()));
+            let hubs = hubs.collect();
             let accounts = Accounts::open(&run_options.accounts)?;
             let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
             let listener = TcpListener::bind(run_options.listen)
                 .await
                 .with_context(|| format!("cannot listen on {}", run_options.listen))?;
             let listen_port = listener.local_addr()?.port();
-            tokio::spawn(endpoint.serve(listener));
+            let (stopping, stopped) = oneshot::channel::<()>();
+            let players = tokio::spawn(endpoint.serve(listener, async { drop(stopped.await) }));
             let (host, port) = run_options.address;
             let sign_in = run_options.sign_in_address;
             let (node_host, node_port) = sign_in.unwrap_or((host.clone(), listen_port));
@@ -162,14 +164,18 @@ async fn main() -> Result<()> {
                 max_players: run_options.max_players,
             };
             println!("ServerID: {}", hex::encode(identity.id().0));
-            run(
+            let result = run(
                 &mut identity,
                 &announcement,
                 hubs,
                 Schedule::default(),
                 shutdown_requested(),
             )
-            .await
+            .await;
+            // Players may finish what they have begun.
+            drop(stopping);
+            players.await?;
+            result
         }
     }
 }

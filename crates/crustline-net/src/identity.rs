@@ -1,4 +1,4 @@
-//! The identity of a server on this machine.
+//! The identity of a server or Hub on this machine.
 //!
 //! The recovery phrase is shown once and never stored. The machine keeps only
 //! a working key, which the owner can replace with the phrase.
@@ -7,7 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use crustline_client::private_file;
 use crustline_core::DELTA_MS;
 use crustline_core::announcement::{self, Announcement};
 use crustline_core::cbor::{self, Value};
@@ -17,11 +16,13 @@ use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
 
-use crate::random;
+use crate::{private_file, random};
 
-pub(crate) const SLOT: &str = "node";
+/// The slot of the working key.
+pub const SLOT: &str = "node";
 
-pub struct ServerIdentity {
+/// An identity with the working key of this machine.
+pub struct LocalIdentity {
     path: PathBuf,
     key: SigningKey,
     generation: u64,
@@ -35,7 +36,7 @@ pub fn new_entropy() -> Result<Entropy> {
     random().map(Entropy::new)
 }
 
-impl ServerIdentity {
+impl LocalIdentity {
     /// Derives the identity from the phrase and gives this machine a new
     /// working key. Other machines with the same identity lose theirs.
     pub fn create(path: &Path, network: Network, entropy: &Entropy, now: u64) -> Result<Self> {
@@ -115,7 +116,8 @@ impl ServerIdentity {
         self.inception.network()
     }
 
-    pub(crate) fn key(&self) -> &SigningKey {
+    /// The secret working key.
+    pub fn key(&self) -> &SigningKey {
         &self.key
     }
 

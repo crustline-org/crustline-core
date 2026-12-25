@@ -1,0 +1,228 @@
+//! Requests to a Hub, sent only after the Hub has proven its identity.
+
+use std::fmt;
+use std::net::IpAddr;
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use crustline_core::record::{Network, SubjectId};
+use reqwest::{Client, RequestBuilder, StatusCode, Url, redirect};
+use tokio::sync::Mutex;
+
+use crate::hello;
+use crate::tls::{Connection, client_config};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest pause within an answer. Some networks let a connection start and
+/// then stall it, which looks like a slow Hub.
+const STALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// For one request with its whole answer.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// No honest answer is larger. Bounds the memory that a Hub can occupy.
+const MAX_ANSWER: usize = 256 * 1024;
+
+/// Where a Hub is and, if known, which one it is:
+/// `https://192.0.2.1:8443#<HubID>`.
+///
+/// Without a HubID, whoever answers is accepted. Records are still verified,
+/// but an impostor could leave some out. `http://` is possible only within
+/// one machine, for example behind another server that handles TLS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubAddress {
+    url: Url,
+    host: String,
+    port: u16,
+    is_encrypted: bool,
+    id: Option<SubjectId>,
+}
+
+impl FromStr for HubAddress {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let mut url = Url::parse(text)?;
+        let id = url.fragment().map(|id| {
+            let mut bytes = [0; 32];
+            hex::decode_to_slice(id, &mut bytes)
+                .context("the part after # must be a HubID of 64 hexadecimal digits")?;
+            Ok::<_, anyhow::Error>(SubjectId(bytes))
+        });
+        let id = id.transpose()?;
+        url.set_fragment(None);
+        ensure!(
+            url.path() == "/" && url.query().is_none() && url.username().is_empty(),
+            "expected only a host and a port"
+        );
+        let host = url.host_str().context("the host is missing")?;
+        let host = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned();
+        let is_encrypted = match url.scheme() {
+            "https" => true,
+            "http" => {
+                let is_local =
+                    host == "localhost" || host.parse().is_ok_and(|ip: IpAddr| ip.is_loopback());
+                ensure!(
+                    is_local,
+                    "http is allowed only within one machine; use https"
+                );
+                ensure!(id.is_none(), "a Hub cannot prove its HubID over http");
+                false
+            }
+            _ => anyhow::bail!("expected an address that starts with https://"),
+        };
+        Ok(Self {
+            port: url.port_or_known_default().context("the port is missing")?,
+            url,
+            host,
+            is_encrypted,
+            id,
+        })
+    }
+}
+
+impl HubAddress {
+    pub fn with_id(self, id: SubjectId) -> Self {
+        Self {
+            id: Some(id),
+            ..self
+        }
+    }
+}
+
+/// Without the HubID.
+impl fmt::Display for HubAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.url.as_str().trim_end_matches('/'))
+    }
+}
+
+pub struct HubConnector {
+    address: HubAddress,
+    network: Network,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Accepts only the certificate that the Hub has proven to be its own.
+    client: Option<Client>,
+    /// Who answered the first time. A later change is refused.
+    id: Option<SubjectId>,
+}
+
+impl HubConnector {
+    pub fn new(address: HubAddress, network: Network) -> Self {
+        let state = State {
+            client: None,
+            id: address.id,
+        };
+        Self {
+            address,
+            network,
+            state: Mutex::new(state),
+        }
+    }
+
+    pub fn address(&self) -> &HubAddress {
+        &self.address
+    }
+
+    /// The identity that the Hub has proven, or the one it has to prove.
+    pub async fn id(&self) -> Option<SubjectId> {
+        self.state.lock().await.id
+    }
+
+    pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Vec<u8>>> {
+        let url = self.url(path)?;
+        self.send(|client| client.get(url.clone()).query(query))
+            .await
+    }
+
+    /// Sends CBOR. The request may arrive twice, so repeating it must be
+    /// harmless.
+    pub async fn post(&self, path: &str, body: Vec<u8>) -> Result<Option<Vec<u8>>> {
+        let url = self.url(path)?;
+        self.send(|client| {
+            client
+                .post(url.clone())
+                .header("content-type", "application/cbor")
+                .body(body.clone())
+        })
+        .await
+    }
+
+    fn url(&self, path: &str) -> Result<Url> {
+        Ok(self.address.url.join(&format!("/crustline/v1/{path}"))?)
+    }
+
+    /// Returns `None` if the Hub does not have what was asked for.
+    async fn send(&self, request: impl Fn(&Client) -> RequestBuilder) -> Result<Option<Vec<u8>>> {
+        let (client, is_new) = self.client().await?;
+        match request(&client).send().await {
+            Ok(response) => read(response).await,
+            Err(error) if is_new => Err(error.into()),
+            Err(_) => {
+                // The Hub may have restarted, with a new certificate. Then it
+                // has to prove its identity again.
+                self.state.lock().await.client = None;
+                let (client, _) = self.client().await?;
+                read(request(&client).send().await?).await
+            }
+        }
+    }
+
+    /// Returns the client and whether it was made just now.
+    async fn client(&self) -> Result<(Client, bool)> {
+        let mut state = self.state.lock().await;
+        if let Some(client) = &state.client {
+            return Ok((client.clone(), false));
+        }
+        let builder = Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(STALL_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            // A Hub must not send this program to other addresses.
+            .redirect(redirect::Policy::none())
+            .no_proxy();
+        let mut proven = None;
+        if self.address.is_encrypted {
+            let prove = async {
+                let mut connection =
+                    Connection::open(&self.address.host, self.address.port).await?;
+                let id = hello::verify(&mut connection, self.network, state.id).await?;
+                Ok::<_, anyhow::Error>((id, connection.channel()))
+            };
+            let (id, channel) = tokio::time::timeout(2 * CONNECT_TIMEOUT, prove)
+                .await
+                .context("the Hub does not prove its identity in time")??;
+            state.id = Some(id);
+            proven = Some(channel);
+        }
+        let client = builder
+            .tls_backend_preconfigured(client_config(proven)?)
+            .build()?;
+        state.client = Some(client.clone());
+        Ok((client, true))
+    }
+}
+
+async fn read(mut response: reqwest::Response) -> Result<Option<Vec<u8>>> {
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    // Unlike `error_for_status`, this also refuses redirects.
+    ensure!(status.is_success(), "the Hub answered {status}");
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            body.len() + chunk.len() <= MAX_ANSWER,
+            "the answer of the Hub is too large"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}

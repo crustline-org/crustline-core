@@ -28,7 +28,7 @@ async fn listen(router: Router) -> String {
 }
 
 async fn serve(router: Router) -> HttpPeer {
-    HttpPeer::new(&listen(router).await).unwrap()
+    HttpPeer::new(listen(router).await.parse().unwrap(), NET)
 }
 
 #[tokio::test]
@@ -96,7 +96,7 @@ async fn an_endless_answer_is_cut_off() {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
         while stream.write_all(&[0; 4096]).await.is_ok() {}
     });
-    let peer = HttpPeer::new(&address).unwrap();
+    let peer = HttpPeer::new(address.parse().unwrap(), NET);
     let result = tokio::time::timeout(Duration::from_secs(10), peer.log(None)).await;
     let error = result.expect("the limit applies soon").unwrap_err();
     assert!(error.to_string().contains("too large"), "{error:#}");

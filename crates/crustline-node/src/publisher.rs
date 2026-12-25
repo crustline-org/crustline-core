@@ -5,13 +5,12 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use crustline_client::hub::HubClient;
-use crustline_client::system_clock;
 use crustline_core::announcement::Announcement;
 use crustline_core::record::Record;
+use crustline_net::identity::LocalIdentity;
+use crustline_net::system_clock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-
-use crate::identity::ServerIdentity;
 
 /// How the node announces a server.
 pub struct Schedule {
@@ -38,7 +37,7 @@ type Batch = Arc<Vec<Record>>;
 /// Announces the server until `stop` completes, then withdraws it from the
 /// catalogs.
 pub async fn run(
-    identity: &mut ServerIdentity,
+    identity: &mut LocalIdentity,
     announcement: &Announcement,
     hubs: Vec<HubClient>,
     schedule: Schedule,
@@ -76,7 +75,7 @@ pub async fn run(
     Ok(())
 }
 
-fn sign(identity: &mut ServerIdentity, announcement: Option<&Announcement>) -> Result<Batch> {
+fn sign(identity: &mut LocalIdentity, announcement: Option<&Announcement>) -> Result<Batch> {
     let record = identity.announce(announcement, system_clock())?;
     let mut batch: Vec<_> = identity.records().map(Record::clone).into();
     batch.push(record);

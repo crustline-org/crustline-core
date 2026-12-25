@@ -10,14 +10,18 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use crustline_client::catalog::{Catalog, merge};
 use crustline_client::hub::{Entry, HubClient};
-use crustline_client::system_clock;
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
-use crustline_node::identity::ServerIdentity;
+use crustline_net::hello;
+use crustline_net::hub::HubAddress;
+use crustline_net::identity::LocalIdentity;
+use crustline_net::server::{Limits, serve};
+use crustline_net::system_clock;
+use crustline_net::tls::Certificate;
 use crustline_node::publisher::{Schedule, run};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -38,14 +42,26 @@ impl TestHub {
         let is_on = Arc::new(AtomicBool::new(true));
         let router = router(Arc::new(hub)).layer(from_fn_with_state(is_on.clone(), switch));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await });
-        let client = HubClient::new(&address).unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let entropy = crustline_net::identity::new_entropy().unwrap();
+        let path = dir.path().join("hub.identity");
+        let identity = LocalIdentity::create(&path, NET, &entropy, system_clock()).unwrap();
+        let certificate = Certificate::generate().unwrap();
+        let router = router.merge(hello::router(&identity, certificate.channel()));
+        let limits = Limits {
+            connections: 100,
+            lifetime: Duration::from_secs(60),
+        };
+        let stop = std::future::pending();
+        tokio::spawn(serve(listener, certificate, router, limits, stop));
+        let address: HubAddress = address.parse().unwrap();
+        let client = HubClient::new(address.with_id(identity.id()), NET);
         Self { client, is_on }
     }
 
     fn client(&self) -> HubClient {
-        HubClient::new(self.client.address()).unwrap()
+        HubClient::new(self.client.address().clone(), NET)
     }
 
     fn switch(&self, is_on: bool) {
@@ -77,11 +93,11 @@ async fn switch(State(is_on): State<Arc<AtomicBool>>, request: Request, next: Ne
 
 struct RunningNode {
     stop: oneshot::Sender<()>,
-    task: JoinHandle<ServerIdentity>,
+    task: JoinHandle<LocalIdentity>,
 }
 
 impl RunningNode {
-    fn start(mut identity: ServerIdentity, name: &str, hubs: &[&TestHub]) -> Self {
+    fn start(mut identity: LocalIdentity, name: &str, hubs: &[&TestHub]) -> Self {
         let (stop, stopped) = oneshot::channel();
         let announcement = announcement(name);
         let hubs = hubs.iter().map(|hub| hub.client()).collect();
@@ -100,7 +116,7 @@ impl RunningNode {
         Self { stop, task }
     }
 
-    async fn stop(self) -> ServerIdentity {
+    async fn stop(self) -> LocalIdentity {
         self.stop.send(()).unwrap();
         self.task.await.unwrap()
     }
@@ -120,9 +136,9 @@ fn entropy() -> Entropy {
     Entropy::new([7; 32])
 }
 
-fn new_identity(dir: &TempDir) -> ServerIdentity {
+fn new_identity(dir: &TempDir) -> LocalIdentity {
     let path = dir.path().join("server.identity");
-    ServerIdentity::create(&path, NET, &entropy(), system_clock()).unwrap()
+    LocalIdentity::create(&path, NET, &entropy(), system_clock()).unwrap()
 }
 
 fn names(catalog: &Catalog) -> Vec<&str> {
@@ -196,11 +212,11 @@ async fn the_phrase_moves_a_server_to_another_machine() {
     let (a, b) = (TestHub::start().await, TestHub::start().await);
     let path = old.path().join("server.identity");
     let hour_ago = system_clock() - 3_600_000;
-    let first = ServerIdentity::create(&path, NET, &entropy(), hour_ago).unwrap();
+    let first = LocalIdentity::create(&path, NET, &entropy(), hour_ago).unwrap();
     let id = first.id();
     let phrase = entropy().to_phrase();
     drop(first);
-    let first = ServerIdentity::open(&path).unwrap();
+    let first = LocalIdentity::open(&path).unwrap();
     assert_eq!(first.id(), id);
     let _old_node = RunningNode::start(first, "old", &[&a, &b]);
     a.wait_for(1).await;
@@ -209,7 +225,7 @@ async fn the_phrase_moves_a_server_to_another_machine() {
 
     let restored = Entropy::from_phrase(&phrase).unwrap();
     let path = new.path().join("server.identity");
-    let second = ServerIdentity::create(&path, NET, &restored, system_clock()).unwrap();
+    let second = LocalIdentity::create(&path, NET, &restored, system_clock()).unwrap();
     assert_eq!(second.id(), id);
     let _new_node = RunningNode::start(second, "new", &[&a]);
     let wait = async {
@@ -232,7 +248,7 @@ fn one_moment_is_never_signed_twice() {
     let now = system_clock();
     let first = identity.announce(Some(&announcement("one")), now).unwrap();
     drop(identity);
-    let mut identity = ServerIdentity::open(&dir.path().join("server.identity")).unwrap();
+    let mut identity = LocalIdentity::open(&dir.path().join("server.identity")).unwrap();
     let second = identity.announce(None, now).unwrap();
     assert_eq!((first.ts(), second.ts()), (now, now + 1));
     let an_hour_back = now - 3_600_000;
@@ -244,6 +260,6 @@ fn an_identity_is_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     new_identity(&dir);
     let path = dir.path().join("server.identity");
-    let other = ServerIdentity::create(&path, NET, &Entropy::new([8; 32]), system_clock());
+    let other = LocalIdentity::create(&path, NET, &Entropy::new([8; 32]), system_clock());
     assert!(other.is_err());
 }
