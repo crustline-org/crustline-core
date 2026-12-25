@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::cbor::Value;
+use crustline_core::identity::ENDPOINT;
 use crustline_core::join::{Attempt, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
@@ -186,7 +187,7 @@ fn server_key(target: &Target<'_>, shown: &[Vec<u8>], now: u64) -> Result<[u8; 3
         verifier.process(wire, now)?;
     }
     let identity = verifier.identity(target.server).ok_or(Code::BadChain)?;
-    identity.working_key(SLOT, now).copied()
+    identity.working_key(SLOT, ENDPOINT, now).copied()
 }
 
 const MALFORMED: &str = "the answer of the server is malformed";

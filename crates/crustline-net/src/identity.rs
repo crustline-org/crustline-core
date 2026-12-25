@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crustline_core::DELTA_MS;
 use crustline_core::announcement::{self, Announcement};
 use crustline_core::cbor::{self, Value};
-use crustline_core::identity::{ANNOUNCE, D_MAX, Identity, NewDelegation, RootKeys};
+use crustline_core::identity::{ANNOUNCE, D_MAX, ENDPOINT, Identity, NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
@@ -53,7 +53,7 @@ impl LocalIdentity {
             slot: SLOT.into(),
             generation,
             key: Some(PublicKey::ed25519(&key.verifying_key())),
-            caps: vec![ANNOUNCE.into()],
+            caps: vec![ANNOUNCE.into(), ENDPOINT.into()],
             not_before: generation,
             not_after: generation + D_MAX,
         };

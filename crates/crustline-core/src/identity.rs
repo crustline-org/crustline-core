@@ -22,6 +22,8 @@ pub const D_MAX: u64 = 400 * 86_400;
 pub const MAX_SLOTS: usize = 16;
 /// The capability needed to sign every record other than `id.*`.
 pub const ANNOUNCE: &str = "announce";
+/// Permits proving that a network connection ends at the subject.
+pub const ENDPOINT: &str = "endpoint";
 
 /// The keys derived from a phrase. Erased from memory when dropped.
 pub struct RootKeys {
@@ -316,8 +318,9 @@ impl Identity {
         Ok(valid_until)
     }
 
-    /// The working key of a slot, for signatures that are not records.
-    pub fn working_key(&self, slot: &str, now: u64) -> Result<&[u8; 32], Code> {
+    /// The working key of a slot, for signatures that are not records. The
+    /// owner has to have permitted this use.
+    pub fn working_key(&self, slot: &str, capability: &str, now: u64) -> Result<&[u8; 32], Code> {
         let delegation = match self.slots.get(slot).map(Vec::as_slice) {
             None => return Err(Code::BadChain),
             Some([known]) => &known.body,
@@ -330,8 +333,11 @@ impl Identity {
             return Err(Code::Expired);
         }
         // A delegation without a key withdraws the slot.
-        let key = delegation.key.as_ref().ok_or(Code::BadChain)?;
-        key.as_ed25519().ok_or(Code::UnsupportedVersion)
+        let is_permitted = delegation.caps.iter().any(|cap| cap == capability);
+        let key = delegation.key.as_ref().filter(|_| is_permitted);
+        key.ok_or(Code::BadChain)?
+            .as_ed25519()
+            .ok_or(Code::UnsupportedVersion)
     }
 
     /// The hashes of the delegations kept for a slot. More than one means
@@ -351,5 +357,42 @@ impl Identity {
 
     pub fn is_disputed(&self) -> bool {
         self.slots.values().any(|known| known.len() > 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn identity(caps: &[&str]) -> Identity {
+        let root = RootKeys::derive(&Entropy::new([1; 32]), 0);
+        let network = Network([1; 8]);
+        let key = SigningKey::from_bytes(&[2; 32]);
+        let delegation = NewDelegation {
+            slot: "node".into(),
+            generation: NOW,
+            key: Some(PublicKey::ed25519(&key.verifying_key())),
+            caps: caps.iter().map(|cap| cap.to_string()).collect(),
+            not_before: NOW,
+            not_after: NOW + 1000,
+        };
+        let delegation = root.delegate(network, NOW * 1000, &delegation).unwrap();
+        let mut identity = Identity::from_inception(&root.inception(network)).unwrap();
+        identity.apply(&delegation, NOW * 1000).unwrap();
+        identity
+    }
+
+    #[test]
+    fn a_working_key_needs_the_capability() {
+        let now = NOW * 1000;
+        let permitted = identity(&[ANNOUNCE, ENDPOINT]);
+        assert!(permitted.working_key("node", ENDPOINT, now).is_ok());
+        let limited = identity(&[ANNOUNCE]);
+        assert_eq!(
+            limited.working_key("node", ENDPOINT, now),
+            Err(Code::BadChain)
+        );
     }
 }

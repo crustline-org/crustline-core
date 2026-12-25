@@ -13,6 +13,7 @@ use axum::routing::post;
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
 use crustline_core::hello::Hello;
+use crustline_core::identity::ENDPOINT;
 use crustline_core::record::{Network, Record, RecordType, SubjectId};
 use crustline_core::verifier::Verifier;
 use ed25519_dalek::SigningKey;
@@ -158,5 +159,5 @@ fn current_key(
         verifier.process(wire, now)?;
     }
     let identity = verifier.identity(id).ok_or(Code::BadChain)?;
-    Ok((id, *identity.working_key(SLOT, now)?))
+    Ok((id, *identity.working_key(SLOT, ENDPOINT, now)?))
 }
