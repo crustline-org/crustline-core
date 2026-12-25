@@ -98,20 +98,24 @@ impl TestHub {
     async fn wait_until_it_names(&self, count: usize) {
         let client = self.client();
         eventually("the Hubs know each other", async || {
-            client.hubs().await.unwrap().len() >= count
+            Ok(client.hubs().await?.len() >= count)
         })
         .await;
     }
 }
 
-async fn eventually(what: &str, condition: impl AsyncFn() -> bool) {
+async fn eventually(what: &str, condition: impl AsyncFn() -> anyhow::Result<bool>) {
+    let mut failure = None;
     for _ in 0..200 {
-        if condition().await {
-            return;
+        match condition().await {
+            Ok(true) => return,
+            Ok(false) => failure = None,
+            // A busy machine may not answer in time.
+            Err(error) => failure = Some(error),
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("timeout: {what}");
+    panic!("timeout: {what}, {failure:?}");
 }
 
 fn finder(list: &Path) -> Finder {
@@ -245,20 +249,24 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
         let hubs = board.for_players(None, &allowed, system_clock());
         hubs.iter().map(|hub| hub.id().unwrap()).collect()
     };
-    eventually("three Hubs show the server", async || shown().len() == 3).await;
+    eventually(
+        "three Hubs show the server",
+        async || Ok(shown().len() == 3),
+    )
+    .await;
     assert_eq!(shown()[0], first.id);
 
     // One that was found is replaced, and one that was chosen as well.
     let lost = shown()[1];
     let index = hubs.iter().position(|hub| hub.id == lost).unwrap();
     hubs.remove(index).stop().await;
-    let is_moved = async || shown().len() == 3 && !shown().contains(&lost);
+    let is_moved = async || Ok(shown().len() == 3 && !shown().contains(&lost));
     eventually("another Hub shows the server", is_moved).await;
     first.stop().await;
     hubs.push(TestHub::start(5, Some(&hubs[0]), &[]).await);
     let new = hubs[2].id;
     eventually("the new Hub shows the server", async || {
-        shown().len() == 3 && shown().contains(&new)
+        Ok(shown().len() == 3 && shown().contains(&new))
     })
     .await;
     // The owner chose this one, so it stays on the board.
