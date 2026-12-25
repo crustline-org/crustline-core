@@ -25,14 +25,19 @@ use crustline_net::server::{Limits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
 use crustline_node::publisher::{Schedule, run};
+use crustline_node::query::{Query, Timing};
+use crustline_node::status::{self, Reports, Status};
+use encoding_rs::WINDOWS_1251;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 const NET: Network = Network(*b"nodetest");
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Between two announcements of a node.
+const SPACING: Duration = Duration::from_millis(300);
 
 /// A Hub that can be switched off and on.
 struct TestHub {
@@ -139,23 +144,40 @@ impl RunningNode {
         Self::announcing(identity, announcement(name), hubs)
     }
 
-    fn announcing(
+    fn announcing(identity: LocalIdentity, announcement: Announcement, hubs: &[&TestHub]) -> Self {
+        let reports = status::fixed(Status {
+            name: announcement.name.clone(),
+            players: announcement.players,
+            max_players: announcement.max_players,
+        });
+        Self::reporting(identity, announcement, reports, hubs)
+    }
+
+    fn reporting(
         mut identity: LocalIdentity,
         announcement: Announcement,
+        reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
         let hubs = hubs.iter().map(|hub| hub.client()).collect();
         let schedule = Schedule {
             renewal: Duration::from_secs(300),
+            spacing: SPACING,
             retry: Duration::from_millis(50),
             farewell: Duration::from_secs(1),
         };
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
-            run(&mut identity, &announcement, hubs, schedule, stopped)
-                .await
-                .unwrap();
+            let result = run(
+                &mut identity,
+                &announcement,
+                reports,
+                hubs,
+                schedule,
+                stopped,
+            );
+            result.await.unwrap();
             identity
         });
         Self { stop, task }
@@ -307,6 +329,146 @@ async fn a_key_may_be_replaced_while_a_client_reads() {
     let found = hub.client.server(second.id()).await.unwrap();
     let catalog = merge(NET, &[vec![found]], system_clock());
     assert_eq!(names(&catalog), ["new"]);
+}
+
+fn status(players: u64) -> Status {
+    Status {
+        name: "one".into(),
+        players,
+        max_players: 50,
+    }
+}
+
+impl TestHub {
+    /// The name and the players of the only server, if there is one.
+    async fn shown(&self) -> Option<(String, u64, u64)> {
+        let catalog = merge(NET, &[self.servers().await], system_clock());
+        let server = &catalog.servers.first()?.announcement;
+        Some((server.name.clone(), server.players, server.max_players))
+    }
+
+    async fn wait_until_shown(&self, name: &str, players: u64) {
+        let wait = async {
+            while self.shown().await != Some((name.into(), players, 50)) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_catalog_follows_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let (game, reports) = watch::channel(None);
+    let identity = new_identity(&dir);
+    let node = RunningNode::reporting(identity, announcement(""), reports, &[&hub]);
+    tokio::time::sleep(SPACING).await;
+    assert_eq!(hub.shown().await, None);
+
+    game.send_replace(Some(status(1)));
+    hub.wait_until_shown("one", 1).await;
+    game.send_replace(Some(status(2)));
+    hub.wait_until_shown("one", 2).await;
+
+    // A game that stopped is not listed, and comes back by itself.
+    game.send_replace(None);
+    hub.wait_for(0).await;
+    game.send_replace(Some(status(0)));
+    hub.wait_until_shown("one", 0).await;
+
+    // Without further reports, the last one stays valid.
+    drop(game);
+    tokio::time::sleep(SPACING).await;
+    hub.wait_until_shown("one", 0).await;
+    node.stop().await;
+    hub.wait_for(0).await;
+}
+
+#[tokio::test]
+async fn players_who_come_and_go_do_not_flood_the_hubs() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let (game, reports) = watch::channel(Some(status(0)));
+    let identity = new_identity(&dir);
+    let _node = RunningNode::reporting(identity, announcement(""), reports, &[&hub]);
+    hub.wait_until_shown("one", 0).await;
+    let start = Instant::now();
+    let (mut versions, mut last) = (0, hub.servers().await);
+    for players in 1.. {
+        game.send_replace(Some(status(players)));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let current = hub.servers().await;
+        versions += u32::from(current != last);
+        last = current;
+        if start.elapsed() > 4 * SPACING {
+            break;
+        }
+    }
+    let most = start.elapsed().as_millis() / SPACING.as_millis() + 1;
+    assert!(
+        (2..=most).contains(&versions.into()),
+        "{versions} of {most}"
+    );
+}
+
+/// Answers like a game server, with this name and so many players.
+async fn answer(game: &UdpSocket, name: &[u8], players: u16) {
+    let mut question = [0; 64];
+    let (length, node) = game.recv_from(&mut question).await.unwrap();
+    let mut answer = question[..length].to_vec();
+    assert_eq!((&answer[..4], &answer[10..]), (&b"SAMP"[..], &b"i"[..]));
+    answer.push(0);
+    answer.extend(players.to_le_bytes());
+    answer.extend(50_u16.to_le_bytes());
+    for text in [name, b"Mode", b"Language"] {
+        answer.extend((text.len() as u32).to_le_bytes());
+        answer.extend(text);
+    }
+    game.send_to(&answer, node).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_game_server_is_asked_for_its_name_and_players() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let game = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let query = Query {
+        host: "127.0.0.1".into(),
+        port: game.local_addr().unwrap().port(),
+        name: None,
+        encoding: WINDOWS_1251,
+        timing: Timing {
+            interval: Duration::from_millis(20),
+            timeout: Duration::from_millis(200),
+            patience: Duration::from_millis(500),
+        },
+    };
+    let (sender, reports) = watch::channel(None);
+    let query = tokio::spawn(async move { query.run(sender).await });
+    let identity = new_identity(&dir);
+    let node = RunningNode::reporting(identity, announcement(""), reports, &[&hub]);
+
+    let moscow = b"\xcc\xee\xf1\xea\xe2\xe0";
+    let play = async |players| {
+        tokio::select! {
+            () = async { loop { answer(&game, moscow, players).await } } => {}
+            () = hub.wait_until_shown("Москва", players.into()) => {}
+        }
+    };
+    play(3).await;
+    play(7).await;
+    // The game stops.
+    hub.wait_for(0).await;
+    play(1).await;
+
+    // Nobody asks the game any more when the node has stopped.
+    node.stop().await;
+    tokio::time::timeout(PATIENCE, query)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 /// Even if the node had no chance to say goodbye before.

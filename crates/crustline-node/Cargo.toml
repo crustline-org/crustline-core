@@ -23,6 +23,7 @@ crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
 crustline-net = { path = "../crustline-net" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+encoding_rs = "0.8.35"
 hex = "0.4.3"
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

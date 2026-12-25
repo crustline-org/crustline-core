@@ -2,7 +2,11 @@
 //!
 //! - [`endpoint`] signs players in.
 //! - [`publisher`] announces the server to several Hubs.
+//! - [`query`] asks the game for its name and players.
+//! - [`status`] is what the game says about itself.
 
 pub mod accounts;
 pub mod endpoint;
 pub mod publisher;
+pub mod query;
+pub mod status;

@@ -14,8 +14,11 @@ use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
 use crustline_node::publisher::{Schedule, run};
+use crustline_node::query::{Query, Timing};
+use crustline_node::status::{self, Reports, Status};
+use encoding_rs::Encoding;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Experimental Crustline node.
 #[derive(Parser)]
@@ -37,7 +40,7 @@ enum Command {
     /// Show the ServerID.
     Id,
     /// Announce the server until the program is stopped.
-    Run(RunOptions),
+    Run(Box<RunOptions>),
 }
 
 #[derive(Args)]
@@ -53,17 +56,26 @@ struct RunOptions {
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "hub", value_name = "ADDRESS", required = true)]
     hubs: Vec<HubAddress>,
-    /// Name of the server, for people.
-    #[arg(long)]
-    name: String,
+    /// Name of the server, for people. By default the name that the game gives.
+    #[arg(long, required_unless_present = "query")]
+    name: Option<String>,
     /// Identifier of the game, such as org.example.game.
     #[arg(long)]
     game: String,
     /// Public address of the game server, such as 192.0.2.7:27015 (UDP).
     #[arg(long, value_name = "HOST:PORT", value_parser = parse_address)]
     address: (String, u16),
-    #[arg(long, default_value_t = 0)]
+    /// Most players at the same time. Comes from the game with --query.
+    #[arg(long, default_value_t = 0, conflicts_with = "query")]
     max_players: u64,
+    /// Where an SA-MP or open.mp server on this machine or network answers, such
+    /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
+    #[arg(long, value_name = "HOST:PORT", value_parser = parse_address)]
+    query: Option<(String, u16)>,
+    /// Encoding of the name from the game, if it is not UTF-8. For example
+    /// windows-1251 for Cyrillic letters.
+    #[arg(long, value_name = "NAME", default_value = "windows-1252", value_parser = parse_encoding)]
+    query_encoding: &'static Encoding,
     /// Where to listen for players who sign in (TCP).
     #[arg(long, default_value = "0.0.0.0:7443")]
     listen: SocketAddr,
@@ -88,6 +100,32 @@ fn parse_address(text: &str) -> Result<(String, u16)> {
     let port = port.parse().context("the port is not a number")?;
     ensure!(!host.is_empty() && port != 0, "expected HOST:PORT");
     Ok((host.to_owned(), port))
+}
+
+fn parse_encoding(text: &str) -> Result<&'static Encoding> {
+    Encoding::for_label(text.as_bytes()).context("unknown encoding")
+}
+
+/// Asks the game if possible. Otherwise the options are all there is.
+fn reports(options: &RunOptions) -> Reports {
+    let name = options.name.clone();
+    let Some((host, port)) = options.query.clone() else {
+        return status::fixed(Status {
+            name: name.unwrap_or_default(),
+            players: 0,
+            max_players: options.max_players,
+        });
+    };
+    let query = Query {
+        host,
+        port,
+        name,
+        encoding: options.query_encoding,
+        timing: Timing::default(),
+    };
+    let (sender, reports) = watch::channel(None);
+    tokio::spawn(async move { query.run(sender).await });
+    reports
 }
 
 #[tokio::main]
@@ -126,6 +164,8 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(run_options) => {
+            let run_options = *run_options;
+            let reports = reports(&run_options);
             let mut identity = LocalIdentity::open(&options.identity)?;
             let hubs = run_options.hubs.into_iter();
             let hubs = hubs.map(|hub| HubClient::new(hub, identity.network()));
@@ -142,7 +182,8 @@ async fn main() -> Result<()> {
             let sign_in = run_options.sign_in_address;
             let (node_host, node_port) = sign_in.unwrap_or((host.clone(), listen_port));
             let announcement = Announcement {
-                name: run_options.name,
+                // The changing part comes from the reports.
+                name: String::new(),
                 game: run_options.game,
                 endpoints: vec![
                     announcement::Endpoint {
@@ -161,12 +202,13 @@ async fn main() -> Result<()> {
                     },
                 ],
                 players: 0,
-                max_players: run_options.max_players,
+                max_players: 0,
             };
             println!("ServerID: {}", hex::encode(identity.id().0));
             let result = run(
                 &mut identity,
                 &announcement,
+                reports,
                 hubs,
                 Schedule::default(),
                 shutdown_requested(),
