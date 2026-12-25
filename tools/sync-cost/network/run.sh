@@ -7,11 +7,14 @@
 #   run.sh stop                                    ends it at once
 #   run.sh clean                                   removes the unit and the files
 #
-# The programs crustline-hub and crustline-sync-cost are beside this script.
+# Start it as root. The programs run as the user "crustline", or as the one in
+# the variable LOAD_USER, who has to be able to read this directory. They are
+# beside this script: crustline-hub and crustline-sync-cost.
 set -euo pipefail
 
 port=7443
 unit=crustline-load
+user=${LOAD_USER:-crustline}
 network=73796e632d6b3600 # of crustline-sync-cost
 here=$(cd "$(dirname "$0")" && pwd)
 work=$here/work
@@ -26,9 +29,18 @@ start() { # side, address of the other machine
         echo "port $port is in use" >&2
         exit 1
     fi
-    mkdir "$work"
-    systemd-run --unit="$unit" -p CPUQuota=50% -p "$memory=512M" \
-        /usr/bin/timeout --signal=KILL 45m "$here/run.sh" "unit-$1" "$2"
+    if [ -e "$work" ]; then
+        echo "$work is left from another run; see \"clean\"" >&2
+        exit 1
+    fi
+    install -d -o "$user" -m 700 "$work"
+    # Never starts without one of the limits.
+    if ! systemd-run --unit="$unit" --uid="$user" -p NoNewPrivileges=yes \
+        -p CPUQuota=50% -p "$memory=512M" -p LimitFSIZE=1073741824 \
+        /usr/bin/timeout --signal=KILL 45m "$here/run.sh" "unit-$1" "$2"; then
+        rmdir "$work"
+        exit 1
+    fi
     echo "running; the log is $work/log"
 }
 
@@ -42,14 +54,15 @@ case "${1:-}" in
         start "$1" "${2:?the address of the other machine is missing}"
         ;;
     unit-here)
-        exec >"$work/log" 2>&1
+        cd "$work"
+        exec >log 2>&1
         export TMPDIR=$work
         nice -n 19 "$here/crustline-sync-cost" "$here/crustline-hub" \
             network "0.0.0.0:$port" "$2:$port"
         ;;
     unit-there)
-        exec >"$work/log" 2>&1
         cd "$work"
+        exec >log 2>&1
         renice -n 19 $$
         "$here/crustline-hub" init --network "$network" >/dev/null
         date -u

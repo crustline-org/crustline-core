@@ -122,7 +122,7 @@ cargo build --release --locked --target x86_64-unknown-linux-musl \
 ./run.sh here <address of the second machine>   # on the first machine
 ```
 
-Each side runs in the background with low priority and at most half a processor core and 512 MB of memory. It writes `work/log` and ends by itself after 45 minutes at the latest. `./run.sh stop` ends it at once, and `./run.sh clean` removes its files, the log included.
+Each side runs in the background as the user `crustline`, or as the one in `LOAD_USER`, who must exist. It has low priority and at most half a processor core, 512 MB of memory and files of 1 GiB. If systemd refuses one of the limits, nothing starts. It writes `work/log` and ends by itself after 45 minutes at the latest. `./run.sh stop` ends it at once, and `./run.sh clean` removes its files, the log included.
 
 `crustline-sync-cost <crustline-hub> network 0.0.0.0:17443 127.0.0.1:17444 --quick` tries the same in half a minute with 200 servers. It needs another Hub at that address, which uses the network `73796e632d6b3600`, names the first Hub with `--peer` and synchronizes every second.
 
