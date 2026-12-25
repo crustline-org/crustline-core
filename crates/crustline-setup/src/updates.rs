@@ -15,7 +15,7 @@ use crustline_net::tls::Connection;
 use crustline_node::home::Home;
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{Settings, Visibility};
-use crustline_node::updates::{Change, Mode, Report, UpdateSettings, Urgent, Wait};
+use crustline_node::updates::{Available, Change, Mode, Report, UpdateSettings, Wait};
 use jiff::{Timestamp, ZonedDateTime};
 use semver::Version;
 
@@ -205,7 +205,7 @@ impl Installation {
     }
 
     /// What the system calls regularly: finishes what was interrupted, then
-    /// installs what the owner allows.
+    /// installs what may be installed now.
     pub fn update_as_agreed(&self) -> Result<()> {
         self.ensure_updatable()?;
         let distribution = Distribution::load(&self.home)?;
@@ -236,18 +236,14 @@ impl Installation {
     /// Looks for a version that may be installed now, and unpacks it.
     fn look(&self, updater: &Updater, report: &mut Report) -> Result<Option<Version>> {
         let settings = load_settings(&self.home)?;
-        let update = settings.update.as_ref();
-        if update.is_some_and(|update| update.mode == Mode::Off) {
-            report.available = None;
-            return Ok(None);
-        }
+        let update = settings.update.clone().unwrap_or_default();
         self.ensure_not_hidden(false)?;
         let offered = block_on(updater.check(Timestamp::now()))?;
         print_problems(&offered);
         report.checked = Some(Timestamp::now());
         let candidates = updater.candidates(&offered)?;
         let players = || players(&settings);
-        let Some(version) = report.choose(&candidates, update, &ZonedDateTime::now(), players)
+        let Some(version) = report.choose(&candidates, &update, &ZonedDateTime::now(), players)
         else {
             return Ok(None);
         };
@@ -332,11 +328,19 @@ impl Installation {
             println!("  WARNING: the installed version has a known security hole");
         }
         let report = Report::load(&self.home.update_report());
-        if let Some(available) = &report.available {
-            let version = &available.version;
-            match &available.wait {
+        if let Some(Available {
+            version,
+            wait,
+            latest,
+            ..
+        }) = &report.available
+        {
+            match wait {
                 Some(wait) => println!("  {version} is available: {wait}"),
                 None => println!("  {version} is available"),
+            }
+            if let Some(latest) = latest {
+                println!("  {version} is important. It is installed after {latest:.0} in any case");
             }
         }
         if let Some(Change {
@@ -355,15 +359,10 @@ impl Installation {
 }
 
 fn describe(settings: Option<&UpdateSettings>) -> &'static str {
-    let Some(settings) = settings else {
-        return "only by you, because nothing else is chosen yet";
-    };
-    let is_urgent_automatic = [settings.critical, settings.mandatory] != [Urgent::Notify; 2];
-    match settings.mode {
-        Mode::AutoDelayed => "by themselves",
-        Mode::AutoSecurity if is_urgent_automatic => "urgent ones by themselves, others by you",
-        Mode::AutoSecurity | Mode::Manual => "only by you",
-        Mode::Off => "off. You are not told about security holes that are closed",
+    match settings.map(|settings| settings.mode) {
+        Some(Mode::AutoDelayed) => "by themselves",
+        Some(Mode::Manual) => "important ones by themselves, others by you",
+        None => "important ones by themselves, others by you until you choose",
     }
 }
 

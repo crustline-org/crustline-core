@@ -7,6 +7,7 @@ on a machine that can be thrown away: it installs a service and an account.
 """
 
 import functools
+import json
 import os
 import platform
 import re
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -118,8 +120,6 @@ def interactive_install(work):
     answer("Number: ", "3")  # not one of the options
     answer("Number: ", "1")  # public
     answer("Number: ", "1")  # updates by themselves
-    answer("Number: ", "1")  # critical ones at once
-    answer("Number: ", "2")  # mandatory ones in the window
     answer("Number: ", "1")  # although the node does not see the players
     answer("Number: ", "1")  # a new server
     read_until("Recovery phrase:")
@@ -277,6 +277,25 @@ def check_automatic_updates(work, first_id):
     check(True, "but not further")
 
 
+def check_important_update(work):
+    """The owner allows nothing, and still gets a release that closes a hole."""
+    update_settings(mode='"manual"', with_players='"never"', window='"02:00-02:01"')
+    publish(work, "1.4.0")
+    setup("update", "--scheduled")
+    status = setup("status")
+    check("1.4.0 is important" in status, "the owner hears of an important release")
+    check(version() == "1.1.0", "it waits for the players at first")
+
+    # As if it had been offered two days ago.
+    report = ROOT / "state/updates.json"
+    content = json.loads(report.read_text())
+    seen = datetime.now(UTC) - timedelta(days=2)
+    content["first_seen"]["1.4.0"] = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report.write_text(json.dumps(content))
+    setup("update", "--scheduled")
+    check(version() == "1.4.0", "but not longer than a day")
+
+
 def main():
     work = Path(sys.argv[1]).resolve()
     check(not ROOT.exists(), "the machine has no node yet")
@@ -288,7 +307,7 @@ def main():
     phrase_file.unlink(missing_ok=True)
     answers = (
         "--name", "Test server", "--game", "org.example.game", "--address", "127.0.0.1:27015",
-        "--max-players", 50, "--visibility", "public", "--critical-policy", "auto",
+        "--max-players", 50, "--visibility", "public",
     )  # fmt: skip
     try:
         output = install(work, *answers, expect=1)
@@ -296,14 +315,12 @@ def main():
         output = install(work, "--repo-id", "0" * 64, *answers, expect=1)
         check("differs from the expected" in output, "a wrong RepoID stops the installation")
         output = install(work, "--repo-id", repo_id, *answers, expect=1)
-        check("--mandatory-policy is needed" in output, "the owner has to decide on updates")
-        answers += ("--mandatory-policy", "window")
-        output = install(work, "--repo-id", repo_id, *answers, expect=1)
         check("--phrase-to is needed" in output, "the phrase is never lost")
 
         output = install(work, "--repo-id", repo_id, *answers, "--phrase-to", phrase_file)
         print(output)
         check("TEST" in output, "a test version says so")
+        check("Important updates are installed" in output, "the owner is told about updates")
         phrase = phrase_file.read_text().strip()
         check(re.match(PHRASE, phrase) and phrase not in output, "the phrase is only in the file")
         check(is_listed(), "the Hub lists the server")
@@ -334,6 +351,7 @@ def main():
         wait_for(is_listed, "the server is listed after the update")
         wait_for(is_settled, "the second release passes its trial")
         check_automatic_updates(work, first_id)
+        check_important_update(work)
 
         check("Own Hub" not in setup("status"), "the Hub is off by default")
         hub_phrase = work / "hub-phrase.txt"

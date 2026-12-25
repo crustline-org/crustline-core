@@ -169,7 +169,7 @@ impl Installation {
             println!();
             choose_settings(answers, distribution, prompt.as_deref_mut())?
         };
-        let has_answer = prompt.is_some() || answers.critical_policy.is_some();
+        let has_answer = prompt.is_some() || answers.updates.is_some();
         if self.fixed.is_none() && settings.update.is_none() && (is_new || has_answer) {
             let sees_players = settings.query.is_some();
             let update = choose_updates(answers, sees_players, prompt.as_deref_mut())?;

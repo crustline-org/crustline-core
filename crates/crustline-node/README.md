@@ -90,7 +90,7 @@ relays = ["203.0.113.5:7445#<RelayID>"] # up to four, the preferred one first
 - **No way back.** The node announces only addresses of relays. A relay that comes or goes is announced within a few seconds. If none can be reached, the server is offline until one is back. It never shows its own address instead.
 - **Nothing is open.** The node listens for sign-ins only on this machine and opens the tunnels itself. Let the game listen on `127.0.0.1` as well, or close its port, because an open one can be found.
 - **Only named Hubs.** The node reaches them through the relay. It does not look for others, and it runs no Hub of its own.
-- **Updates by hand.** The updater would contact the Hubs directly, so it does not run by itself. `crustline-setup update --reveal-address` updates once and shows your address to the Hubs.
+- **Updates by hand.** The updater would contact the Hubs directly, so it does not run by itself, not even for important updates. `crustline-setup update --reveal-address` updates once and shows your address to the Hubs.
 - **Players look different to the game.** Each one has an own address from `127.64.0.0/10` there, not the real one.
 
 A server that was public keeps its old address in the memory of others. Change the address before you protect it.
@@ -162,7 +162,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
-An installed node also shows new versions there, and the owner [chooses when they are installed](../../docs/installation.md#updates). The panel cannot install them, because the node has no right to replace itself.
+An installed node also shows new versions there, and the owner [chooses when regular ones are installed](../../docs/installation.md#updates). The panel cannot install them, because the node has no right to replace itself.
 
 A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game, such as the one [for open.mp](../../adapters/open-mp/README.md), listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
 

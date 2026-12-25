@@ -3,6 +3,10 @@
 //! The updates themselves are installed by `crustline-setup`, which runs with
 //! more rights than the node. It follows the owner's [`UpdateSettings`] and
 //! leaves a [`Report`] that the node can read.
+//!
+//! Important releases, which are the mandatory and critical ones, are installed
+//! on every node. The owner chooses the best moment for them, but cannot refuse
+//! them: they do not wait longer than [`latest`] says.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,8 +21,15 @@ use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// The `[update]` table of the settings. Without it, the owner has not agreed to
-/// anything, and nothing is installed without them.
+/// A critical release closes a security hole. It waits for the players, but no
+/// longer than this.
+const CRITICAL_HOURS: i64 = 24;
+/// A mandatory release keeps the node compatible. It waits for the window and
+/// the players, but no longer than this.
+const MANDATORY_HOURS: i64 = 7 * 24;
+
+/// The `[update]` table of the settings. [`UpdateSettings::default`] applies
+/// until the owner has chosen.
 ///
 /// ```toml
 /// [update]
@@ -26,8 +37,6 @@ use serde::{Deserialize, Serialize};
 /// delay_days = 3
 /// window = "02:00-05:00"
 /// with_players = "never"
-/// mandatory = "window"
-/// critical = "auto"
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateSettings {
@@ -41,9 +50,6 @@ pub struct UpdateSettings {
     pub window: Window,
     #[serde(default, with = "as_text")]
     pub with_players: WithPlayers,
-    /// There is no default for these two, because such releases do not wait.
-    pub mandatory: Urgent,
-    pub critical: Urgent,
     /// What this version does not know, see [`crate::settings::Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
@@ -53,30 +59,30 @@ fn default_delay() -> u32 {
     3
 }
 
+impl Default for UpdateSettings {
+    /// Without a choice of the owner, regular releases are left to them.
+    fn default() -> Self {
+        Self {
+            mode: Mode::Manual,
+            delay_days: default_delay(),
+            window: Window::default(),
+            with_players: WithPlayers::default(),
+            unknown: toml::Table::new(),
+        }
+    }
+}
+
+/// What to do with regular releases.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
-    /// Nothing is installed without the owner.
+    /// The owner installs them.
+    // Earlier versions knew these two as well.
+    #[serde(alias = "auto-security", alias = "off")]
     Manual,
-    /// Regular releases are installed after a delay, urgent ones as chosen.
+    /// They are installed after a delay.
     #[default]
     AutoDelayed,
-    /// Only urgent releases are installed.
-    AutoSecurity,
-    /// Nobody is asked for updates.
-    Off,
-}
-
-/// What to do with a mandatory or critical release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
-#[serde(rename_all = "kebab-case")]
-pub enum Urgent {
-    /// Install it as soon as it is found.
-    Auto,
-    /// Install it in the window.
-    Window,
-    /// Only tell the owner.
-    Notify,
 }
 
 /// A part of the day, such as `02:00-05:00`. It can go past midnight. The same
@@ -234,6 +240,22 @@ impl fmt::Display for Wait {
     }
 }
 
+/// When a release is installed whatever the owner has chosen. `None` if that
+/// never happens.
+fn latest(kind: &ReleaseKind, first_seen: Timestamp) -> Option<Timestamp> {
+    let hours = match kind {
+        ReleaseKind::Regular => return None,
+        ReleaseKind::Mandatory { .. } => MANDATORY_HOURS,
+        ReleaseKind::Critical => CRITICAL_HOURS,
+    };
+    Some(later(first_seen, hours))
+}
+
+/// A time beyond the end of the calendar never comes.
+fn later(time: Timestamp, hours: i64) -> Timestamp {
+    time.checked_add(hours.hours()).unwrap_or(Timestamp::MAX)
+}
+
 impl UpdateSettings {
     /// Whether a release may be installed now, without asking the owner.
     pub fn decide(
@@ -243,27 +265,19 @@ impl UpdateSettings {
         now: &ZonedDateTime,
         players: impl FnOnce() -> Option<u64>,
     ) -> Result<(), Wait> {
-        let urgent = match kind {
-            ReleaseKind::Regular => None,
-            ReleaseKind::Mandatory { .. } => Some(self.mandatory),
-            ReleaseKind::Critical => Some(self.critical),
-        };
-        let waits_for_window = match (self.mode, urgent) {
-            (Mode::Manual | Mode::Off, _)
-            | (_, Some(Urgent::Notify))
-            | (Mode::AutoSecurity, None) => return Err(Wait::Owner),
-            (Mode::AutoDelayed | Mode::AutoSecurity, Some(urgent)) => urgent == Urgent::Window,
-            (Mode::AutoDelayed, None) => {
-                let delay = (i64::from(self.delay_days) * 24).hours();
-                // A delay beyond the end of the calendar never ends.
-                let until = first_seen.checked_add(delay).unwrap_or(Timestamp::MAX);
-                if now.timestamp() < until {
-                    return Err(Wait::Delay { until });
-                }
-                true
+        if latest(kind, first_seen).is_some_and(|latest| now.timestamp() >= latest) {
+            return Ok(());
+        }
+        if *kind == ReleaseKind::Regular {
+            if self.mode == Mode::Manual {
+                return Err(Wait::Owner);
             }
-        };
-        if waits_for_window && !self.window.contains(now.time()) {
+            let until = later(first_seen, i64::from(self.delay_days) * 24);
+            if now.timestamp() < until {
+                return Err(Wait::Delay { until });
+            }
+        }
+        if *kind != ReleaseKind::Critical && !self.window.contains(now.time()) {
             return Err(Wait::Window { hours: self.window });
         }
         if !self.with_players.allows(players) {
@@ -298,6 +312,9 @@ pub struct Available {
     pub version: Version,
     pub kind: Kind,
     pub wait: Option<Wait>,
+    /// When it is installed in any case. Only important releases have this.
+    #[serde(default)]
+    pub latest: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +363,7 @@ impl Report {
     pub fn choose(
         &mut self,
         candidates: &[&Release],
-        settings: Option<&UpdateSettings>,
+        settings: &UpdateSettings,
         now: &ZonedDateTime,
         players: impl Fn() -> Option<u64>,
     ) -> Option<Version> {
@@ -357,16 +374,14 @@ impl Report {
             let version = &release.version;
             let seen = self.first_seen.entry(version.clone());
             let seen = *seen.or_insert(now.timestamp());
-            let decision = match settings {
-                Some(settings) => settings.decide(&release.kind, seen, now, &players),
-                None => Err(Wait::Owner),
-            };
+            let decision = settings.decide(&release.kind, seen, now, &players);
             let is_chosen = decision.is_ok();
             if is_chosen || self.available.is_none() {
                 self.available = Some(Available {
                     version: version.clone(),
                     kind: Kind::from(&release.kind),
                     wait: decision.err(),
+                    latest: latest(&release.kind, seen),
                 });
             }
             if is_chosen {
@@ -383,10 +398,8 @@ mod tests {
 
     use super::*;
 
-    const CHOICE: &str = "mandatory = \"window\"\ncritical = \"auto\"\n";
-
     fn settings(text: &str) -> UpdateSettings {
-        toml::from_str(&format!("{CHOICE}{text}")).unwrap()
+        toml::from_str(text).unwrap()
     }
 
     fn at(text: &str) -> ZonedDateTime {
@@ -414,10 +427,7 @@ mod tests {
     const LATER_NOON: &str = "2027-01-05T12:00:00Z";
 
     #[test]
-    fn urgent_releases_need_a_choice_of_the_owner() {
-        for line in CHOICE.lines() {
-            assert!(toml::from_str::<UpdateSettings>(line).is_err(), "{line}");
-        }
+    fn what_is_left_out_has_a_default() {
         let settings = settings("");
         assert_eq!(settings.mode, Mode::AutoDelayed);
         assert_eq!(settings.delay_days, 3);
@@ -425,6 +435,7 @@ mod tests {
         assert_eq!(settings.with_players, WithPlayers::Never);
         let text = toml::to_string(&settings).unwrap();
         assert_eq!(toml::from_str::<UpdateSettings>(&text).unwrap(), settings);
+        assert_eq!(UpdateSettings::default().mode, Mode::Manual);
     }
 
     #[test]
@@ -438,48 +449,64 @@ mod tests {
     }
 
     #[test]
-    fn urgent_releases_follow_their_own_choice() {
-        let critical = |text, now| decide(text, &ReleaseKind::Critical, now, Some(0));
-        assert_eq!(critical("", NOON), Ok(()));
-        assert_eq!(critical("mode = \"auto-security\"", NOON), Ok(()));
+    fn important_releases_wait_only_for_a_good_moment() {
+        let critical =
+            |players| decide("", &ReleaseKind::Critical, "2027-01-01T12:30:00Z", players);
+        assert_eq!(critical(Some(0)), Ok(()));
+        assert_eq!(critical(Some(1)), Err(Wait::Players));
+        assert_eq!(critical(None), Err(Wait::Players));
         let hours = Window::default();
-        let mandatory = |now| decide("", &mandatory(), now, Some(0));
-        assert_eq!(mandatory(NOON), Err(Wait::Window { hours }));
-        assert_eq!(mandatory(NIGHT), Ok(()));
+        let mandatory = |now, players| decide("", &mandatory(), now, Some(players));
+        assert_eq!(mandatory(NOON, 0), Err(Wait::Window { hours }));
+        assert_eq!(mandatory(NIGHT, 1), Err(Wait::Players));
+        assert_eq!(mandatory(NIGHT, 0), Ok(()));
     }
 
     #[test]
-    fn the_owner_can_keep_every_decision() {
-        for mode in ["manual", "off"] {
-            let text = format!("mode = \"{mode}\"");
-            for kind in [ReleaseKind::Regular, ReleaseKind::Critical, mandatory()] {
-                let decision = decide(&text, &kind, LATER_NIGHT, Some(0));
-                assert_eq!(decision, Err(Wait::Owner), "{mode} {kind:?}");
+    fn nobody_can_refuse_an_important_release() {
+        // The last three lines are from settings of earlier versions.
+        for text in [
+            "",
+            "mode = \"manual\"",
+            "window = \"02:00-02:01\"\ndelay_days = 365",
+            "mode = \"off\"",
+            "mode = \"auto-security\"",
+            "mandatory = \"notify\"\ncritical = \"notify\"",
+        ] {
+            for (kind, before, after) in [
+                (ReleaseKind::Critical, "2027-01-02T11:59:59Z", NOON),
+                (mandatory(), "2027-01-08T11:59:59Z", "2027-01-08T12:00:00Z"),
+            ] {
+                for players in [None, Some(50)] {
+                    assert!(decide(text, &kind, before, players).is_err(), "{text}");
+                    assert_eq!(decide(text, &kind, after, players), Ok(()), "{text}");
+                }
             }
         }
-        let text = "mode = \"auto-security\"";
-        let decision = decide(text, &ReleaseKind::Regular, LATER_NIGHT, Some(0));
-        assert_eq!(decision, Err(Wait::Owner));
-        let notify: UpdateSettings =
-            toml::from_str("mandatory = \"notify\"\ncritical = \"notify\"").unwrap();
-        let seen = Timestamp::UNIX_EPOCH;
-        let decision = notify.decide(&ReleaseKind::Critical, seen, &at(NIGHT), || Some(0));
-        assert_eq!(decision, Err(Wait::Owner));
     }
 
     #[test]
-    fn players_put_off_even_an_urgent_release() {
-        let critical = |text: &str, players| {
+    fn regular_releases_are_up_to_the_owner() {
+        for mode in ["manual", "off", "auto-security"] {
+            let text = format!("mode = \"{mode}\"");
+            let decision = decide(&text, &ReleaseKind::Regular, LATER_NIGHT, Some(0));
+            assert_eq!(decision, Err(Wait::Owner), "{mode}");
+        }
+    }
+
+    #[test]
+    fn the_owner_says_how_many_players_are_too_many() {
+        let regular = |text: &str, players| {
             let text = format!("with_players = \"{text}\"");
-            decide(&text, &ReleaseKind::Critical, NOON, players).is_ok()
+            decide(&text, &ReleaseKind::Regular, LATER_NIGHT, players).is_ok()
         };
-        assert!(critical("never", Some(0)));
-        assert!(!critical("never", Some(1)));
-        assert!(!critical("never", None));
-        assert!(critical("below:5", Some(4)));
-        assert!(!critical("below:5", Some(5)));
-        assert!(!critical("below:5", None));
-        assert!(critical("allowed", None));
+        assert!(regular("never", Some(0)));
+        assert!(!regular("never", Some(1)));
+        assert!(!regular("never", None));
+        assert!(regular("below:5", Some(4)));
+        assert!(!regular("below:5", Some(5)));
+        assert!(!regular("below:5", None));
+        assert!(regular("allowed", None));
     }
 
     #[test]
@@ -524,9 +551,8 @@ mod tests {
         ];
         let [newest, critical, oldest] = &releases;
         let mut report = Report::default();
-        let mut choose = |releases: &[&Release], now| {
-            report.choose(releases, Some(&settings), &at(now), || Some(0))
-        };
+        let mut choose =
+            |releases: &[&Release], now| report.choose(releases, &settings, &at(now), || Some(0));
         assert_eq!(choose(&[oldest], NIGHT), None);
         // A newer release does not make the older one wait again.
         assert_eq!(
@@ -540,11 +566,24 @@ mod tests {
             Some(newest.version.clone())
         );
 
+        // Without a choice of the owner, only important releases are installed.
+        let default = UpdateSettings::default();
         assert_eq!(
-            report.choose(&[critical], None, &at(NIGHT), || Some(0)),
+            report.choose(&[newest], &default, &at(LATER_NIGHT), || Some(0)),
             None
         );
         assert_eq!(report.available.as_ref().unwrap().wait, Some(Wait::Owner));
+        assert_eq!(report.available.as_ref().unwrap().latest, None);
+        assert_eq!(
+            report.choose(&[critical], &default, &at(NIGHT), || Some(1)),
+            None
+        );
+        let available = report.available.as_ref().unwrap();
+        assert_eq!(available.wait, Some(Wait::Players));
+        assert_eq!(
+            available.latest,
+            Some(at("2027-01-03T03:00:00Z").timestamp())
+        );
         assert_eq!(report.first_seen.len(), 1);
 
         let directory = tempfile::tempdir().unwrap();

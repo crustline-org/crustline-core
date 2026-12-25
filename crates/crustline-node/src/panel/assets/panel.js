@@ -605,9 +605,12 @@ function waitText(wait) {
 
 function newestVersion({ available, checked }) {
   if (!available) return checked ? 'None' : 'Unknown';
+  const { latest } = available;
   return [
     h('p', {}, `${available.version} `, pill(...RELEASES[available.kind])),
     h('p', { class: 'hint' }, waitText(available.wait)),
+    latest &&
+      h('p', { class: 'hint' }, 'It is important, so it is installed in any case after ', time(Date.parse(latest)), '.'),
   ];
 }
 
@@ -667,17 +670,6 @@ async function updatesPage(_, overview) {
 
 /** When updates are installed. Nothing is preselected that the owner has not chosen. */
 function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
-  const urgent = (name) =>
-    h(
-      'select',
-      { name, required: true },
-      h('option', { value: '' }, 'Choose'),
-      Object.entries({
-        auto: 'Install it at once',
-        window: 'Install it in the hours below',
-        notify: 'Only tell me',
-      }).map(([value, text]) => h('option', { value, selected: value === chosen?.[name] }, text)),
-    );
   const [from, to] = (chosen?.window ?? '02:00-05:00').split('-');
   const [rule, limit] = (chosen?.with_players ?? 'never').split(':');
   const players = h(
@@ -705,14 +697,13 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     'Number of players',
     h('input', { name: 'limit', type: 'number', min: 1, required: true, value: limit ?? 5 }),
   );
-  const automatic = h(
+  const moment = h(
     'fieldset',
     {},
+    h('legend', {}, 'The best moment for an update'),
     h(
       'div',
       { class: 'pair' },
-      field('Critical version', urgent('critical'), 'It closes a security hole.'),
-      field('Mandatory version', urgent('mandatory'), 'It is needed to stay compatible with others.'),
       field('From', h('input', { name: 'from', type: 'time', required: true, value: from })),
       field(
         'Until',
@@ -725,7 +716,7 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
         players,
         seesPlayers
           ? 'Only new sign-ins stop, for some seconds.'
-          : 'The node cannot see players of your game. Only the last choice lets it update itself.',
+          : 'The node cannot see players of your game. Only the last choice lets it install regular versions.',
       ),
       below,
     ),
@@ -733,10 +724,8 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
   const error = h('p', { class: 'field-error', role: 'alert' });
   const button = h('button', { class: 'btn btn-primary' }, 'Save');
   const modes = [
-    ['auto-delayed', 'By themselves.', 'Regular versions after some days, urgent ones as you choose.'],
-    ['auto-security', 'Only urgent ones by themselves.', 'You install regular versions.'],
+    ['auto-delayed', 'By themselves.', 'After some days, at the best moment.'],
     ['manual', 'Only by me.', 'The panel tells you about new versions.'],
-    ['off', 'Do not look for updates.', 'You are not told about security holes that are closed.'],
   ];
   const form = h(
     'form',
@@ -744,10 +733,17 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     h(
       'fieldset',
       {},
-      h('legend', {}, 'When to install new versions'),
+      h('legend', {}, 'When to install regular versions'),
       modes.map(([value, title, text]) => choice('mode', value, title, text, chosen?.mode)),
     ),
-    automatic,
+    h(
+      'p',
+      { class: 'hint' },
+      'Important versions are always installed by themselves. One that closes a security hole waits for the ' +
+        'players, but at most a day. One that keeps servers compatible waits for the hours and the players, ' +
+        'but at most a week.',
+    ),
+    moment,
     error,
     button,
   );
@@ -757,10 +753,7 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     for (const input of part.querySelectorAll('input, select')) input.disabled = !isNeeded;
   };
   const arrange = () => {
-    const mode = form.elements.mode.value;
-    showIf(automatic, mode.startsWith('auto'));
-    if (automatic.hidden) return;
-    showIf(delay, mode === 'auto-delayed');
+    showIf(delay, form.elements.mode.value === 'auto-delayed');
     showIf(below, players.value === 'below');
   };
   form.addEventListener('change', arrange);
@@ -772,9 +765,6 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
       delay_days: Number(elements.delay_days.value),
       window: `${elements.from.value}-${elements.to.value}`,
       with_players: players.value === 'below' ? `below:${elements.limit.value}` : players.value,
-      // Without a choice, nothing urgent is installed without the owner.
-      mandatory: elements.mandatory.value || 'notify',
-      critical: elements.critical.value || 'notify',
     };
     error.textContent = '';
     button.disabled = true;
