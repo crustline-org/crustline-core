@@ -1,0 +1,115 @@
+# Install a node
+
+The Crustline node runs beside your game server. It announces the server to several Hubs and signs players in. This guide is for owners of game servers.
+
+> [!IMPORTANT]
+> **There is no public release yet.** Installers exist only for tests and are signed with test keys, and they say so when they start. The addresses below are placeholders.
+
+## Before you start
+
+| You need | Why |
+|---|---|
+| 64-bit Linux with systemd, 64-bit Windows, or Docker | The node runs as a service |
+| Administrator rights | To create the service. The node itself runs without them |
+| The public address of your game server | Players connect to it directly |
+| TCP port 7443 reachable from the internet | Players sign in there |
+| The RepoID from an independent source | To recognize a fake installer |
+| Pen and paper | For the recovery phrase |
+
+**The RepoID** names the repository whose signatures your node will accept for updates. Get it from somewhere other than the installer, such as another server owner or the page of a Hub operator. Nothing else protects the first installation.
+
+**The recovery phrase** is 24 words that you see once. They are your server's identity. With them, you can move the server to another machine. Without them, a lost machine means a lost server.
+
+## Linux
+
+```sh
+curl -fsSL https://<address>/install.sh | sh
+```
+
+To look at the script before it runs:
+
+```sh
+curl -fsSLO https://<address>/install.sh
+less install.sh
+sh install.sh
+```
+
+The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server, shows the recovery phrase, and starts the node. At the end, it tells you which Hubs list your server.
+
+## Windows
+
+Run `crustline-setup-windows-x86_64.exe` and allow it to make changes. It asks the same questions, creates the service *Crustline node*, and opens the port in the Windows firewall.
+
+## Docker
+
+```sh
+docker volume create crustline
+docker run --rm -it -v crustline:/crustline <image> configure
+docker run -d --name crustline --restart unless-stopped \
+    -p 7443:7443 -v crustline:/crustline <image>
+```
+
+The volume holds the identity, settings and data, and has to be on a local disk. To get an image without a registry, download it with the Linux installer, which verifies it like any other release:
+
+```sh
+./crustline-setup-linux-x86_64 --root ./crustline-trust image --repo-id <RepoID> --output crustline.tar
+docker load --input crustline.tar
+```
+
+A container never updates itself. Replace the image and start a new container with the same volume.
+
+## Everyday use
+
+On Linux and Windows, run these as administrator. On Windows, the program is in `C:\Program Files\Crustline\boot`. In Docker, put `docker exec crustline` in front.
+
+| Command | What it does |
+|---|---|
+| `crustline-setup status` | Shows the version, the ServerID and which Hubs list the server |
+| `crustline-setup update --check` | Shows whether there is a newer version |
+| `crustline-setup update` | Installs it and restarts the node |
+| `crustline-setup hub on` | Also runs a [Hub of your own](#your-own-hub) |
+| `crustline-setup uninstall` | Removes the program and keeps the identity, settings and data |
+
+Updates are installed only when you ask for them.
+
+**Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Restart the service after a change. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
+
+**Messages** are shown by `journalctl -u crustline` on Linux and `docker logs crustline` in Docker. On Windows, they are in `data\crustd.log`.
+
+## Public or private
+
+- **Public:** the Hubs list your server. Everybody can learn its address, and this cannot be undone.
+- **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
+
+## Your own Hub
+
+A Hub is off by default. A large project can run one beside its server:
+
+```sh
+sudo crustline-setup hub on
+```
+
+The Hub gets a recovery phrase of its own and needs TCP port 8443. It synchronizes with the Hubs that your server uses, and passes on the signed updates. `crustline-setup status` shows its address, which you can give to others.
+
+## Move to another machine
+
+Install the node on the new machine, choose *Move an existing server here*, and enter the recovery phrase. The ServerID stays the same. The key on the old machine stops working as soon as the Hubs hear of the new one.
+
+## Install without questions
+
+For scripts and hosting panels, give all answers as options:
+
+```sh
+sudo ./crustline-setup-linux-x86_64 install --repo-id <RepoID> \
+    --name "My server" --game org.example.game --address 192.0.2.7:27015 \
+    --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt
+```
+
+`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private.
+
+## Not included yet
+
+- automatic updates, and going back to the previous version if a new one fails;
+- finding the public address and forwarding ports on a home router;
+- a check from outside that players can reach the server;
+- ARM processors, and Linux without systemd other than in Docker.
