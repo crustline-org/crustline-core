@@ -7,6 +7,7 @@
 //! max_players = 50
 //! visibility = "public"
 //! hubs = ["https://192.0.2.1:8443#<HubID>"]
+//! publish_to = 5
 //!
 //! [hub]
 //! enabled = false
@@ -62,6 +63,10 @@ pub struct Settings {
     pub visibility: Visibility,
     #[serde(default, with = "hub_addresses")]
     pub hubs: Vec<HubAddress>,
+    /// How many Hubs should show the server. If `hubs` has fewer, the node finds
+    /// the others by itself. With 0 it uses only `hubs`.
+    #[serde(default = "publish_to", skip_serializing_if = "is_default_number")]
+    pub publish_to: usize,
     /// Where to listen for players who sign in (TCP).
     #[serde(default = "sign_in_listen")]
     pub listen: SocketAddr,
@@ -136,6 +141,13 @@ mod encoding_name {
 pub struct HubSettings {
     pub enabled: bool,
     pub listen: SocketAddr,
+    /// Where others reach the Hub, if it is not the host of the server with the
+    /// port of `listen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_address: Option<HostPort>,
+    /// Store only servers of these games. Empty for all games.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<String>,
 }
 
 impl Default for HubSettings {
@@ -143,6 +155,8 @@ impl Default for HubSettings {
         Self {
             enabled: false,
             listen: (Ipv4Addr::UNSPECIFIED, HUB_PORT).into(),
+            public_address: None,
+            games: Vec::new(),
         }
     }
 }
@@ -182,6 +196,17 @@ impl Default for LocalApiSettings {
     }
 }
 
+/// Section 5 of the architecture plan explains the number.
+pub const PUBLISH_TO: usize = 5;
+
+fn publish_to() -> usize {
+    PUBLISH_TO
+}
+
+fn is_default_number(number: &usize) -> bool {
+    *number == PUBLISH_TO
+}
+
 pub fn sign_in_listen() -> SocketAddr {
     (Ipv4Addr::UNSPECIFIED, SIGN_IN_PORT).into()
 }
@@ -210,6 +235,20 @@ impl Settings {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
+    }
+
+    /// Where the Hub is announced to other Hubs. `None` if it is not: the owner
+    /// of a private server has not agreed to publish any address.
+    pub fn hub_address(&self) -> Option<HostPort> {
+        let is_reachable = self.hub.public_address.is_some() || !self.hub.listen.ip().is_loopback();
+        if self.visibility == Visibility::Private || !is_reachable {
+            return None;
+        }
+        let default = || HostPort {
+            host: self.address.host.clone(),
+            port: self.hub.listen.port(),
+        };
+        Some(self.hub.public_address.clone().unwrap_or_else(default))
     }
 
     /// Where players sign in.
@@ -303,8 +342,26 @@ mod tests {
     fn the_hub_is_off_by_default() {
         let settings: Settings = toml::from_str(MINIMAL).unwrap();
         assert!(!settings.hub.enabled);
+        assert_eq!(settings.publish_to, PUBLISH_TO);
         assert_eq!(settings.listen.port(), SIGN_IN_PORT);
         assert_eq!(settings.sign_in_address().to_string(), "192.0.2.7:7443");
+    }
+
+    #[test]
+    fn the_hub_of_a_private_server_is_not_announced() {
+        let address = |text: &str| {
+            let settings: Settings = toml::from_str(text).unwrap();
+            settings.hub_address().map(|address| address.to_string())
+        };
+        let public = MINIMAL.replace("private", "public");
+        let own = "[hub]\npublic_address = \"hub.example.org:443\"";
+        assert_eq!(address(MINIMAL), None);
+        assert_eq!(address(&format!("{MINIMAL}\n{own}")), None);
+        assert_eq!(address(&public).as_deref(), Some("192.0.2.7:8443"));
+        let with_own = address(&format!("{public}\n{own}"));
+        assert_eq!(with_own.as_deref(), Some("hub.example.org:443"));
+        let local = format!("{public}\n[hub]\nlisten = \"127.0.0.1:8443\"");
+        assert_eq!(address(&local), None);
     }
 
     #[test]

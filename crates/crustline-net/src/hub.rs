@@ -1,8 +1,9 @@
 //! Requests to a Hub, sent only after the Hub has proven its identity.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -88,6 +89,41 @@ impl FromStr for HubAddress {
 }
 
 impl HubAddress {
+    /// The address of a Hub that serves HTTPS, from separate parts that may
+    /// come from a stranger.
+    pub fn from_parts(host: &str, port: u16) -> Result<Self> {
+        let bracketed = match host.parse() {
+            Ok(IpAddr::V6(ip)) => format!("[{ip}]"),
+            _ => host.to_owned(),
+        };
+        let address: Self = format!("https://{bracketed}:{port}").parse()?;
+        // Anything else would be a host that only looks like the given one.
+        let is_same = match host.parse::<IpAddr>() {
+            Ok(ip) => address.host.parse() == Ok(ip),
+            Err(_) => address.host.eq_ignore_ascii_case(host),
+        };
+        ensure!(is_same && address.port == port, "the host is malformed");
+        Ok(address)
+    }
+
+    /// A name or an IP address, without brackets.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Without encryption, a Hub cannot prove who it is.
+    pub fn is_encrypted(&self) -> bool {
+        self.is_encrypted
+    }
+
+    pub fn id(&self) -> Option<SubjectId> {
+        self.id
+    }
+
     pub fn with_id(self, id: SubjectId) -> Self {
         Self {
             id: Some(id),
@@ -114,6 +150,10 @@ impl fmt::Display for HubAddress {
 pub struct HubConnector {
     address: HubAddress,
     network: Network,
+    /// Where to connect, if the host must not be looked up again.
+    resolved: Option<Vec<SocketAddr>>,
+    /// Who answered the first time. A later change is refused.
+    proven: OnceLock<SubjectId>,
     state: Mutex<State>,
 }
 
@@ -123,21 +163,26 @@ struct State {
     channel: Option<Channel>,
     /// Accepts only the certificate that the Hub has proven to be its own.
     client: Option<Client>,
-    /// Who answered the first time. A later change is refused.
-    id: Option<SubjectId>,
 }
 
 impl HubConnector {
     pub fn new(address: HubAddress, network: Network) -> Self {
-        let state = State {
-            channel: None,
-            client: None,
-            id: address.id,
-        };
         Self {
             address,
             network,
-            state: Mutex::new(state),
+            resolved: None,
+            proven: OnceLock::new(),
+            state: Mutex::default(),
+        }
+    }
+
+    /// For an address that a stranger chose. `resolved` is what
+    /// [`crate::outgoing::resolve`] returned for it. All connections go there,
+    /// even if the name leads elsewhere later.
+    pub fn new_resolved(address: HubAddress, network: Network, resolved: Vec<SocketAddr>) -> Self {
+        Self {
+            resolved: Some(resolved),
+            ..Self::new(address, network)
         }
     }
 
@@ -146,8 +191,13 @@ impl HubConnector {
     }
 
     /// The identity that the Hub has proven, or the one it has to prove.
-    pub async fn id(&self) -> Option<SubjectId> {
-        self.state.lock().await.id
+    pub fn id(&self) -> Option<SubjectId> {
+        self.proven_id().or(self.address.id)
+    }
+
+    /// `None` if the Hub has not proven its identity yet.
+    pub fn proven_id(&self) -> Option<SubjectId> {
+        self.proven.get().copied()
     }
 
     pub async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Vec<u8>>> {
@@ -175,7 +225,8 @@ impl HubConnector {
     pub async fn connect(&self) -> Result<Client> {
         self.get("info", &[]).await?;
         let channel = self.state.lock().await.channel;
-        Ok(builder()
+        Ok(self
+            .builder()
             .tls_backend_preconfigured(client_config(channel)?)
             .build()?)
     }
@@ -206,20 +257,26 @@ impl HubConnector {
         if let Some(client) = &state.client {
             return Ok((client.clone(), false));
         }
-        let builder = builder()
+        let builder = self
+            .builder()
             .read_timeout(STALL_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
         if self.address.is_encrypted {
             let prove = async {
-                let mut connection =
-                    Connection::open((self.address.host.as_str(), self.address.port)).await?;
-                let id = hello::verify(&mut connection, self.network, state.id).await?;
+                let mut connection = match &self.resolved {
+                    Some(resolved) => Connection::open(&resolved[..]).await?,
+                    None => {
+                        Connection::open((self.address.host.as_str(), self.address.port)).await?
+                    }
+                };
+                let id = hello::verify(&mut connection, self.network, self.id()).await?;
                 Ok::<_, anyhow::Error>((id, connection.channel()))
             };
             let (id, channel) = tokio::time::timeout(2 * CONNECT_TIMEOUT, prove)
                 .await
                 .context("the Hub does not prove its identity in time")??;
-            state.id = Some(id);
+            // The lock is held, so nobody else sets it.
+            self.proven.get_or_init(|| id);
             state.channel = Some(channel);
         }
         let client = builder
@@ -228,14 +285,18 @@ impl HubConnector {
         state.client = Some(client.clone());
         Ok((client, true))
     }
-}
 
-fn builder() -> ClientBuilder {
-    Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        // A Hub must not send this program to other addresses.
-        .redirect(redirect::Policy::none())
-        .no_proxy()
+    fn builder(&self) -> ClientBuilder {
+        let builder = Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            // A Hub must not send this program to other addresses.
+            .redirect(redirect::Policy::none())
+            .no_proxy();
+        match &self.resolved {
+            Some(resolved) => builder.resolve_to_addrs(&self.address.host, resolved),
+            None => builder,
+        }
+    }
 }
 
 /// Waits if the Hub has no time for this sender at the moment.

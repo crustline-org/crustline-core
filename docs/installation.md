@@ -81,7 +81,7 @@ Updates are installed only when you ask for them.
 
 ## Public or private
 
-- **Public:** the Hubs list your server. Everybody can learn its address, and this cannot be undone.
+- **Public:** the Hubs list your server. The node finds more Hubs by itself, so the server stays visible when some disappear. Everybody can learn its address, and this cannot be undone.
 - **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
 
 ## Your own Hub
@@ -93,6 +93,16 @@ sudo crustline-setup hub on
 ```
 
 The Hub gets a recovery phrase of its own and needs TCP port 8443. It synchronizes with the Hubs that your server uses, and passes on the signed updates. `crustline-setup status` shows its address, which you can give to others.
+
+If your server is public, the Hub finds more Hubs by itself and announces its address, so that others find it too. If your server is private, it does neither.
+
+To store only servers of your own game, add its identifier to `config/crustd.toml` and restart the node:
+
+```toml
+[hub]
+enabled = true
+games = ["org.example.game"]
+```
 
 ## Move to another machine
 

@@ -35,6 +35,21 @@ signs in like `join`, checks that the game fits the server, and starts it. The g
 | `--setup FILE` | Comes with the game and [says what it is](../../docs/sdk.md#say-which-games-fit) |
 | `--accept-unknown` | Start even if it is not known whether the game fits the server |
 
+## Finding Hubs
+
+One `--hub` is enough. The client finds others until it can ask three, or as many as `--ask` says, and remembers in `hubs.txt` those that have answered. From then on it works without `--hub`, even if the first Hub is gone.
+
+| It learns addresses from | When |
+|---|---|
+| The Hubs that it asks | Fewer Hubs than `--ask` are named |
+| The game server after signing in, which names the Hubs that show it | Fewer than ten Hubs are in the list |
+| `hubs.txt`, one address per line. `--hub-list` chooses another file, such as a list from a friend | Always |
+
+- **An address is only a claim.** A Hub is used and remembered only after it has proven its identity.
+- **Different networks come first.** Hubs in the same IPv4 /16 or IPv6 /32 as another one are used only if there are not enough others, because one operator could run all of them.
+- **Local addresses are refused**, like those of game servers. `--allow-network` permits them.
+- **Every Hub that is asked sees the address of the player.** `--ask 1` with one `--hub` asks only that one for servers. The client still greets others to fill its list, but does not tell them what it looks for.
+
 ## Play San Andreas Multiplayer
 
 ```sh

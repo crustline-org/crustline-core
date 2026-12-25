@@ -10,6 +10,7 @@ use crustline_core::announcement::{Endpoint as Address, Purpose, Transport};
 use crustline_core::join::player_key;
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::outgoing::AddressRange;
 use crustline_net::tls::{Certificate, connect};
@@ -26,6 +27,7 @@ struct Node {
     identity: Vec<Vec<u8>>,
     port: u16,
     clock: Arc<AtomicU64>,
+    endpoint: Arc<Endpoint>,
     _dir: TempDir,
 }
 
@@ -42,12 +44,13 @@ impl Node {
             Endpoint::new(&identity, accounts, move || reading.load(Ordering::Relaxed)).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(endpoint.serve(listener, std::future::pending()));
+        tokio::spawn(endpoint.clone().serve(listener, std::future::pending()));
         Self {
             id: identity.id(),
             identity: identity.records().map(|record| record.wire().into()).into(),
             port,
             clock,
+            endpoint,
             _dir: dir,
         }
     }
@@ -90,6 +93,19 @@ async fn join_at(port: u16, target: &Target<'_>, player: u8) -> anyhow::Result<J
 
 fn impostor(result: anyhow::Result<Joined>) -> Impostor {
     *result.unwrap_err().downcast_ref().unwrap()
+}
+
+#[tokio::test]
+async fn players_learn_which_hubs_the_server_uses() {
+    let node = Node::start(1, NOW).await;
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.hubs, []);
+    let hub = format!("https://hub.example:8443#{}", "ab".repeat(32));
+    let hub: HubAddress = hub.parse().unwrap();
+    let source = hub.clone();
+    node.endpoint.show_hubs(move || vec![source.clone()]);
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.hubs, [hub]);
 }
 
 #[tokio::test]

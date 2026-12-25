@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 NETWORK = "0011223344556677"
+GAME = "org.example.game"
 PATIENCE = 30
 
 
@@ -69,6 +70,10 @@ class Machine:
             command, cwd=self.directory, stdout=self.log, stderr=self.log
         )
 
+    def output(self):
+        """What the programs have printed so far."""
+        return (self.directory / "log.txt").read_text()
+
     def stop(self, abruptly=False):
         if self.process is None:
             return
@@ -93,6 +98,14 @@ class Hub(Machine):
         listen = f"127.0.0.1:{self.port}"
         self.start("crustline-hub", "--listen", listen, "--sync-interval", 1, *peers)
 
+    def discover(self, *neighbours, games=()):
+        """Like `serve`, but the Hub announces itself and finds others."""
+        address = f"127.0.0.1:{self.port}"
+        options = ["--public-address", address, "--allow-network", "127.0.0.0/8"]
+        options += [part for hub in neighbours for part in ("--peer", hub.address)]
+        options += [part for game in games for part in ("--game", game)]
+        self.start("crustline-hub", "--listen", address, "--sync-interval", 1, *options)
+
 
 class Server(Machine):
     """A game server with its node."""
@@ -109,12 +122,12 @@ class Server(Machine):
     def server_id(self):
         return re.search(r"\b\w{64}\b", self.run("crustd", "id"))[0]
 
-    def announce(self, name, *hubs):
+    def announce(self, name, *hubs, options=()):
         port = free_port()
         chosen = [part for hub in hubs for part in ("--hub", hub.address)]
         self.start(
-            "crustd", "run", *chosen, "--name", name, "--game", "org.example.game",
-            "--address", "127.0.0.1:27015", "--listen", f"127.0.0.1:{port}",
+            "crustd", "run", *chosen, "--name", name, "--game", GAME,
+            "--address", "127.0.0.1:27015", "--listen", f"127.0.0.1:{port}", *options,
         )  # fmt: skip
 
 
@@ -122,9 +135,9 @@ class Player(Machine):
     def create(self):
         self.run("crustline", "create-player", "--network", NETWORK)
 
-    def sees(self, server, *hubs):
+    def sees(self, server, *hubs, options=()):
         chosen = [part for hub in hubs for part in ("--hub", hub.address)]
-        output = self.run("crustline", "servers", "--network", NETWORK, *chosen, expect=None)
+        output = self.run("crustline", "servers", "--network", NETWORK, *chosen, *options, expect=None)
         return server.id in output
 
     def join(self, server, *hubs):
@@ -214,6 +227,45 @@ def experiments(programs: Path, base: Path, machines: list):
     wait_for("a new player joins a new server", lambda: "Welcome" in newcomer.join(fourth, b))
     yield "E10", "saved address without Hubs, and a new server and a new player with Hub B alone"
 
+    first, second_hub = machine(Hub, "first-hub"), machine(Hub, "second-hub")
+    partial = machine(Hub, "partial-hub")
+    first.discover()
+    second_hub.discover(first)
+    partial.discover(first, games=[GAME])
+    synchronizing = f"synchronizing with {second_hub.address}"
+    seconds = wait_for("the Hubs find each other", lambda: synchronizing in partial.output())
+    first.stop(abruptly=True)
+    fifth = machine(Server, "fifth-server")
+    fifth.create()
+    fifth.announce("Fifth", second_hub)
+    wait_for("the server spreads without the first Hub", lambda: player.sees(fifth, partial))
+    partial.stop()
+    for file in partial.directory.glob("hub.db*"):
+        if file.suffix != ".state":
+            file.unlink()
+    partial.discover(second_hub, games=[GAME])
+    wait_for("the Hub for one game recovers", lambda: player.sees(fifth, partial))
+    yield (
+        "V2",
+        f"two Hubs that knew only a third one found each other after {seconds:.1f} s, and the one"
+        " for a single game recovered after it lost its database",
+    )
+
+    allowed = ("--allow-network", "127.0.0.0/8")
+    sixth, wanderer = machine(Server, "sixth-server"), machine(Player, "third-player")
+    sixth.create()
+    sixth.announce("Sixth", second_hub, options=allowed)
+    announced = f"{partial.address.split('#')[0]}: announced"
+    wait_for("the server finds the other Hub", lambda: announced in sixth.output())
+    check(wanderer.sees(sixth, second_hub, options=allowed), "the player knows one Hub")
+    second_hub.stop(abruptly=True)
+    check(wanderer.sees(sixth, options=allowed), "the player does not need the first Hub any more")
+    yield (
+        "V2",
+        "a server and a player that knew only one Hub found the other, and the player still sees"
+        " the server after the first one is gone",
+    )
+
 
 def main():
     if len(sys.argv) != 2:
@@ -227,8 +279,7 @@ def main():
         except Failure as failure:
             for machine in machines:
                 machine.log.flush()
-                text = (machine.directory / "log.txt").read_text()
-                print(f"--- {machine.directory.name}\n{text}", file=sys.stderr)
+                print(f"--- {machine.directory.name}\n{machine.output()}", file=sys.stderr)
             sys.exit(f"FAILED: {failure}")
         finally:
             for machine in machines:

@@ -7,8 +7,10 @@
 //! - [`hello`] proves who is at the other end of a connection to a Hub.
 //! - [`hub`] sends requests to a Hub that has proven its identity.
 //! - [`loopback`] is for servers that only this machine can reach.
+//! - [`candidate`] decides which Hubs named by strangers may be tried.
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
+pub mod candidate;
 pub mod hello;
 pub mod hub;
 pub mod identity;

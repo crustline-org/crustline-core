@@ -1,14 +1,15 @@
+mod hubs;
+
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use crustline_client::catalog::{Catalog, Server, merge};
-use crustline_client::gather::{Outcome, Question, gather};
-use crustline_client::hub::HubClient;
+use crustline_client::catalog::Server;
+use crustline_client::gather::Question;
 use crustline_client::join::{Joined, Target, join};
 use crustline_client::launch;
 use crustline_client::play::{self, Ticket};
@@ -16,12 +17,9 @@ use crustline_client::profile::{Profile, SavedServer};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
-use crustline_net::hub::HubAddress;
-use crustline_net::outgoing::AddressRange;
 use crustline_net::{random, system_clock};
 
-/// After this time, the Hubs that have not finished are no longer waited for.
-const PATIENCE: Duration = Duration::from_secs(4);
+use crate::hubs::{HubOptions, Hubs};
 
 /// Experimental Crustline client.
 #[derive(Parser)]
@@ -35,7 +33,9 @@ enum Command {
     /// List the servers that the Hubs know.
     Servers {
         #[command(flatten)]
-        hubs: Hubs,
+        network: NetworkOption,
+        #[command(flatten)]
+        hubs: HubOptions,
         /// Show only servers of this game.
         #[arg(long)]
         game: Option<String>,
@@ -44,8 +44,8 @@ enum Command {
     CreatePlayer {
         #[command(flatten)]
         player: PlayerFile,
-        #[arg(long, value_parser = parse_network)]
-        network: Network,
+        #[command(flatten)]
+        network: NetworkOption,
     },
     /// Sign in to a server. Uses the saved address first and asks the Hubs
     /// only if the server is not there.
@@ -92,21 +92,19 @@ enum Command {
     /// Find one server by its ServerID.
     Find {
         #[command(flatten)]
-        hubs: Hubs,
+        network: NetworkOption,
+        #[command(flatten)]
+        hubs: HubOptions,
         #[arg(value_parser = parse_id)]
         server: SubjectId,
     },
 }
 
 #[derive(Args)]
-struct Hubs {
-    /// Hub to ask, such as https://192.0.2.1:8443#HUBID. Repeat it for
-    /// several Hubs. Without the HubID, whoever answers is accepted.
-    #[arg(long = "hub", value_name = "ADDRESS", required = true)]
-    addresses: Vec<HubAddress>,
+struct NetworkOption {
     /// Network identifier, 16 hexadecimal digits.
-    #[arg(long, value_parser = parse_network)]
-    network: Network,
+    #[arg(long = "network", value_parser = parse_network)]
+    id: Network,
 }
 
 /// What is needed to sign in to a server.
@@ -114,12 +112,8 @@ struct Hubs {
 struct Visit {
     #[command(flatten)]
     player: PlayerFile,
-    #[arg(long = "hub", value_name = "ADDRESS")]
-    hubs: Vec<HubAddress>,
-    /// Local network in which the server may be, such as 192.168.1.0/24.
-    /// Other addresses that are not public are refused.
-    #[arg(long = "allow-network", value_name = "NETWORK")]
-    allowed: Vec<AddressRange>,
+    #[command(flatten)]
+    hubs: HubOptions,
     #[arg(value_parser = parse_id)]
     server: SubjectId,
 }
@@ -146,18 +140,27 @@ fn parse_id(text: &str) -> Result<SubjectId, hex::FromHexError> {
 #[tokio::main]
 async fn main() -> Result<ExitCode> {
     let options = Options::parse();
-    let (hubs, question) = match options.command {
-        Command::Servers { hubs, game } => (hubs, Question::Servers(game)),
-        Command::Find { hubs, server } => (hubs, Question::Server(server)),
+    let (network, hubs, question) = match options.command {
+        Command::Servers {
+            network,
+            hubs,
+            game,
+        } => (network.id, hubs, Question::Servers(game)),
+        Command::Find {
+            network,
+            hubs,
+            server,
+        } => (network.id, hubs, Question::Server(server)),
         Command::CreatePlayer { player, network } => {
-            create_player(&player.path, network)?;
+            create_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Join { visit, nickname } => {
-            let (joined, _) = join_server(visit, nickname.as_deref()).await?;
-            if let Some(token) = &joined.token {
+            let visited = join_server(visit, nickname.as_deref()).await?;
+            if let Some(token) = &visited.joined.token {
                 println!("  token for the game, valid once: {}", token.text);
             }
+            visited.remember_hubs().await;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Launch {
@@ -170,16 +173,18 @@ async fn main() -> Result<ExitCode> {
             let setup = setup.as_deref().map(launch::read_setup).transpose()?;
             let nickname = nickname.as_deref();
             let (path, id) = (visit.player.path.clone(), visit.server);
-            let allowed = visit.allowed.clone();
-            let (joined, _) = join_server(visit, nickname).await?;
+            let allowed = visit.hubs.allowed.clone();
+            let visited = join_server(visit, nickname).await?;
             let profile = Profile::open(&path)?;
             let saved = profile.server(id).and_then(SavedServer::announcement);
             let game = saved.context("the server is not saved")?.game;
             let setup = setup.unwrap_or_default();
-            launch::check(&game, &joined.compat, &setup, accept_unknown)?;
+            launch::check(&game, &visited.joined.compat, &setup, accept_unknown)?;
             let helper = launch::helper(&profile, id, &allowed, nickname).await?;
-            let is_success = launch::run(helper, &command).await?;
-            return Ok(if is_success {
+            // The player does not have to wait for the Hubs.
+            let game = launch::run(helper, &command);
+            let (is_success, ()) = tokio::join!(game, visited.remember_hubs());
+            return Ok(if is_success? {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -195,20 +200,31 @@ async fn main() -> Result<ExitCode> {
                 .or_else(play::usual_nickname)
                 .context("name the player with --nickname")?;
             play::check_nickname(&nickname)?;
-            let ticket = get_ticket(visit, &nickname).await?;
+            let allowed = visit.hubs.allowed.clone();
+            let mut visited = join_server(visit, Some(&nickname)).await?;
+            let token = visited.joined.token.take();
+            let ticket = Ticket {
+                address: play::game_address(&visited.endpoints, &allowed).await?,
+                token: token
+                    .context("this server is too old for signing in to the game")?
+                    .text,
+            };
             if no_start {
                 println!("address   {}\nnickname  {}", ticket.address, ticket.token);
             } else {
                 play::start(&ticket, game_directory.as_deref())?;
             }
+            visited.remember_hubs().await;
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let (catalog, _) = ask(&hubs, &question).await?;
-    for server in &catalog.servers {
-        println!("{}", describe(server, hubs.addresses.len()));
+    let mut hubs = Hubs::new(hubs, network)?;
+    let found = hubs.ask(network, &question).await?;
+    for server in &found.catalog.servers {
+        println!("{}", describe(server, found.asked));
     }
-    if catalog.servers.is_empty() {
+    hubs.remember(Vec::new()).await;
+    if found.catalog.servers.is_empty() {
         eprintln!("no servers found");
         return Ok(ExitCode::FAILURE);
     }
@@ -228,27 +244,30 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     Ok(())
 }
 
-async fn get_ticket(visit: Visit, nickname: &str) -> Result<Ticket> {
-    let allowed = visit.allowed.clone();
-    let (joined, endpoints) = join_server(visit, Some(nickname)).await?;
-    let token = joined
-        .token
-        .context("this server is too old for signing in to the game")?
-        .text;
-    let address = play::game_address(&endpoints, &allowed).await?;
-    Ok(Ticket { address, token })
+struct Visited {
+    joined: Joined,
+    /// The addresses that the server announced.
+    endpoints: Vec<Endpoint>,
+    hubs: Hubs,
 }
 
-/// Also returns the addresses that the server announced.
-async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<(Joined, Vec<Endpoint>)> {
+impl Visited {
+    /// The server may use Hubs that the player does not know yet.
+    async fn remember_hubs(self) {
+        self.hubs.remember(self.joined.hubs).await;
+    }
+}
+
+async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<Visited> {
     let Visit {
         player,
-        hubs: addresses,
-        allowed,
+        hubs,
         server: id,
     } = visit;
     let mut profile = Profile::open(&player.path)?;
     let network = profile.network();
+    let allowed = hubs.allowed.clone();
+    let mut hubs = Hubs::new(hubs, network)?;
     let saved = profile.server(id).cloned();
     if let Some(saved) = &saved {
         let target = Target {
@@ -275,19 +294,20 @@ async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<(Joined, Ve
                     announcement: saved.announcement.clone(),
                 };
                 profile.remember(id, server)?;
-                return Ok((joined, endpoints));
+                return Ok(Visited {
+                    joined,
+                    endpoints,
+                    hubs,
+                });
             }
             Err(error) => eprintln!("not at the saved address: {error:#}"),
         }
     }
-    ensure!(
-        !addresses.is_empty(),
-        "no saved address works; name a Hub with --hub"
-    );
     let start = Instant::now();
-    let hubs = Hubs { addresses, network };
-    let (catalog, mut identity) = ask(&hubs, &Question::Server(id)).await?;
-    let server = catalog
+    let found = hubs.ask(network, &Question::Server(id)).await?;
+    let mut identity = found.identity;
+    let server = found
+        .catalog
         .servers
         .iter()
         .max_by_key(|server| server.ts)
@@ -315,7 +335,11 @@ async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<(Joined, Ve
     };
     let endpoints = endpoints.clone();
     profile.remember(id, saved)?;
-    Ok((joined, endpoints))
+    Ok(Visited {
+        joined,
+        endpoints,
+        hubs,
+    })
 }
 
 fn report(joined: &Joined, start: Instant) {
@@ -336,47 +360,6 @@ fn report(joined: &Joined, start: Instant) {
 
 fn short(player: &[u8; 32]) -> String {
     hex::encode(&player[..8])
-}
-
-/// Asks all Hubs at once. One that fails does not affect the others. Also
-/// returns the identity records, which are not verified.
-async fn ask(hubs: &Hubs, question: &Question) -> Result<(Catalog, Vec<Vec<u8>>)> {
-    let clients = hubs
-        .addresses
-        .iter()
-        .map(|address| HubClient::new(address.clone(), hubs.network))
-        .collect();
-    let mut answers = Vec::new();
-    let mut failures = 0;
-    for (address, answer) in hubs
-        .addresses
-        .iter()
-        .zip(gather(clients, question, PATIENCE).await)
-    {
-        match answer.outcome {
-            Outcome::Complete => {}
-            Outcome::Failed(error) => {
-                failures += 1;
-                eprintln!("{address}: {error:#}");
-            }
-            Outcome::Unfinished => eprintln!("{address}: too slow, some servers may be missing"),
-        }
-        answers.push(answer.entries);
-    }
-    ensure!(
-        failures < answers.len() || answers.iter().any(|entries| !entries.is_empty()),
-        "no Hub could be read"
-    );
-    let mut catalog = merge(hubs.network, &answers, system_clock());
-    for (hub, code) in &catalog.refused {
-        eprintln!("{}: refused an announcement: {code}", hubs.addresses[*hub]);
-    }
-    if let Question::Server(id) = question {
-        // A Hub may answer with other servers than the one asked for.
-        catalog.servers.retain(|server| server.id == *id);
-    }
-    let identity = answers.into_iter().flatten();
-    Ok((catalog, identity.flat_map(|entry| entry.identity).collect()))
 }
 
 fn describe(server: &Server, asked: usize) -> String {

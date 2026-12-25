@@ -131,7 +131,7 @@ impl Endpoint {
     }
 }
 
-fn field(map: &Value, key: u64) -> Option<&Value> {
+pub(crate) fn field(map: &Value, key: u64) -> Option<&Value> {
     let Value::Map(entries) = map else {
         return None;
     };
@@ -139,14 +139,14 @@ fn field(map: &Value, key: u64) -> Option<&Value> {
     entry.map(|(_, value)| value)
 }
 
-fn text(map: &Value, key: u64) -> Option<String> {
+pub(crate) fn text(map: &Value, key: u64) -> Option<String> {
     match field(map, key)? {
         Value::Text(text) => Some(text.clone()),
         _ => None,
     }
 }
 
-fn uint(map: &Value, key: u64) -> Option<u64> {
+pub(crate) fn uint(map: &Value, key: u64) -> Option<u64> {
     match field(map, key)? {
         Value::Uint(number) => Some(*number),
         _ => None,

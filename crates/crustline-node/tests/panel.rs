@@ -78,7 +78,8 @@ impl Node {
             query: Some("127.0.0.1:7777".parse().unwrap()),
             reports,
         };
-        let hubs = Arc::new(HubBoard::new(["https://hub.example".into()]));
+        let hubs = Arc::new(HubBoard::default());
+        hubs.add("https://hub.example".into(), false);
         let access = Arc::new(Access::new().unwrap());
         let settings = dir.path().join("crustd.toml");
         fs::write(&settings, SETTINGS).unwrap();
@@ -373,7 +374,7 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
         query: None,
         reports: watch::channel(None).1,
     };
-    let hubs = Arc::new(HubBoard::new([]));
+    let hubs = Arc::new(HubBoard::default());
     let access = Arc::new(Access::new().unwrap());
     let panel = Arc::new(Panel::new(server, hubs, endpoint, access, system_clock));
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();

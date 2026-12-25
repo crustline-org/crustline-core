@@ -13,6 +13,7 @@ use crustline_core::join::{Attempt, Place, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
+use crustline_net::hub::HubAddress;
 use crustline_net::identity::SLOT;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
@@ -22,6 +23,10 @@ use tokio::net::ToSocketAddrs;
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: usize = 64 * 1024;
+/// For the list of Hubs, without which the player is signed in as well.
+const HUBS_TIMEOUT: Duration = Duration::from_secs(2);
+/// Most Hubs that are taken from one server.
+const MAX_HUBS: usize = 16;
 
 /// The server to sign in to, and what is already known about it.
 pub struct Target<'a> {
@@ -45,6 +50,8 @@ pub struct Joined {
     pub present: Vec<[u8; 32]>,
     /// The identity records that the server showed.
     pub identity: Vec<Vec<u8>>,
+    /// Hubs that the server says it uses. Empty if it does not tell.
+    pub hubs: Vec<HubAddress>,
 }
 
 /// Whoever has it is taken for the player, so it goes only to the game.
@@ -103,6 +110,7 @@ async fn join_at(
     let accepted = connection
         .finish(&started.attempt.server_nonce, &player, &signature, nickname)
         .await?;
+    let hubs = tokio::time::timeout(HUBS_TIMEOUT, connection.hubs()).await;
     Ok(Joined {
         player,
         is_new: accepted.is_new,
@@ -110,6 +118,7 @@ async fn join_at(
         compat: started.compat,
         present: accepted.present,
         identity: started.identity,
+        hubs: hubs.ok().and_then(Result::ok).unwrap_or_default(),
     })
 }
 
@@ -221,6 +230,18 @@ impl NodeConnection {
             present,
             token,
         })
+    }
+
+    /// Hubs that the server says it uses.
+    pub async fn hubs(&mut self) -> Result<Vec<HubAddress>> {
+        let Value::Array(hubs) = self.0.get("/crustline/v1/hubs", MAX_ANSWER).await? else {
+            bail!(MALFORMED);
+        };
+        let hubs = hubs.into_iter().filter_map(|hub| match hub {
+            Value::Text(address) => address.parse().ok(),
+            _ => None,
+        });
+        Ok(hubs.take(MAX_HUBS).collect())
     }
 
     async fn post(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {
