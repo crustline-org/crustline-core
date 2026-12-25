@@ -650,6 +650,7 @@ dialog::backdrop {
 }
 
 input + .hint,
+select + .hint,
 textarea + .hint {
   margin-top: 8px;
 }

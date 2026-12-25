@@ -24,9 +24,13 @@ use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
 use crustline_node::publisher::{Schedule, run};
+use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, PanelSettings, Settings, Visibility, sign_in_listen,
+    HostPort, HubSettings, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
+    sign_in_listen,
 };
+use crustline_node::status::{self, Reports, Status};
+use encoding_rs::Encoding;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot, watch};
 
@@ -97,17 +101,26 @@ struct ManualOptions {
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "hub", value_name = "ADDRESS", required = true)]
     hubs: Vec<HubAddress>,
-    /// Name of the server, for people.
-    #[arg(long)]
-    name: String,
+    /// Name of the server, for people. By default the name that the game gives.
+    #[arg(long, required_unless_present_any = ["query", "home"])]
+    name: Option<String>,
     /// Identifier of the game, such as org.example.game.
     #[arg(long)]
     game: String,
     /// Public address of the game server, such as 192.0.2.7:27015 (UDP).
     #[arg(long, value_name = "HOST:PORT")]
     address: HostPort,
-    #[arg(long, default_value_t = 0)]
+    /// Most players at the same time. Comes from the game with --query.
+    #[arg(long, default_value_t = 0, conflicts_with = "query")]
     max_players: u64,
+    /// Where an SA-MP or open.mp server on this machine or network answers, such
+    /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
+    #[arg(long, value_name = "HOST:PORT")]
+    query: Option<HostPort>,
+    /// Encoding of the name from the game, if it is not UTF-8. For example
+    /// windows-1251 for Cyrillic letters.
+    #[arg(long, value_name = "NAME", default_value = "windows-1252", value_parser = parse_encoding)]
+    query_encoding: &'static Encoding,
     /// Where to listen for players who sign in (TCP).
     #[arg(long, default_value_t = sign_in_listen())]
     listen: SocketAddr,
@@ -250,6 +263,10 @@ impl Node {
                 game: options.game,
                 address: options.address,
                 max_players: options.max_players,
+                query: options.query.map(|address| QuerySettings {
+                    address,
+                    encoding: options.query_encoding,
+                }),
                 visibility: Visibility::Public,
                 hubs: options.hubs,
                 listen: options.listen,
@@ -332,6 +349,7 @@ impl Node {
         let addresses = hubs.iter().map(|hub| hub.address().to_string());
         let board = Arc::new(HubBoard::new(addresses));
         let announcement = announcement(&settings);
+        let reports = reports(&settings);
         let (stopping_panel, panel_stopped) = watch::channel(());
         let mut panel_address = None;
         let panel = if settings.panel.enabled {
@@ -339,6 +357,8 @@ impl Node {
                 id: identity.id(),
                 announcement: announcement.clone(),
                 visibility: settings.visibility,
+                query: settings.query.as_ref().map(|query| query.address.clone()),
+                reports: reports.clone(),
             };
             let mut panel = Panel::new(server, board.clone(), endpoint, access, system_clock);
             if let Some(file) = self.file {
@@ -365,7 +385,16 @@ impl Node {
         let result = match settings.visibility {
             Visibility::Public => {
                 let (schedule, stop) = (Schedule::default(), closed(stopped));
-                run(&mut identity, &announcement, hubs, &board, schedule, stop).await
+                run(
+                    &mut identity,
+                    &announcement,
+                    reports,
+                    hubs,
+                    &board,
+                    schedule,
+                    stop,
+                )
+                .await
             }
             Visibility::Private => {
                 println!("private: no Hub is told about this server");
@@ -418,10 +447,34 @@ async fn listen_for_panel(panel: &Panel, address: SocketAddr) -> Result<TcpListe
     Ok(listener)
 }
 
+/// Asks the game if possible. Otherwise the settings are all there is.
+fn reports(settings: &Settings) -> Reports {
+    let name = settings.name.clone();
+    let Some(QuerySettings { address, encoding }) = settings.query.clone() else {
+        return status::fixed(Status {
+            name: name.unwrap_or_default(),
+            players: 0,
+            max_players: settings.max_players,
+        });
+    };
+    let query = Query {
+        host: address.host,
+        port: address.port,
+        name,
+        encoding,
+        timing: Timing::default(),
+    };
+    let (sender, reports) = watch::channel(None);
+    tokio::spawn(async move { query.run(sender).await });
+    reports
+}
+
+/// What does not change while the node runs. The name and the players are only
+/// the first guess, because the reports replace them.
 fn announcement(settings: &Settings) -> Announcement {
     let sign_in = settings.sign_in_address();
     Announcement {
-        name: settings.name.clone(),
+        name: settings.name.clone().unwrap_or_default(),
         game: settings.game.clone(),
         endpoints: vec![
             announcement::Endpoint {

@@ -15,6 +15,14 @@
 //! enabled = true
 //! listen = "127.0.0.1:0"
 //! ```
+//!
+//! For an SA-MP or open.mp server, this replaces `name` and `max_players`:
+//!
+//! ```toml
+//! [query]
+//! address = "127.0.0.1:7777"
+//! encoding = "windows-1251"
+//! ```
 
 use std::fmt;
 use std::fs;
@@ -25,6 +33,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, ensure};
 use crustline_net::hub::HubAddress;
+use encoding_rs::Encoding;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tempfile::NamedTempFile;
 
@@ -35,8 +44,9 @@ pub const HUB_PORT: u16 = 8443;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
-    /// Name of the server, for people.
-    pub name: String,
+    /// Name of the server, for people. Not needed if the game is asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Identifier of the game, such as `org.example.game`.
     pub game: String,
     /// Public address of the game server (UDP).
@@ -54,6 +64,9 @@ pub struct Settings {
     /// the port of `listen`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_address: Option<HostPort>,
+    /// How to ask the game for its name and players.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<QuerySettings>,
     #[serde(default)]
     pub hub: HubSettings,
     #[serde(default)]
@@ -71,6 +84,43 @@ pub enum Visibility {
     Public,
     /// No Hub is told anything.
     Private,
+}
+
+/// For servers that answer the SA-MP query protocol.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuerySettings {
+    /// Where the game server answers this machine (UDP).
+    pub address: HostPort,
+    /// Encoding of a name that is not UTF-8.
+    #[serde(default = "default_encoding", with = "encoding_name")]
+    pub encoding: &'static Encoding,
+}
+
+pub fn default_encoding() -> &'static Encoding {
+    encoding_rs::WINDOWS_1252
+}
+
+pub fn parse_encoding(text: &str) -> Result<&'static Encoding> {
+    Encoding::for_label(text.as_bytes()).context("unknown encoding")
+}
+
+mod encoding_name {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        encoding: &&'static Encoding,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(encoding.name())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<&'static Encoding, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse_encoding(&text).map_err(|error| de::Error::custom(format!("{text:?}: {error}")))
+    }
 }
 
 /// A Hub that runs inside the node. It is off unless the owner turns it on.
@@ -116,7 +166,14 @@ impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("cannot read the settings {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("{} has a mistake", path.display()))
+        let settings: Self =
+            toml::from_str(&text).with_context(|| format!("{} has a mistake", path.display()))?;
+        ensure!(
+            settings.name.is_some() || settings.query.is_some(),
+            "{} needs a name or a [query] table",
+            path.display()
+        );
+        Ok(settings)
     }
 
     /// Replaces the file in one step. Comments in it are lost.
@@ -231,6 +288,27 @@ mod tests {
         let text = MINIMAL.replace("visibility", "visible");
         let error = toml::from_str::<Settings>(&text).unwrap_err();
         assert!(error.to_string().contains("visibility"), "{error}");
+    }
+
+    #[test]
+    fn the_name_comes_from_the_owner_or_from_the_game() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("crustd.toml");
+        let nameless = MINIMAL.replace("name = \"Test\"", "");
+        fs::write(&path, &nameless).unwrap();
+        assert!(Settings::load(&path).is_err());
+
+        let query = "[query]\naddress = \"127.0.0.1:7777\"\n";
+        fs::write(&path, format!("{nameless}\n{query}encoding = \"cp1251\"")).unwrap();
+        let settings = Settings::load(&path).unwrap();
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let read = settings.query.unwrap();
+        assert_eq!(read.address.to_string(), "127.0.0.1:7777");
+        assert_eq!(read.encoding, encoding_rs::WINDOWS_1251);
+
+        fs::write(&path, format!("{nameless}\n{query}encoding = \"klingon\"")).unwrap();
+        assert!(Settings::load(&path).is_err());
     }
 
     #[test]

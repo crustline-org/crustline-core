@@ -127,7 +127,7 @@ function pages(page, hasMore, open) {
 // Overview
 
 const HUB_STATES = {
-  waiting: ['', 'Contacting'],
+  waiting: ['', 'Waiting'],
   listed: ['good', 'Listed'],
   unreachable: ['notice', 'No answer'],
   not_listed: ['problem', 'Not listed'],
@@ -136,7 +136,7 @@ const HUB_STATES = {
 function hubRow(hub, now) {
   const [level, text] = HUB_STATES[hub.state];
   const notes = {
-    waiting: 'First attempt in progress.',
+    waiting: 'Has not answered for the first time yet.',
     listed: `Confirmed ${duration(now - hub.last_success)} ago.`,
     unreachable: `Still shows your server for ${duration(hub.listed_until - now)}. ${hub.reason}`,
     not_listed: hub.reason
@@ -167,6 +167,7 @@ const checkRow = (check) =>
 
 function serverState(overview) {
   if (overview.visibility === 'private') return ['', 'Private'];
+  if (overview.game_state === 'silent') return ['problem', 'Game does not answer'];
   const states = overview.hubs.map((hub) => hub.state);
   if (states.includes('listed')) return ['good', 'Listed'];
   if (states.includes('unreachable')) return ['notice', 'Hubs do not answer'];
@@ -349,7 +350,7 @@ function nodePage(overview) {
             copyButton(overview.server_id, 'ServerID'),
           ),
         ),
-        detail('Name', h('span', { class: 'wrap-anywhere' }, overview.name)),
+        detail('Name', h('span', { class: 'wrap-anywhere' }, overview.name || 'Unknown until the game answers')),
         detail('Game', h('span', { class: 'mono wrap-anywhere' }, overview.game)),
         detail('Game address', address('game')),
         detail('Sign-in address', address('sign_in')),
@@ -398,6 +399,21 @@ function visibilityChoice(value, title, text, current) {
   return h('label', { class: 'choice' }, input, h('span', {}, h('strong', {}, title), ` ${text}`));
 }
 
+/** The usual code pages of SA-MP servers, and the current one if it is another. */
+function encodingChoice(current) {
+  const encodings = {
+    'windows-1252': 'Western European',
+    'windows-1251': 'Cyrillic',
+    'windows-1250': 'Central European',
+    'windows-1254': 'Turkish',
+  };
+  if (!(current in encodings)) encodings[current] = current;
+  const options = Object.entries(encodings).map(([value, title]) =>
+    h('option', { value, selected: value === current }, title),
+  );
+  return h('select', { name: 'query_encoding' }, options);
+}
+
 async function settingsPage() {
   let settings;
   try {
@@ -434,7 +450,11 @@ async function settingsPage() {
         saveSettings(form, settings, { error, button });
       },
     },
-    field('Server name', text('name', { required: true, maxlength: 64 })),
+    field(
+      'Server name',
+      text('name', { maxlength: 64 }),
+      'Leave it empty for the name that the game gives, if the node asks the game.',
+    ),
     h(
       'div',
       { class: 'pair' },
@@ -442,6 +462,17 @@ async function settingsPage() {
       field(
         'Player slots',
         text('max_players', { type: 'number', min: 0, max: 100000, required: true }),
+        'Used only if the node cannot ask the game.',
+      ),
+      field(
+        'Query address',
+        text('query_address', { placeholder: '127.0.0.1:7777' }),
+        'For open.mp and SA-MP: where the node asks for the name and the players.',
+      ),
+      field(
+        'Encoding of the name',
+        encodingChoice(settings.query_encoding),
+        'If letters look wrong, choose the one of your game server.',
       ),
       field(
         'Game address',
@@ -544,10 +575,11 @@ async function show(page = 0) {
 
 function drawFrame(overview) {
   const [level, text] = serverState(overview);
-  byId('server-name').textContent = overview.name;
+  const name = overview.name || 'Unnamed server';
+  byId('server-name').textContent = name;
   byId('server-state').textContent = text;
   byId('server-state').className = `pill ${level}`;
-  document.title = `${PAGES[route()].title} · ${overview.name}`;
+  document.title = `${PAGES[route()].title} · ${name}`;
   for (const link of document.querySelectorAll('.side a')) {
     if (link.hash === route()) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');

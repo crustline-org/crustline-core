@@ -20,11 +20,12 @@ use crustline_node::panel::access::{Access, file_beside, request_link};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
 use crustline_node::settings::{Settings, Visibility};
+use crustline_node::status::Status;
 use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 
 const SETTINGS: &str = r#"
@@ -42,6 +43,7 @@ struct Node {
     panel: SocketAddr,
     file: PathBuf,
     settings: PathBuf,
+    game: watch::Sender<Option<Status>>,
     changed: Arc<Notify>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
@@ -61,6 +63,7 @@ impl Node {
         let sign_in_port = listener.local_addr().unwrap().port();
         tokio::spawn(endpoint.clone().serve(listener, std::future::pending()));
 
+        let (game, reports) = watch::channel(None);
         let server = Server {
             id: identity.id(),
             announcement: Announcement {
@@ -71,6 +74,8 @@ impl Node {
                 max_players: 50,
             },
             visibility: Visibility::Public,
+            query: Some("127.0.0.1:7777".parse().unwrap()),
+            reports,
         };
         let hubs = Arc::new(HubBoard::new(["https://hub.example".into()]));
         let access = Arc::new(Access::new().unwrap());
@@ -101,6 +106,7 @@ impl Node {
             panel: address,
             file,
             settings,
+            game,
             changed,
             stop,
             task,
@@ -351,6 +357,8 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
             max_players: 0,
         },
         visibility: Visibility::Public,
+        query: None,
+        reports: watch::channel(None).1,
     };
     let hubs = Arc::new(HubBoard::new([]));
     let access = Arc::new(Access::new().unwrap());
@@ -381,7 +389,27 @@ async fn new_settings_are_saved_and_restart_the_node() {
     new["name"] = json!("New name");
     assert_eq!(save(&new).await, StatusCode::NO_CONTENT);
     node.changed.notified().await;
-    assert_eq!(Settings::load(&node.settings).unwrap().name, "New name");
+    let saved = Settings::load(&node.settings).unwrap();
+    assert_eq!(saved.name.as_deref(), Some("New name"));
     // Another tab still shows the old settings.
     assert_eq!(save(&old).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_name_and_the_players_come_from_the_game() {
+    let node = Node::start().await;
+    let session = node.session().await;
+    let silent = node.read(&session, "/api/overview").await;
+    assert_eq!(silent["game_state"], "silent");
+    assert_eq!(silent["players"], Value::Null);
+    node.game.send_replace(Some(Status {
+        name: "From the game".into(),
+        players: 7,
+        max_players: 200,
+    }));
+    let overview = node.read(&session, "/api/overview").await;
+    assert_eq!(overview["game_state"], "answers");
+    assert_eq!(overview["name"], "From the game");
+    assert_eq!(overview["players"], 7);
+    assert_eq!(overview["max_players"], 200);
 }

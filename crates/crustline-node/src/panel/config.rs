@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
-use crate::settings::{HostPort, Settings, Visibility};
+use crate::settings::{
+    HostPort, QuerySettings, Settings, Visibility, default_encoding, parse_encoding,
+};
 
 const MAX_NAME: usize = 64;
 /// The game is the tag of a record.
@@ -34,8 +36,12 @@ pub struct Config {
 pub struct Form {
     /// Identifies the settings that the owner saw before the change.
     revision: String,
+    /// Empty for the name that the game gives.
     name: String,
     game: String,
+    /// Where the game is asked for its name and players. Empty if it cannot be.
+    query_address: String,
+    query_encoding: String,
     address: String,
     /// Empty for the host of `address`.
     sign_in_address: String,
@@ -62,6 +68,8 @@ impl Config {
     pub fn read(&self) -> Result<Form> {
         let settings = Settings::load(&self.file)?;
         let sign_in_address = settings.sign_in_address.as_ref();
+        let query = settings.query.as_ref();
+        let encoding = query.map_or_else(default_encoding, |query| query.encoding);
         Ok(Form {
             revision: revision(&settings)?,
             address: settings.address.to_string(),
@@ -69,7 +77,9 @@ impl Config {
             max_players: settings.max_players,
             visibility: settings.visibility,
             hubs: settings.hubs.iter().map(HubAddress::to_full_text).collect(),
-            name: settings.name,
+            query_address: query.map_or_else(String::new, |query| query.address.to_string()),
+            query_encoding: encoding.name().into(),
+            name: settings.name.unwrap_or_default(),
             game: settings.game,
         })
     }
@@ -93,9 +103,22 @@ fn revision(settings: &Settings) -> Result<String> {
 
 impl Form {
     fn apply(&self, settings: &mut Settings) -> Result<(), String> {
+        let query = match self.query_address.trim() {
+            "" => None,
+            text => Some(QuerySettings {
+                address: parse_address("The query address", text)?,
+                encoding: parse_encoding(&self.query_encoding)
+                    .map_err(|_| "The encoding is unknown.")?,
+            }),
+        };
         let name = self.name.trim();
-        if name.is_empty() || name.chars().count() > MAX_NAME || name.contains(char::is_control) {
-            return Err(format!("The name must have 1 to {MAX_NAME} characters."));
+        if name.is_empty() && query.is_none() {
+            return Err("The server needs a name, unless the game is asked for it.".into());
+        }
+        if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+            return Err(format!(
+                "The name must be one line of at most {MAX_NAME} characters."
+            ));
         }
         let game = self.game.trim();
         let is_game = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
@@ -115,7 +138,8 @@ impl Form {
             text => Some(parse_address("The sign-in address", text)?),
         };
         settings.hubs = parse_hubs(&self.hubs)?;
-        settings.name = name.into();
+        settings.name = (!name.is_empty()).then(|| name.into());
+        settings.query = query;
         settings.game = game.into();
         settings.address = address;
         settings.sign_in_address = sign_in_address;
@@ -195,11 +219,27 @@ mod tests {
             .into();
         config.write(&form).unwrap();
         let settings = Settings::load(&config.file).unwrap();
-        assert_eq!(settings.name, "New name");
+        assert_eq!(settings.name.as_deref(), Some("New name"));
         assert_eq!(settings.hubs.len(), 1);
         assert_eq!(settings.sign_in_address().host, "play.example.org");
         assert_eq!(settings.listen.port(), 7000);
         assert_eq!(settings.unknown["later"]["answer"].as_integer(), Some(42));
+    }
+
+    #[test]
+    fn a_game_that_is_asked_can_give_the_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(&directory);
+        let mut form = config.read().unwrap();
+        form.name = String::new();
+        form.query_address = "127.0.0.1:7777".into();
+        form.query_encoding = "windows-1251".into();
+        config.write(&form).unwrap();
+        let settings = Settings::load(&config.file).unwrap();
+        assert_eq!(settings.name, None);
+        let form = config.read().unwrap();
+        assert_eq!(form.query_address, "127.0.0.1:7777");
+        assert_eq!(form.query_encoding, "windows-1251");
     }
 
     #[test]
@@ -209,7 +249,8 @@ mod tests {
         let form = config.read().unwrap();
         std::fs::write(&config.file, FILE.replace("Test", "Other")).unwrap();
         assert!(matches!(config.write(&form), Err(Refusal::Outdated)));
-        assert_eq!(Settings::load(&config.file).unwrap().name, "Other");
+        let settings = Settings::load(&config.file).unwrap();
+        assert_eq!(settings.name.as_deref(), Some("Other"));
     }
 
     #[test]

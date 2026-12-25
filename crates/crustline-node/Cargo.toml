@@ -25,6 +25,7 @@ crustline-hub = { path = "../crustline-hub" }
 crustline-net = { path = "../crustline-net" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 crust-updater = { path = "../crust-updater" }
+encoding_rs = "0.8.35"
 hex = "0.4.3"
 http-body-util = "0.1.5"
 hyper = { version = "1", features = ["client", "http1"] }
