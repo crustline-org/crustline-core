@@ -9,6 +9,7 @@ use crustline_client::catalog::{Catalog, Server, merge};
 use crustline_client::gather::{Outcome, Question, gather};
 use crustline_client::hub::HubClient;
 use crustline_client::join::{Joined, Target, join};
+use crustline_client::play::{self, Ticket};
 use crustline_client::profile::{Profile, SavedServer};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
@@ -48,18 +49,25 @@ enum Command {
     /// only if the server is not there.
     Join {
         #[command(flatten)]
-        player: PlayerFile,
-        #[arg(long = "hub", value_name = "ADDRESS")]
-        hubs: Vec<HubAddress>,
-        /// Local network in which the server may be, such as 192.168.1.0/24.
-        /// Other addresses that are not public are refused.
-        #[arg(long = "allow-network", value_name = "NETWORK")]
-        allowed: Vec<AddressRange>,
+        visit: Visit,
         /// What to be called in the game.
         #[arg(long)]
         nickname: Option<String>,
-        #[arg(value_parser = parse_id)]
-        server: SubjectId,
+    },
+    /// Sign in to a server and start San Andreas Multiplayer there. The game
+    /// gets a one-time token in place of the nickname, never the secret.
+    Play {
+        #[command(flatten)]
+        visit: Visit,
+        /// Without it, the nickname from the settings of SA-MP is used.
+        #[arg(long)]
+        nickname: Option<String>,
+        /// The directory with gta_sa.exe, if SA-MP does not know it.
+        #[arg(long, value_name = "DIRECTORY")]
+        game_directory: Option<PathBuf>,
+        /// Only print the address and the token, for another launcher.
+        #[arg(long)]
+        no_start: bool,
     },
     /// Find one server by its ServerID.
     Find {
@@ -79,6 +87,21 @@ struct Hubs {
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
+}
+
+/// What is needed to sign in to a server.
+#[derive(Args)]
+struct Visit {
+    #[command(flatten)]
+    player: PlayerFile,
+    #[arg(long = "hub", value_name = "ADDRESS")]
+    hubs: Vec<HubAddress>,
+    /// Local network in which the server may be, such as 192.168.1.0/24.
+    /// Other addresses that are not public are refused.
+    #[arg(long = "allow-network", value_name = "NETWORK")]
+    allowed: Vec<AddressRange>,
+    #[arg(value_parser = parse_id)]
+    server: SubjectId,
 }
 
 #[derive(Args)]
@@ -110,14 +133,29 @@ async fn main() -> Result<ExitCode> {
             create_player(&player.path, network)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Join {
-            player,
-            hubs,
-            allowed,
+        Command::Join { visit, nickname } => {
+            let (joined, _) = join_server(visit, nickname.as_deref()).await?;
+            if let Some(token) = &joined.token {
+                println!("  token for the game, valid once: {}", token.text);
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Play {
+            visit,
             nickname,
-            server,
+            game_directory,
+            no_start,
         } => {
-            join_server(&player.path, hubs, &allowed, server, nickname.as_deref()).await?;
+            let nickname = nickname
+                .or_else(play::usual_nickname)
+                .context("name the player with --nickname")?;
+            play::check_nickname(&nickname)?;
+            let ticket = get_ticket(visit, &nickname).await?;
+            if no_start {
+                println!("address   {}\nnickname  {}", ticket.address, ticket.token);
+            } else {
+                play::start(&ticket, game_directory.as_deref())?;
+            }
             return Ok(ExitCode::SUCCESS);
         }
     };
@@ -145,14 +183,26 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     Ok(())
 }
 
-async fn join_server(
-    path: &Path,
-    addresses: Vec<HubAddress>,
-    allowed: &[AddressRange],
-    id: SubjectId,
-    nickname: Option<&str>,
-) -> Result<()> {
-    let mut profile = Profile::open(path)?;
+async fn get_ticket(visit: Visit, nickname: &str) -> Result<Ticket> {
+    let allowed = visit.allowed.clone();
+    let (joined, endpoints) = join_server(visit, Some(nickname)).await?;
+    let token = joined
+        .token
+        .context("this server is too old for signing in to the game")?
+        .text;
+    let address = play::game_address(&endpoints, &allowed).await?;
+    Ok(Ticket { address, token })
+}
+
+/// Also returns the addresses that the server announced.
+async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<(Joined, Vec<Endpoint>)> {
+    let Visit {
+        player,
+        hubs: addresses,
+        allowed,
+        server: id,
+    } = visit;
+    let mut profile = Profile::open(&player.path)?;
     let network = profile.network();
     let saved = profile.server(id).cloned();
     if let Some(saved) = &saved {
@@ -162,10 +212,11 @@ async fn join_server(
             identity: &saved.identity,
         };
         let start = Instant::now();
+        let endpoints = saved.endpoints();
         match join(
             &target,
-            &saved.endpoints(),
-            allowed,
+            &endpoints,
+            &allowed,
             profile.secret(),
             system_clock(),
             nickname,
@@ -175,10 +226,11 @@ async fn join_server(
             Ok(joined) => {
                 report(&joined, start);
                 let server = SavedServer {
-                    identity: joined.identity,
+                    identity: joined.identity.clone(),
                     announcement: saved.announcement.clone(),
                 };
-                return profile.remember(id, server);
+                profile.remember(id, server)?;
+                return Ok((joined, endpoints));
             }
             Err(error) => eprintln!("not at the saved address: {error:#}"),
         }
@@ -205,18 +257,20 @@ async fn join_server(
     let joined = join(
         &target,
         endpoints,
-        allowed,
+        &allowed,
         profile.secret(),
         system_clock(),
         nickname,
     )
     .await?;
     report(&joined, start);
-    let server = SavedServer {
-        identity: joined.identity,
+    let saved = SavedServer {
+        identity: joined.identity.clone(),
         announcement: server.record.wire().to_vec(),
     };
-    profile.remember(id, server)
+    let endpoints = endpoints.clone();
+    profile.remember(id, saved)?;
+    Ok((joined, endpoints))
 }
 
 fn report(joined: &Joined, start: Instant) {
@@ -230,9 +284,6 @@ fn report(joined: &Joined, start: Instant) {
         short(&joined.player),
         start.elapsed().as_millis()
     );
-    if let Some(token) = &joined.token {
-        println!("  token for the game, valid once: {}", token.text);
-    }
     for player in &joined.present {
         println!("  in the room: {}", short(player));
     }

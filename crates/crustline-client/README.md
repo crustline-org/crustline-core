@@ -20,3 +20,21 @@ All Hubs are asked at the same time. After 4 seconds the client uses what has ar
 A server chooses the addresses in its announcement, so `join` connects only to public ones. Otherwise a server could make its players send requests into their own networks. For a server on this machine or in a local network, name the network with `--allow-network`, for example `192.168.1.0/24`.
 
 A Hub cannot add a server that does not exist, change what a server says about itself, or hide a server that another Hub returns. Everything a server says about itself, such as its name and number of players, is only its own word.
+
+## Play San Andreas Multiplayer
+
+```sh
+crustline play --hub 'https://192.0.2.1:8443#<HubID>' <ServerID>
+```
+
+signs in like `join` and starts the game on Windows, with the open.mp launcher if it is installed and with SA-MP otherwise. The server needs the [Crustline component for open.mp](../../adapters/open-mp/README.md).
+
+The game gets a one-time token in place of the nickname, and the server exchanges it for the player. The secret stays in this program. SA-MP reads the nickname only from its settings in the registry, so it is replaced there for the moment of the start.
+
+| Option | Meaning |
+|---|---|
+| `--nickname NAME` | What to be called in the game. By default the nickname from the settings of SA-MP |
+| `--game-directory DIRECTORY` | Where `gta_sa.exe` is, if SA-MP does not know it |
+| `--no-start` | Only prints the address and the token. Enter them in another launcher as the address and the nickname within 5 minutes |
+
+Starting the game has not been tried with a real San Andreas yet.
