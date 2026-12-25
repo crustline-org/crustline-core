@@ -89,6 +89,12 @@ def wrap(payload, sig):
     return cbor([payload, sig])
 
 
+def payload_of(wire):
+    """Cuts the payload out of a record made by `wrap`: 0x82, length, payload, signature."""
+    start = 3 if wire[1] == 0x58 else 4
+    return wire[start:-66]
+
+
 class Identity:
     def __init__(self, entropy, idx=0, net=NET):
         info = idx.to_bytes(4, "big")
@@ -315,6 +321,7 @@ def identity_vectors():
     accepted = [
         {"name": "upper case", "phrase": good.upper()},
         {"name": "extra whitespace", "phrase": "  " + " \t\r\n ".join(split) + "\n"},
+        {"name": "form feeds between words", "phrase": "\f".join(split)},
     ]
     for entry in accepted:
         entry["entropy"] = entropies[3].hex()
@@ -329,6 +336,8 @@ def identity_vectors():
         {"name": "24 times the first word, wrong checksum", "phrase": " ".join(["abandon"] * 24)},
         {"name": "word not in the list", "phrase": " ".join([*split[:23], "crustline"])},
         {"name": "word shortened to four letters", "phrase": " ".join(["aban"] + ["abandon"] * 22 + ["art"])},
+        {"name": "separated by vertical tabs", "phrase": "\v".join(split)},
+        {"name": "separated by no-break spaces", "phrase": "\u00a0".join(split)},
         {"name": "separated by commas", "phrase": ",".join(split)},
     ]  # fmt: skip
     return {"valid": valid, "accepted_input": accepted, "rejected_input": rejected}
@@ -485,7 +494,14 @@ def record_vectors():
     one("reserved type id.rotate", "unsupported_version", type="id.rotate")
     one("reserved type id.rotate signed by the root key", "unsupported_version", key=a.root,
         type="id.rotate", signer=[0])  # fmt: skip
+    one("reserved type id.rotate with a required capability", "unsupported_version",
+        type="id.rotate", must=["x"])  # fmt: skip
     one("type id", "ok", type="id")
+    for kind, ttl in [("attest.example", 365 * DAY), ("server.profile", 30 * DAY)]:
+        longest = {"type": kind, "body": {}, "del": True, "expires": NOW - 1000 + ttl}
+        one(f"deletion of {kind}", "ok", **longest)
+        one(f"deletion of {kind} with a shorter lifetime", "bad_format",
+            **longest | {"expires": NOW - 1001 + ttl})  # fmt: skip
 
     # Chain and signature
     scenario("unknown subject", [(good, "bad_chain")])
@@ -644,6 +660,17 @@ def record_vectors():
         (a.inception, "ok"), (old, "ok"),
         (a.delegation(public(node), caps=["announce", "token"]), "disputed"),
         (good, "disputed")])  # fmt: skip
+    # With three delegations of one generation, only the two lowest hashes are kept.
+    low, middle, high = sorted(
+        (a.delegation(public(node), caps=["announce", f"c{i}"]) for i in range(3)),
+        key=lambda wire: hashlib.sha256(payload_of(wire)).digest(),
+    )
+    scenario("third delegation of a generation with the highest hash", [
+        (a.inception, "ok"), (low, "ok"), (middle, "disputed"), (high, "disputed"),
+        (high, "disputed"), (low, "ok"), (middle, "ok"), (new, "ok"), (signed_new, "ok")])  # fmt: skip
+    scenario("third delegation of a generation with the lowest hash", [
+        (a.inception, "ok"), (middle, "ok"), (high, "disputed"), (low, "disputed"), (low, "ok"),
+        (middle, "ok"), (high, "disputed"), (good, "disputed")])  # fmt: skip
     admin = a.delegation(public(node2), slot="admin-1")
     scenario("a dispute affects only its own slot", [
         (a.inception, "ok"), (old, "ok"), (admin, "ok"), (rival, "disputed"), (good, "disputed"),

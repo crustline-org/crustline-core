@@ -98,7 +98,7 @@ The upper bounds on times let an implementation convert seconds to milliseconds 
 
 **Unknown fields.** A field with a key of 11 or above MUST NOT cause a record to be rejected, provided the encoding is valid. A new field that can safely be ignored gets a new number. Field numbers are never reused. (An `id.inception` record is an exception: it has no unknown fields, see CRUST-2.)
 
-**Unknown capabilities.** An unknown entry in `must` does not make a record invalid. A verifier stores and forwards such a record, but MUST NOT interpret its body or show its contents as understood. Identity records have an empty `must` list, because every verifier has to understand them.
+**Unknown capabilities.** An unknown entry in `must` does not make a record invalid. A verifier stores and forwards such a record, but MUST NOT interpret its body or show its contents as understood. CRUST-2 requires an empty `must` list in identity records, because every verifier has to understand them. That is a rule of those types and is checked in step 5(c) of section 7, not in step 4.
 
 ### 3.3 Hash and signature
 
@@ -174,7 +174,7 @@ The values are provisional. They are part of record validity, so every verifier 
 - The delegation MUST contain the capability `announce`. The same capability covers all types, including unknown ones. If each type had its own, older software could not judge records of newer types.
 - `expires` MUST be greater than `ts`, and `expires − ts` MUST NOT exceed `TTLmax`.
 
-**Deletion records.** A record with `del = true` withdraws the earlier versions with the same replacement key. Its `body` MUST be an empty map. If its type has its own row in the table above, `expires` MUST equal `ts + TTLmax`. For any other type only the general lifetime rule applies, because older and newer software may know different values of `TTLmax`.
+**Deletion records.** A record with `del = true` withdraws the earlier versions with the same replacement key. Its `body` MUST be an empty map. If its type is covered by a row of the table above other than the last, `expires` MUST equal `ts + TTLmax`. This includes every type that starts with `attest.`. For types that fall under the last row, only the general lifetime rule applies, because older and newer software may know different values of `TTLmax`.
 
 Otherwise the contents of `body` do not affect validity. A program that cannot interpret the body of a valid record ignores the contents but does not call the record invalid.
 
@@ -203,7 +203,7 @@ A verifier processes a record in the order below and stops at the first failure.
 
 A record that passes every step is **valid** at the time `now`. Valid does not mean stored: a Hub may have its own admission limits, and CRUST-3 decides between versions.
 
-Two verifiers with the same identity records and the same `now` MUST reach the same result.
+Two verifiers with the same identity state (CRUST-2, section 5) and the same `now` MUST reach the same result.
 
 ## 8. Open points
 
