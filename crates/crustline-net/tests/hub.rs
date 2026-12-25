@@ -1,0 +1,188 @@
+//! A Hub proves its identity before anything is sent to it.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use axum::Router;
+use axum::routing::{get, post};
+use crustline_core::Code;
+use crustline_core::phrase::Entropy;
+use crustline_core::record::Network;
+use crustline_net::hello::{self, Impostor};
+use crustline_net::hub::{HubAddress, HubConnector};
+use crustline_net::identity::LocalIdentity;
+use crustline_net::server::{Limits, serve};
+use crustline_net::system_clock;
+use crustline_net::tls::{Certificate, connect};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const NET: Network = Network(*b"net-test");
+
+fn identity(phrase: u8, network: Network) -> LocalIdentity {
+    let dir = tempfile::tempdir().unwrap();
+    let entropy = Entropy::new([phrase; 32]);
+    let path = dir.path().join("hub.identity");
+    LocalIdentity::create(&path, network, &entropy, system_clock()).unwrap()
+}
+
+struct TestHub {
+    port: u16,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl TestHub {
+    /// With port 0, the system chooses one.
+    async fn start(identity: &LocalIdentity, port: u16, lifetime: Duration) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let certificate = Certificate::generate().unwrap();
+        let router = Router::new()
+            .route("/crustline/v1/greeting", get(|| async { "hello" }))
+            .route("/crustline/v1/echo", post(|body: String| async { body }))
+            .merge(hello::router(identity, certificate.channel()));
+        let limits = Limits {
+            connections: 10,
+            lifetime,
+        };
+        let (stop, stopped) = oneshot::channel::<()>();
+        let stopped = async { drop(stopped.await) };
+        let task = tokio::spawn(serve(listener, certificate, router, limits, stopped));
+        Self { port, stop, task }
+    }
+
+    async fn new(phrase: u8) -> Self {
+        Self::start(&identity(phrase, NET), 0, Duration::from_secs(60)).await
+    }
+
+    fn connector(&self) -> HubConnector {
+        connector(self.port)
+    }
+
+    async fn stop(self) {
+        drop(self.stop);
+        self.task.await.unwrap();
+    }
+}
+
+fn address(port: u16) -> HubAddress {
+    format!("https://127.0.0.1:{port}").parse().unwrap()
+}
+
+fn connector(port: u16) -> HubConnector {
+    HubConnector::new(address(port), NET)
+}
+
+fn impostor(result: Result<Option<Vec<u8>>>) -> Impostor {
+    *result.unwrap_err().downcast_ref().unwrap()
+}
+
+#[tokio::test]
+async fn requests_reach_a_hub_that_proves_its_identity() {
+    let hub = TestHub::new(1).await;
+    let id = identity(1, NET).id();
+    let connector = HubConnector::new(address(hub.port).with_id(id), NET);
+    let answer = connector.get("greeting", &[]).await.unwrap();
+    assert_eq!(answer.as_deref(), Some(&b"hello"[..]));
+    let answer = connector.post("echo", b"text".to_vec()).await.unwrap();
+    assert_eq!(answer.as_deref(), Some(&b"text"[..]));
+    assert_eq!(connector.get("nothing", &[]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn another_hub_at_the_address_is_noticed() {
+    let hub = TestHub::new(1).await;
+    let (id, other) = (identity(1, NET).id(), identity(2, NET).id());
+    let connector = HubConnector::new(address(hub.port).with_id(other), NET);
+    let result = connector.get("greeting", &[]).await;
+    assert_eq!(impostor(result), Impostor::Other(id));
+}
+
+#[tokio::test]
+async fn a_hub_of_another_network_is_refused() {
+    let foreign = identity(1, Network([9; 8]));
+    let hub = TestHub::start(&foreign, 0, Duration::from_secs(60)).await;
+    let result = hub.connector().get("greeting", &[]).await;
+    assert_eq!(impostor(result), Impostor::Identity(Code::WrongNetwork));
+}
+
+/// An intermediary passes everything on, but has to use its own certificate.
+#[tokio::test]
+async fn an_intermediary_is_noticed() {
+    let hub = TestHub::new(1).await;
+    let certificate = Certificate::generate().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub_port = hub.port;
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut victim = certificate.accept(stream).await.unwrap();
+        let (mut server, _) = connect("127.0.0.1", hub_port).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut victim, &mut server).await;
+    });
+    let result = connector(port).get("greeting", &[]).await;
+    assert_eq!(impostor(result), Impostor::Proof);
+}
+
+#[tokio::test]
+async fn a_restarted_hub_has_to_be_the_same_one() {
+    let hub = TestHub::new(1).await;
+    let port = hub.port;
+    let connector = hub.connector();
+    assert!(connector.get("greeting", &[]).await.is_ok());
+    assert_eq!(connector.id().await, Some(identity(1, NET).id()));
+    hub.stop().await;
+    assert!(connector.get("greeting", &[]).await.is_err());
+
+    // The same Hub with a new certificate and even a new working key.
+    let hub = TestHub::start(&identity(1, NET), port, Duration::from_secs(60)).await;
+    assert!(connector.get("greeting", &[]).await.is_ok());
+    hub.stop().await;
+
+    let other = identity(2, NET);
+    let _hub = TestHub::start(&other, port, Duration::from_secs(60)).await;
+    let result = connector.get("greeting", &[]).await;
+    assert_eq!(impostor(result), Impostor::Other(other.id()));
+}
+
+#[tokio::test]
+async fn the_end_of_a_connection_does_not_disturb_requests() {
+    let lifetime = Duration::from_millis(30);
+    let hub = TestHub::start(&identity(1, NET), 0, lifetime).await;
+    let connector = hub.connector();
+    for _ in 0..40 {
+        assert!(connector.get("greeting", &[]).await.unwrap().is_some());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[test]
+fn addresses_are_checked() {
+    let id = "ab".repeat(32);
+    for text in [
+        format!("https://hub.example:8443#{id}"),
+        "https://192.0.2.1".into(),
+        "https://[2001:db8::1]:8443/".into(),
+        "http://127.0.0.1:8080".into(),
+        "http://[::1]:8080".into(),
+        "http://localhost:8080".into(),
+    ] {
+        assert!(text.parse::<HubAddress>().is_ok(), "{text}");
+    }
+    for text in [
+        "https://hub.example#ab".into(),
+        "https://hub.example/path".into(),
+        "https://user@hub.example".into(),
+        "http://192.0.2.1:8080".into(),
+        "http://localhost.example:8080".into(),
+        format!("http://127.0.0.1:8080#{id}"),
+        "ftp://127.0.0.1".into(),
+        "127.0.0.1:8080".into(),
+    ] {
+        assert!(text.parse::<HubAddress>().is_err(), "{text}");
+    }
+    let address: HubAddress = format!("https://hub.example:8443#{id}").parse().unwrap();
+    assert_eq!(address.to_string(), "https://hub.example:8443");
+}

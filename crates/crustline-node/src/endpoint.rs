@@ -18,28 +18,24 @@ use axum::routing::post;
 use crustline_core::cbor::{self, Value};
 use crustline_core::join::Attempt;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::identity::LocalIdentity;
+use crustline_net::random;
+use crustline_net::server::{Limits, serve};
+use crustline_net::tls::Certificate;
 use ed25519_dalek::SigningKey;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use hyper_util::server::conn::auto;
-use hyper_util::service::TowerToHyperService;
-use rcgen::PublicKeyData;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
-use tokio_rustls::TlsAcceptor;
 
 use crate::accounts::Accounts;
-use crate::identity::ServerIdentity;
-use crate::random;
 
 /// How long a player has to answer, in milliseconds.
 const ATTEMPT_LIFETIME: u64 = 30_000;
 /// Most attempts that are open at the same time.
 const MAX_ATTEMPTS: usize = 10_000;
-const MAX_CONNECTIONS: usize = 1024;
-/// For a whole connection, so that idle ones do not use up the limit.
-const CONNECTION_LIFETIME: Duration = Duration::from_secs(60);
+const LIMITS: Limits = Limits {
+    connections: 1024,
+    // A sign-in takes two requests.
+    lifetime: Duration::from_secs(60),
+};
 const MAX_BODY: usize = 1024;
 /// Most players that the test room shows.
 const MAX_LISTED: usize = 100;
@@ -52,9 +48,7 @@ pub struct Endpoint {
     key: SigningKey,
     /// The inception and the delegation, for players that do not have them.
     identity: Vec<Vec<u8>>,
-    /// SHA-256 of the public key in the certificate.
-    channel: [u8; 32],
-    tls: TlsAcceptor,
+    certificate: Certificate,
     clock: Clock,
     attempts: Mutex<BTreeMap<[u8; 32], Attempt>>,
     accounts: Mutex<Accounts>,
@@ -64,29 +58,16 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn new(
-        identity: &ServerIdentity,
+        identity: &LocalIdentity,
         accounts: Accounts,
         clock: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
-        // The proof covers the certificate, so a new one for each start is
-        // enough and nothing has to be stored.
-        let key = rcgen::KeyPair::generate()?;
-        let certificate = rcgen::CertificateParams::default().self_signed(&key)?;
-        let channel = Sha256::digest(key.subject_public_key_info()).into();
-        let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate.der().clone()], private)?;
-        tls.alpn_protocols = vec![b"h2".to_vec()];
         Ok(Arc::new(Self {
             network: identity.network(),
             server: identity.id(),
             key: identity.key().clone(),
             identity: identity.records().map(|record| record.wire().into()).into(),
-            channel,
-            tls: TlsAcceptor::from(Arc::new(tls)),
+            certificate: Certificate::generate()?,
             clock: Box::new(clock),
             attempts: Mutex::default(),
             accounts: Mutex::new(accounts),
@@ -94,41 +75,15 @@ impl Endpoint {
         }))
     }
 
-    /// Serves players until the task is dropped.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+    /// Serves players until `stop` completes.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener, stop: impl Future<Output = ()>) {
+        let certificate = self.certificate.clone();
         let router = Router::new()
             .route("/crustline/v1/join/begin", post(begin))
             .route("/crustline/v1/join/finish", post(finish))
             .layer(DefaultBodyLimit::max(MAX_BODY))
-            .with_state(self.clone());
-        let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-        loop {
-            let Ok(slot) = slots.clone().acquire_owned().await else {
-                return;
-            };
-            let stream = match listener.accept().await {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    // Such as too many open files, which passes.
-                    eprintln!("cannot accept a player: {error}");
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    continue;
-                }
-            };
-            let (tls, service) = (self.tls.clone(), TowerToHyperService::new(router.clone()));
-            tokio::spawn(async move {
-                // What goes wrong here concerns only this player.
-                let _ = tokio::time::timeout(CONNECTION_LIFETIME, async {
-                    let stream = TokioIo::new(tls.accept(stream).await?);
-                    auto::Builder::new(TokioExecutor::new())
-                        .http2_only()
-                        .serve_connection(stream, service)
-                        .await
-                })
-                .await;
-                drop(slot);
-            });
-        }
+            .with_state(self);
+        serve(listener, certificate, router, LIMITS, stop).await;
     }
 
     fn begin(&self, client_nonce: [u8; 32]) -> Result<Value, Failure> {
@@ -138,7 +93,7 @@ impl Endpoint {
             server: self.server,
             client_nonce,
             server_nonce: random().map_err(Failure::Internal)?,
-            channel: self.channel,
+            channel: self.certificate.channel(),
             expires: now + ATTEMPT_LIFETIME,
         };
         let signature = attempt.sign_as_node(&self.key);

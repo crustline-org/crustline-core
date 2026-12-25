@@ -3,19 +3,30 @@
 Accepts signed records, stores them in SQLite, serves them over HTTP and synchronizes with other Hubs. A Hub is an untrusted cache: clients verify every record themselves.
 
 > [!WARNING]
-> This is an experiment. It speaks HTTP without TLS and has no limits per sender, so do not expose it to the internet. The message formats will change.
+> This is an experiment. It has no limits per sender, so do not leave it open to the internet. The message formats will change.
 
 ## Two Hubs on one machine
 
 ```sh
 cargo build --release -p crustline-hub
-target/release/crustline-hub --network 0011223344556677 --database a.db --listen 127.0.0.1:8080
-target/release/crustline-hub --network 0011223344556677 --database b.db --listen 127.0.0.1:8081 --peer http://127.0.0.1:8080
+alias hub=target/release/crustline-hub
+hub init --network 0011223344556677 --identity a.identity
+hub init --network 0011223344556677 --identity b.identity
+hub --identity a.identity --database a.db --listen 127.0.0.1:8443
+hub --identity b.identity --database b.db --listen 127.0.0.1:8444 --peer 'https://127.0.0.1:8443#<HubID of a>'
 ```
+
+`init` shows the recovery phrase of the Hub once. A Hub prints its full address with the HubID when it starts.
 
 The second Hub reads the first one every 60 seconds. For both directions, give the first one a `--peer` as well. `--help` lists all options.
 
 Beside the database, the Hub keeps a small file with the ending `.state`. It reveals that the database was lost, replaced with an older copy or not closed properly. Do not include it in backups of the database.
+
+## Encryption
+
+Hubs serve HTTPS (TLS 1.3) with a self-signed certificate that is new after each start. No certificate authority is involved. Before anybody sends a request, the Hub signs a random number together with the key of its certificate, and the other side compares the identity with the HubID in the address. An address without a HubID accepts whoever answers. Records are still verified, but an impostor could leave some out.
+
+With `--plain-http`, a Hub serves HTTP on a loopback address, for a server on the same machine that handles TLS.
 
 ## Signed updates
 
@@ -27,6 +38,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 
 | Request | Purpose |
 |---|---|
+| `POST /crustline/v1/hello` | Proof of the identity of the Hub |
 | `GET /crustline/v1/info` | Network, time, limits and state |
 | `POST /crustline/v1/records` | Publish up to 64 records |
 | `GET /crustline/v1/records/{type}/{subject}` | Records of one subject |

@@ -24,18 +24,21 @@ pub struct Server {
 
 #[derive(Default)]
 pub struct Catalog {
-    /// Ordered by ServerID.
+    /// Ordered by ServerID, then by game.
     pub servers: Vec<Server>,
     /// Announcements that failed verification, with the index of the Hub. A
     /// Hub that is behind the others causes some without any bad intent.
     pub refused: Vec<(usize, Code)>,
 }
 
+/// A server and the tag of its announcement, which names the game.
+type Key = ([u8; 32], Vec<u8>);
+
 /// Generation and time, then the hash, of which the lower one wins.
 type Version = (u64, u64, std::cmp::Reverse<RecordHash>);
 
 /// Verifies what each Hub returned and keeps the newest announcement of each
-/// server. No Hub can add a server, change one, or hide what another returns.
+/// server for each game. No Hub can add a server, change one, or hide what another returns.
 pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
     let mut verifier = Verifier::new(network);
     // All identity records come first, so that a key replaced according to one
@@ -44,7 +47,7 @@ pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
         let _ = verifier.process(wire, now);
     }
     let mut catalog = Catalog::default();
-    let mut newest: BTreeMap<[u8; 32], (Version, Record, BTreeSet<usize>)> = BTreeMap::new();
+    let mut newest: BTreeMap<Key, (Version, Record, BTreeSet<usize>)> = BTreeMap::new();
     let mut seen = HashMap::new();
     for (hub, entry) in answers
         .iter()
@@ -67,14 +70,14 @@ pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
                 continue;
             };
             let version = (*generation, record.ts(), std::cmp::Reverse(record.hash()));
-            let id = record.subject_id().0;
-            match newest.get_mut(&id) {
+            let key = (record.subject_id().0, record.tag().to_vec());
+            match newest.get_mut(&key) {
                 Some((known, _, hubs)) if *known == version => {
                     hubs.insert(hub);
                 }
                 Some((known, _, _)) if *known > version => {}
                 _ => {
-                    newest.insert(id, (version, record.clone(), BTreeSet::from([hub])));
+                    newest.insert(key, (version, record.clone(), BTreeSet::from([hub])));
                 }
             }
         }

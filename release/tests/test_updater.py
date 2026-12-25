@@ -145,6 +145,9 @@ def test_node_understands_a_mandatory_release(team, node):
         assert "Mandatory" in node("check", "--source", hub)
 
 
+NETWORK = "0011223344556677"
+
+
 class Hub:
     """A Hub process that carries the updates of a team."""
 
@@ -152,9 +155,13 @@ class Hub:
         directory = team.base / name
         directory.mkdir()
         root = team.repo / "metadata/1.root.json"
+        identity = directory / "hub.identity"
+        init = [program_path("crustline-hub"), "init", "--network", NETWORK, "--identity", identity]
+        subprocess.run(list(map(str, init)), check=True, stdout=subprocess.DEVNULL)
+        # The updater does not know Hub identities, so it needs plain HTTP here.
         command = [
-            program_path("crustline-hub"), "--listen", "127.0.0.1:0",
-            "--network", "0011223344556677", "--database", directory / "hub.db",
+            program_path("crustline-hub"), "--listen", "127.0.0.1:0", "--plain-http",
+            "--identity", identity, "--database", directory / "hub.db",
             "--mirror", f"{root}={repo_id(team)}", "--mirror-data", directory / "mirror",
             *options,
         ]  # fmt: skip
@@ -183,7 +190,10 @@ def start_hub(team):
 
 
 def offer(repository: Path, hub: Hub):
-    command = [program_path("crust-offer"), "--repo", str(repository), "--hub", hub.url]
+    command = [
+        program_path("crust-offer"), "--repo", str(repository),
+        "--network", NETWORK, "--hub", hub.url,
+    ]  # fmt: skip
     return subprocess.run(command, capture_output=True, text=True, timeout=60)
 
 

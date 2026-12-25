@@ -9,11 +9,18 @@ use std::time::Duration;
 use crust_mirror::{Mirror, Offered, offer, router};
 use crust_updater::{Installed, RepoId, Updater};
 use crustline_core::cbor::{self, Value};
+use crustline_core::record::Network;
+use crustline_net::hub::{HubAddress, HubConnector};
+use crustline_net::identity::{LocalIdentity, new_entropy};
+use crustline_net::server::{Limits, serve};
+use crustline_net::tls::Certificate;
+use crustline_net::{hello, system_clock};
 use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use url::Url;
 
 fn now() -> Timestamp {
@@ -62,7 +69,10 @@ impl Hub {
     async fn start_mirror(mut mirror: Mirror) -> Self {
         let root = first_root();
         mirror.declare(&root, &RepoId::of(&root)).await.unwrap();
-        let mirror = Arc::new(mirror);
+        Self::start_with(Arc::new(mirror)).await
+    }
+
+    async fn start_with(mirror: Arc<Mirror>) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let app = router(mirror.clone());
@@ -72,6 +82,10 @@ impl Hub {
             url: url.parse().unwrap(),
             task,
         }
+    }
+
+    fn connector(&self) -> HubConnector {
+        HubConnector::new(self.url.as_str().parse().unwrap(), Network([0; 8]))
     }
 
     fn address(&self, path: &str) -> Url {
@@ -138,7 +152,7 @@ const FILE: &str = "stable/e1ca8cc7be61dd31ab79364814989f11e1f4c9d21d08e7fdf998e
 async fn a_node_installs_a_release_that_a_stranger_offered() {
     let data = data();
     let hub = Hub::start(data.path()).await;
-    let offered = offer(&fixture("older"), &hub.url).await.unwrap();
+    let offered = offer(&fixture("older"), &hub.connector()).await.unwrap();
     assert_eq!(offered, Offered { files_sent: 2 });
     assert_eq!(hub.install().await.unwrap(), installed("1.0.0"));
 }
@@ -147,12 +161,12 @@ async fn a_node_installs_a_release_that_a_stranger_offered() {
 async fn a_newer_offer_replaces_an_older_one() {
     let data = data();
     let hub = Hub::start(data.path()).await;
-    offer(&fixture("older"), &hub.url).await.unwrap();
-    let offered = offer(&fixture("newer"), &hub.url).await.unwrap();
+    offer(&fixture("older"), &hub.connector()).await.unwrap();
+    let offered = offer(&fixture("newer"), &hub.connector()).await.unwrap();
     assert_eq!(offered, Offered { files_sent: 2 });
     assert_eq!(hub.install().await.unwrap(), installed("1.0.1"));
 
-    let repeated = offer(&fixture("newer"), &hub.url).await.unwrap();
+    let repeated = offer(&fixture("newer"), &hub.connector()).await.unwrap();
     assert_eq!(repeated, Offered { files_sent: 0 });
 }
 
@@ -160,7 +174,7 @@ async fn a_newer_offer_replaces_an_older_one() {
 async fn an_older_offer_is_refused() {
     let data = data();
     let hub = Hub::start(data.path()).await;
-    offer(&fixture("newer"), &hub.url).await.unwrap();
+    offer(&fixture("newer"), &hub.connector()).await.unwrap();
     let (status, _) = hub.post(metadata("older")).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(hub.install().await.unwrap(), installed("1.0.1"));
@@ -176,7 +190,7 @@ async fn an_offer_with_a_missing_signature_changes_nothing() {
     ] {
         let data = data();
         let hub = Hub::start(data.path()).await;
-        offer(&fixture("older"), &hub.url).await.unwrap();
+        offer(&fixture("older"), &hub.connector()).await.unwrap();
         let before = hub.get("metadata/timestamp.json").await;
         let (status, reason) = hub.post(metadata(name)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {reason}");
@@ -293,7 +307,7 @@ async fn an_interrupted_offer_is_completed_after_a_restart() {
     assert_eq!(status, StatusCode::CONFLICT, "the version is remembered");
     let content = std::fs::read(fixture("newer/targets").join(FILE)).unwrap();
     assert_eq!(hub.put(FILE, content).await.0, StatusCode::OK);
-    let offered = offer(&fixture("newer"), &hub.url).await.unwrap();
+    let offered = offer(&fixture("newer"), &hub.connector()).await.unwrap();
     assert_eq!(offered, Offered { files_sent: 3 });
 }
 
@@ -301,7 +315,7 @@ async fn an_interrupted_offer_is_completed_after_a_restart() {
 async fn expired_metadata_is_replaced_by_a_fresh_offer() {
     let data = data();
     let hub = Hub::start(data.path()).await;
-    offer(&fixture("older"), &hub.url).await.unwrap();
+    offer(&fixture("older"), &hub.connector()).await.unwrap();
     drop(hub);
 
     // The mirror still starts, and keeps serving the file.
@@ -315,7 +329,7 @@ async fn expired_metadata_is_replaced_by_a_fresh_offer() {
     drop(hub);
 
     let hub = Hub::start(data.path()).await;
-    offer(&fixture("newer"), &hub.url).await.unwrap();
+    offer(&fixture("newer"), &hub.connector()).await.unwrap();
     assert_eq!(hub.install().await.unwrap(), installed("1.0.1"));
 }
 
@@ -372,9 +386,9 @@ async fn only_a_few_uploads_run_at_once() {
 async fn a_mirror_that_is_behind_is_no_problem() {
     let (first, second) = (data(), data());
     let old = Hub::start(first.path()).await;
-    offer(&fixture("older"), &old.url).await.unwrap();
+    offer(&fixture("older"), &old.connector()).await.unwrap();
     let new = Hub::start(second.path()).await;
-    offer(&fixture("newer"), &new.url).await.unwrap();
+    offer(&fixture("newer"), &new.connector()).await.unwrap();
     let id = RepoId::of(&first_root());
     new.mirror.pull(&id, &old.address("")).await.unwrap();
     assert_eq!(new.install().await.unwrap(), installed("1.0.1"));
@@ -392,7 +406,7 @@ async fn a_mirror_reads_another_mirror() {
         .await
         .unwrap_err();
 
-    offer(&fixture("newer"), &first.url).await.unwrap();
+    offer(&fixture("newer"), &first.connector()).await.unwrap();
     second.mirror.pull(&id, &first.address("")).await.unwrap();
     drop(first);
     assert_eq!(second.install().await.unwrap(), installed("1.0.1"));
@@ -404,7 +418,9 @@ async fn files_missing_at_one_source_come_from_the_next() {
     let without_files = Hub::start(first.path()).await;
     without_files.post(metadata("newer")).await;
     let complete = Hub::start(second.path()).await;
-    offer(&fixture("newer"), &complete.url).await.unwrap();
+    offer(&fixture("newer"), &complete.connector())
+        .await
+        .unwrap();
 
     let hub = Hub::start(third.path()).await;
     let id = RepoId::of(&first_root());
@@ -421,4 +437,68 @@ async fn the_operator_must_name_the_right_root() {
     let mut mirror = Mirror::new(data.path());
     let error = mirror.declare(&first_root(), &RepoId::of(b"x")).await;
     assert!(error.unwrap_err().to_string().contains("RepoID"));
+}
+
+/// Serves a mirror as a Hub does: with TLS and a proof of its identity.
+async fn serve_encrypted(
+    mirror: Arc<Mirror>,
+    identity: &LocalIdentity,
+    port: u16,
+) -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let certificate = Certificate::generate().unwrap();
+    let app = router(mirror).merge(hello::router(identity, certificate.channel()));
+    let limits = Limits {
+        connections: 10,
+        lifetime: Duration::from_secs(60),
+    };
+    let stop = std::future::pending();
+    let task = tokio::spawn(serve(listener, certificate, app, limits, stop));
+    (port, task)
+}
+
+async fn declared(data: &Path) -> Arc<Mirror> {
+    let mut mirror = Mirror::new(data).clock(now);
+    let root = first_root();
+    mirror.declare(&root, &RepoId::of(&root)).await.unwrap();
+    Arc::new(mirror)
+}
+
+#[tokio::test]
+async fn updates_travel_over_encrypted_connections() {
+    let (first, second) = (data(), data());
+    let entropy = new_entropy().unwrap();
+    let path = first.path().join("hub.identity");
+    let network = Network([0; 8]);
+    let identity = LocalIdentity::create(&path, network, &entropy, system_clock()).unwrap();
+    let source = declared(first.path()).await;
+    let (port, task) = serve_encrypted(source.clone(), &identity, 0).await;
+    let address: HubAddress = format!("https://127.0.0.1:{port}").parse().unwrap();
+    let connector = || HubConnector::new(address.clone().with_id(identity.id()), network);
+    offer(&fixture("older"), &connector()).await.unwrap();
+
+    let follower = declared(second.path()).await;
+    let reader = follower.clone();
+    let hub = connector();
+    tokio::spawn(async move { reader.follow(&hub, Duration::from_millis(50)).await });
+    let follower = Hub::start_with(follower).await;
+    let wait_for = async |version| {
+        let wait = async {
+            while follower.install().await.ok() != Some(installed(version)) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .unwrap();
+    };
+    wait_for("1.0.0").await;
+
+    // The source restarts, which gives it a new certificate.
+    task.abort();
+    assert!(task.await.is_err());
+    let _restarted = serve_encrypted(source, &identity, port).await;
+    offer(&fixture("newer"), &connector()).await.unwrap();
+    wait_for("1.0.1").await;
 }

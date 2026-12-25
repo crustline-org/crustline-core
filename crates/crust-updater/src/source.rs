@@ -83,6 +83,14 @@ impl Source {
         })
     }
 
+    /// Uses a client that the caller has prepared, for example for a server
+    /// without a certificate from an authority.
+    #[must_use]
+    pub fn client(mut self, client: Client) -> Self {
+        self.client = client;
+        self
+    }
+
     /// Gives up when the source sends nothing for this long.
     #[must_use]
     pub fn stall_timeout(mut self, limit: Duration) -> Self {

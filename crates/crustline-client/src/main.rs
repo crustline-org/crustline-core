@@ -1,19 +1,23 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::catalog::{Catalog, Server, merge};
-use crustline_client::hub::{Entry, HubClient};
+use crustline_client::gather::{Outcome, Question, gather};
+use crustline_client::hub::HubClient;
 use crustline_client::join::{Joined, Target, join};
 use crustline_client::profile::{Profile, SavedServer};
-use crustline_client::system_clock;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
-use tokio::task::JoinSet;
+use crustline_net::hub::HubAddress;
+use crustline_net::{random, system_clock};
+
+/// After this time, the Hubs that have not finished are no longer waited for.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 /// Experimental Crustline client.
 #[derive(Parser)]
@@ -44,8 +48,8 @@ enum Command {
     Join {
         #[command(flatten)]
         player: PlayerFile,
-        #[arg(long = "hub", value_name = "URL")]
-        hubs: Vec<String>,
+        #[arg(long = "hub", value_name = "ADDRESS")]
+        hubs: Vec<HubAddress>,
         #[arg(value_parser = parse_id)]
         server: SubjectId,
     },
@@ -60,9 +64,10 @@ enum Command {
 
 #[derive(Args)]
 struct Hubs {
-    /// Hub to ask, such as http://192.0.2.1:8080. Repeat it for several Hubs.
-    #[arg(long = "hub", value_name = "URL", required = true)]
-    addresses: Vec<String>,
+    /// Hub to ask, such as https://192.0.2.1:8443#HUBID. Repeat it for
+    /// several Hubs. Without the HubID, whoever answers is accepted.
+    #[arg(long = "hub", value_name = "ADDRESS", required = true)]
+    addresses: Vec<HubAddress>,
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
@@ -117,16 +122,8 @@ async fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[derive(Clone)]
-enum Question {
-    Servers(Option<String>),
-    Server(SubjectId),
-}
-
 fn create_player(path: &Path, network: Network) -> Result<()> {
-    let mut secret = [0; 32];
-    getrandom::fill(&mut secret).map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
-    let secret = Entropy::new(secret);
+    let secret = Entropy::new(random()?);
     let phrase = secret.to_phrase();
     Profile::create(path, network, secret)?;
     println!("Recovery phrase:\n\n{}\n", *phrase);
@@ -138,7 +135,7 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     Ok(())
 }
 
-async fn join_server(path: &Path, addresses: Vec<String>, id: SubjectId) -> Result<()> {
+async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> Result<()> {
     let mut profile = Profile::open(path)?;
     let network = profile.network();
     let saved = profile.server(id).cloned();
@@ -177,7 +174,8 @@ async fn join_server(path: &Path, addresses: Vec<String>, id: SubjectId) -> Resu
     let (catalog, mut identity) = ask(&hubs, &Question::Server(id)).await?;
     let server = catalog
         .servers
-        .first()
+        .iter()
+        .max_by_key(|server| server.ts)
         .context("no Hub knows this server")?;
     identity.extend(saved.into_iter().flat_map(|saved| saved.identity));
     let target = Target {
@@ -218,30 +216,32 @@ fn short(player: &[u8; 32]) -> String {
 /// Asks all Hubs at once. One that fails does not affect the others. Also
 /// returns the identity records, which are not verified.
 async fn ask(hubs: &Hubs, question: &Question) -> Result<(Catalog, Vec<Vec<u8>>)> {
-    let mut tasks = JoinSet::new();
-    for (index, address) in hubs.addresses.iter().enumerate() {
-        let (hub, question) = (HubClient::new(address)?, question.clone());
-        tasks.spawn(async move {
-            let answer = match question {
-                Question::Servers(game) => hub.servers(game.as_deref()).await,
-                Question::Server(id) => hub.server(id).await.map(|entry| vec![entry]),
-            };
-            (index, answer)
-        });
-    }
-    let mut answers: Vec<Vec<Entry>> = vec![Vec::new(); hubs.addresses.len()];
+    let clients = hubs
+        .addresses
+        .iter()
+        .map(|address| HubClient::new(address.clone(), hubs.network))
+        .collect();
+    let mut answers = Vec::new();
     let mut failures = 0;
-    while let Some(result) = tasks.join_next().await {
-        let (index, answer) = result?;
-        match answer {
-            Ok(entries) => answers[index] = entries,
-            Err(error) => {
+    for (address, answer) in hubs
+        .addresses
+        .iter()
+        .zip(gather(clients, question, PATIENCE).await)
+    {
+        match answer.outcome {
+            Outcome::Complete => {}
+            Outcome::Failed(error) => {
                 failures += 1;
-                eprintln!("{}: {error:#}", hubs.addresses[index]);
+                eprintln!("{address}: {error:#}");
             }
+            Outcome::Unfinished => eprintln!("{address}: too slow, some servers may be missing"),
         }
+        answers.push(answer.entries);
     }
-    ensure!(failures < answers.len(), "no Hub could be read");
+    ensure!(
+        failures < answers.len() || answers.iter().any(|entries| !entries.is_empty()),
+        "no Hub could be read"
+    );
     let mut catalog = merge(hubs.network, &answers, system_clock());
     for (hub, code) in &catalog.refused {
         eprintln!("{}: refused an announcement: {code}", hubs.addresses[*hub]);

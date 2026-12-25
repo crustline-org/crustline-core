@@ -1,7 +1,8 @@
 //! Check K-6 of the roadmap: what it costs to synchronize 10,000 servers.
 //!
 //! Starts two real Hubs. The second one reads the first one through a proxy
-//! that counts bytes. See the README for the use and the results.
+//! that counts bytes. They speak HTTP without TLS, so that the numbers do not
+//! depend on it. See the README for the use and the results.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,6 +20,8 @@ use crustline_hub::client::HttpPeer;
 use crustline_hub::http::MAX_BATCH;
 use crustline_hub::store::Header;
 use crustline_hub::sync::Peer;
+use crustline_net::hub::HubConnector;
+use crustline_net::identity::{LocalIdentity, new_entropy};
 use ed25519_dalek::SigningKey;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -89,7 +92,7 @@ async fn main() -> Result<()> {
 
     meter.settle().await;
     let start = Instant::now();
-    let through_proxy = HttpPeer::new(&proxy)?;
+    let through_proxy = HttpPeer::new(proxy.parse()?, NETWORK);
     let in_a = list(&through_proxy).await?;
     meter.report("List of all headers, nothing is missing", start);
     ensure!(in_a.len() == 2 * SERVERS, "a header is missing");
@@ -163,7 +166,7 @@ impl Server {
             network: NETWORK,
             kind: "server.announce".into(),
             subject: self.inception().subject_id(),
-            tag: Vec::new(),
+            tag: b"org.example.game".to_vec(),
             ts: self.ts,
             expires: self.ts + 15 * 60_000,
             deleted: false,
@@ -195,12 +198,18 @@ struct RunningHub {
 
 impl RunningHub {
     async fn start(program: &Path, database: &Path, neighbour: Option<&str>) -> Result<Self> {
+        let identity = database.with_extension("identity");
+        if !identity.exists() {
+            LocalIdentity::create(&identity, NETWORK, &new_entropy()?, now())?;
+        }
         let mut command = Command::new(program);
         command
             .arg("--database")
             .arg(database)
             .args(["--listen", "127.0.0.1:0", "--sync-interval", "1"])
-            .args(["--network", "73796e632d6b3600"])
+            .arg("--identity")
+            .arg(&identity)
+            .arg("--plain-http")
             .stdout(Stdio::piped())
             .kill_on_drop(true);
         if let Some(neighbour) = neighbour {
@@ -216,23 +225,22 @@ impl RunningHub {
             .to_owned();
         Ok(Self {
             _process: process,
-            peer: HttpPeer::new(&address)?,
+            peer: HttpPeer::new(address.parse()?, NETWORK),
             address,
         })
     }
 
     async fn publish(&self, records: &[Record]) -> Result<()> {
-        let client = reqwest::Client::builder().no_proxy().build()?;
-        let url = format!("{}/crustline/v1/records", self.address);
+        let hub = HubConnector::new(self.address.parse()?, NETWORK);
         for batch in records.chunks(MAX_BATCH) {
             let wires = batch
                 .iter()
                 .map(|record| Value::Bytes(record.wire().to_vec()));
             let body = cbor::encode(&Value::Array(wires.collect()));
-            let answer = client.post(&url).body(body).send().await?.bytes().await?;
+            let answer = hub.post("records", body).await?;
             let accepted = vec![Value::text("accepted"); batch.len()];
             ensure!(
-                cbor::decode(&answer) == Ok(Value::Array(accepted)),
+                answer == Some(cbor::encode(&Value::Array(accepted))),
                 "the Hub refused a record"
             );
         }

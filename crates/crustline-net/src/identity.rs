@@ -1,4 +1,4 @@
-//! The identity of a server on this machine.
+//! The identity of a server or Hub on this machine.
 //!
 //! The recovery phrase is shown once and never stored. The machine keeps only
 //! a working key, which the owner can replace with the phrase.
@@ -7,27 +7,29 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use crustline_client::private_file;
 use crustline_core::DELTA_MS;
 use crustline_core::announcement::{self, Announcement};
 use crustline_core::cbor::{self, Value};
-use crustline_core::identity::{ANNOUNCE, D_MAX, Identity, NewDelegation, RootKeys};
+use crustline_core::identity::{ANNOUNCE, D_MAX, ENDPOINT, Identity, NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
 
-use crate::random;
+use crate::{private_file, random};
 
-pub(crate) const SLOT: &str = "node";
+/// The slot of the working key.
+pub const SLOT: &str = "node";
 
-pub struct ServerIdentity {
+/// An identity with the working key of this machine.
+pub struct LocalIdentity {
     path: PathBuf,
     key: SigningKey,
     generation: u64,
     inception: Record,
     delegation: Record,
     last_ts: u64,
+    last_game: Option<String>,
 }
 
 /// Creates 32 random bytes for a new recovery phrase.
@@ -35,7 +37,7 @@ pub fn new_entropy() -> Result<Entropy> {
     random().map(Entropy::new)
 }
 
-impl ServerIdentity {
+impl LocalIdentity {
     /// Derives the identity from the phrase and gives this machine a new
     /// working key. Other machines with the same identity lose theirs.
     pub fn create(path: &Path, network: Network, entropy: &Entropy, now: u64) -> Result<Self> {
@@ -51,7 +53,7 @@ impl ServerIdentity {
             slot: SLOT.into(),
             generation,
             key: Some(PublicKey::ed25519(&key.verifying_key())),
-            caps: vec![ANNOUNCE.into()],
+            caps: vec![ANNOUNCE.into(), ENDPOINT.into()],
             not_before: generation,
             not_after: generation + D_MAX,
         };
@@ -63,6 +65,7 @@ impl ServerIdentity {
             inception: root.inception(network),
             delegation: delegation.map_err(|code| anyhow::anyhow!("cannot delegate: {code}"))?,
             last_ts: 0,
+            last_game: None,
         };
         identity.save()?;
         Ok(identity)
@@ -83,10 +86,16 @@ impl ServerIdentity {
                 Value::Bytes(inception),
                 Value::Bytes(delegation),
                 Value::Uint(last_ts),
+                last_game,
             ],
-        ) = <[Value; 4]>::try_from(fields)
+        ) = <[Value; 5]>::try_from(fields)
         else {
             bail!("unexpected fields");
+        };
+        let last_game = match last_game {
+            Value::Text(game) => Some(game),
+            Value::Null => None,
+            _ => bail!("unexpected fields"),
         };
         let parse = |wire: &[u8]| {
             Record::parse(wire).map_err(|code| anyhow::anyhow!("a record is refused: {code}"))
@@ -104,6 +113,7 @@ impl ServerIdentity {
             inception,
             delegation,
             last_ts,
+            last_game,
         })
     }
 
@@ -115,7 +125,8 @@ impl ServerIdentity {
         self.inception.network()
     }
 
-    pub(crate) fn key(&self) -> &SigningKey {
+    /// The secret working key.
+    pub fn key(&self) -> &SigningKey {
         &self.key
     }
 
@@ -124,8 +135,21 @@ impl ServerIdentity {
         [&self.inception, &self.delegation]
     }
 
-    /// Signs an announcement, or the withdrawal of all earlier ones.
-    pub fn announce(&mut self, announcement: Option<&Announcement>, now: u64) -> Result<Record> {
+    /// The game that was announced last, even before a restart.
+    pub fn last_game(&self) -> Option<&str> {
+        self.last_game.as_deref()
+    }
+
+    pub fn announce(&mut self, announcement: &Announcement, now: u64) -> Result<Record> {
+        self.sign(&announcement.game, Some(announcement.to_body()), now)
+    }
+
+    /// Signs the deletion of all earlier announcements for the game.
+    pub fn withdraw(&mut self, game: &str, now: u64) -> Result<Record> {
+        self.sign(game, None, now)
+    }
+
+    fn sign(&mut self, game: &str, body: Option<Value>, now: u64) -> Result<Record> {
         // With a clock that went back, the record would seem older than the
         // previous one, or expire at once.
         ensure!(
@@ -137,24 +161,25 @@ impl ServerIdentity {
             network: self.network(),
             kind: announcement::KIND.into(),
             subject: self.id(),
-            tag: Vec::new(),
+            tag: game.into(),
             ts,
             expires: ts + announcement::LIFETIME_MS,
-            deleted: announcement.is_none(),
+            deleted: body.is_none(),
             signer: Signer::Slot {
                 slot: SLOT.into(),
                 generation: self.generation,
             },
             must: Vec::new(),
-            body: announcement.map_or(Value::Map(Vec::new()), Announcement::to_body),
+            body: body.unwrap_or(Value::Map(Vec::new())),
         };
         let record = draft
             .sign(&self.key)
             .map_err(|code| anyhow::anyhow!("the announcement is not valid: {code}"))?;
         // Saved first, so that the same time is never signed twice.
-        let previous = std::mem::replace(&mut self.last_ts, ts);
+        let last_ts = std::mem::replace(&mut self.last_ts, ts);
+        let last_game = self.last_game.replace(game.into());
         if let Err(error) = self.save() {
-            self.last_ts = previous;
+            (self.last_ts, self.last_game) = (last_ts, last_game);
             return Err(error);
         }
         Ok(record)
@@ -166,6 +191,7 @@ impl ServerIdentity {
             Value::Bytes(self.inception.wire().into()),
             Value::Bytes(self.delegation.wire().into()),
             Value::Uint(self.last_ts),
+            self.last_game.as_ref().map_or(Value::Null, Value::text),
         ]);
         private_file::write(&self.path, &cbor::encode(&fields))
     }

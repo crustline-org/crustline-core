@@ -230,6 +230,7 @@ async fn the_catalog_carries_the_identity_of_each_server() {
     let hub = TestHub::new();
     let server = Server::new(1);
     let mut draft = server.draft(NOW, "");
+    draft.tag = b"chess".to_vec();
     draft.body = Announcement {
         name: "A server".into(),
         game: "chess".into(),

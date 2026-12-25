@@ -3,11 +3,11 @@
 `crustd` runs beside a game server and announces it to several Hubs. It also signs players in. Each Hub is told independently, so one that is down does not affect the others. When the node stops, it withdraws the server from the catalogs.
 
 > [!WARNING]
-> This is an experiment. It publishes to Hubs over HTTP without TLS, and it is not connected to a game yet: after signing in, a player only appears in a built-in test room.
+> This is an experiment. It is not connected to a game yet: after signing in, a player only appears in a built-in test room.
 
 ```sh
 crustd init --network 0011223344556677
-crustd run --hub http://127.0.0.1:8080 --hub http://127.0.0.1:8081 \
+crustd run --hub 'https://127.0.0.1:8443#<HubID>' --hub 'https://127.0.0.1:8444#<HubID>' \
   --name "My server" --game org.example.game --address 192.0.2.7:27015
 ```
 

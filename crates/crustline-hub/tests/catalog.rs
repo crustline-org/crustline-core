@@ -16,6 +16,7 @@ fn listed(server: &Server, game: &str) -> Record {
         max_players: 8,
     };
     let mut draft = server.draft(NOW, "");
+    draft.tag = game.into();
     draft.body = announcement.to_body();
     draft.sign(&server.key).unwrap()
 }
@@ -94,6 +95,7 @@ fn servers_leave_the_catalog() {
     let mut store = store_with(&servers, |_| "chess");
     let mut deletion = servers[0].draft(NOW + 1, "");
     deletion.deleted = true;
+    deletion.tag = b"chess".to_vec();
     deletion.body = Value::Map(Vec::new());
     publish(&mut store, &deletion.sign(&servers[0].key).unwrap());
     // A second delegation of the same generation makes the slot disputed.

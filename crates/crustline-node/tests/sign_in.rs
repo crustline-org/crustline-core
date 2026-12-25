@@ -3,19 +3,18 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crustline_client::join::{Impostor, Joined, NodeConnection, Target, connect, join};
+use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint as Address, Purpose, Transport};
 use crustline_core::join::player_key;
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::identity::LocalIdentity;
+use crustline_net::tls::{Certificate, connect};
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
-use crustline_node::identity::ServerIdentity;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 const NET: Network = Network(*b"nodetest");
 const NOW: u64 = 1_800_000_000_000;
@@ -33,7 +32,7 @@ impl Node {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.identity");
         let entropy = Entropy::new([phrase; 32]);
-        let identity = ServerIdentity::create(&path, NET, &entropy, created).unwrap();
+        let identity = LocalIdentity::create(&path, NET, &entropy, created).unwrap();
         let clock = Arc::new(AtomicU64::new(NOW));
         let reading = clock.clone();
         let accounts = Accounts::in_memory().unwrap();
@@ -41,7 +40,7 @@ impl Node {
             Endpoint::new(&identity, accounts, move || reading.load(Ordering::Relaxed)).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(endpoint.serve(listener));
+        tokio::spawn(endpoint.serve(listener, std::future::pending()));
         Self {
             id: identity.id(),
             identity: identity.records().map(|record| record.wire().into()).into(),
@@ -146,29 +145,14 @@ async fn an_attempt_ends_after_a_wrong_answer_or_too_much_time() {
 #[tokio::test]
 async fn an_intermediary_is_noticed() {
     let node = Node::start(1, NOW).await;
-    let key = rcgen::KeyPair::generate().unwrap();
-    let certificate = rcgen::CertificateParams::default()
-        .self_signed(&key)
-        .unwrap();
-    let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.der().clone()], private)
-        .unwrap();
-    tls.alpn_protocols = vec![b"h2".to_vec()];
+    let certificate = Certificate::generate().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let node_port = node.port;
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut victim = TlsAcceptor::from(Arc::new(tls))
-            .accept(stream)
-            .await
-            .unwrap();
-        let mut server = connect("127.0.0.1", node_port).await.unwrap();
+        let mut victim = certificate.accept(stream).await.unwrap();
+        let (mut server, _) = connect("127.0.0.1", node_port).await.unwrap();
         let _ = tokio::io::copy_bidirectional(&mut victim, &mut server).await;
     });
     let result = join_at(port, &node.target(), 1).await;

@@ -18,13 +18,6 @@ workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crustline-core = { path = "../crustline-core" }
-getrandom = "0.4"
+crustline-net = { path = "../crustline-net" }
 hex = "0.4.3"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["query"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-sha2 = "0.11.3"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
-tokio-rustls = { version = "0.26.6", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

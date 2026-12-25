@@ -9,12 +9,20 @@ use axum::Router;
 use axum::response::Redirect;
 use axum::routing::get;
 use common::{NET, NOW, Server};
+use crustline_core::cbor::{self, Value};
+use crustline_core::record::Record;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
 use crustline_hub::sync::{Peer, pull};
+use crustline_net::hub::HubConnector;
+use ed25519_dalek::{Signer, SigningKey};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// Every signature of a record starts with this.
+const LABEL: &[u8] = b"crustline/v1/record\0";
 
 fn new_hub() -> Arc<Hub> {
     Arc::new(Hub::new(Store::in_memory(NET).unwrap(), || NOW))
@@ -28,7 +36,7 @@ async fn listen(router: Router) -> String {
 }
 
 async fn serve(router: Router) -> HttpPeer {
-    HttpPeer::new(&listen(router).await).unwrap()
+    HttpPeer::new(listen(router).await.parse().unwrap(), NET)
 }
 
 #[tokio::test]
@@ -85,6 +93,67 @@ async fn a_neighbour_cannot_redirect() {
     assert!(error.to_string().contains("307"), "{error:#}");
 }
 
+/// Signs a record again after adding a field that no version knows yet.
+fn with_new_field(record: &Record, key: &SigningKey) -> Vec<u8> {
+    let Ok(Value::Map(mut fields)) = cbor::decode(record.payload()) else {
+        panic!("a payload is a map");
+    };
+    fields.push((Value::Uint(11), Value::text("from the future")));
+    let payload = cbor::encode(&Value::Map(fields));
+    let message = [LABEL, &Sha256::digest(&payload)[..]].concat();
+    let signature = key.sign(&message).to_bytes();
+    cbor::encode(&Value::Array(vec![
+        Value::Bytes(payload),
+        Value::Bytes(signature.into()),
+    ]))
+}
+
+/// Check K-3 of the roadmap: later versions can add fields, types and
+/// capabilities without waiting for all Hubs to be updated.
+#[tokio::test]
+async fn records_of_a_later_version_pass_through_unchanged() {
+    let server = Server::new(1);
+    let mut new_type = server.draft(NOW, "new type");
+    new_type.kind = "server.weather".into();
+    let mut new_capability = server.draft(NOW, "new capability");
+    new_capability.tag = vec![1];
+    new_capability.must = vec!["teleport".into()];
+    let sent = [
+        with_new_field(&server.announce(NOW, "new field"), &server.key),
+        new_capability.sign(&server.key).unwrap().wire().to_vec(),
+        new_type.sign(&server.key).unwrap().wire().to_vec(),
+    ];
+
+    let (a, b, c) = (new_hub(), new_hub(), new_hub());
+    let first = HubConnector::new(listen(router(a.clone())).await.parse().unwrap(), NET);
+    let identity = [server.inception(), server.delegation()];
+    let identity = identity.iter().map(|record| record.wire().to_vec());
+    let records = identity.chain(sent.clone()).map(Value::Bytes).collect();
+    let results = first
+        .post("records", cbor::encode(&Value::Array(records)))
+        .await;
+    let accepted = Value::Array(vec![Value::text("accepted"); 5]);
+    assert_eq!(cbor::decode(&results.unwrap().unwrap()).unwrap(), accepted);
+    pull(&b, "a", &serve(router(a)).await).await.unwrap();
+    pull(&c, "b", &serve(router(b)).await).await.unwrap();
+
+    let last = HubConnector::new(listen(router(c)).await.parse().unwrap(), NET);
+    let id = hex::encode(server.id().0);
+    let mut received = Vec::new();
+    for kind in ["server.announce", "server.weather"] {
+        let path = format!("records/{kind}/{id}");
+        let answer = last.get(&path, &[]).await.unwrap().unwrap();
+        let Ok(Value::Map(page)) = cbor::decode(&answer) else {
+            panic!("a page is a map");
+        };
+        let Value::Array(records) = page[0].1.clone() else {
+            panic!("a page starts with the records");
+        };
+        received.extend(records);
+    }
+    assert_eq!(received, sent.map(Value::Bytes));
+}
+
 /// The answer never ends, so only the size limit can stop it.
 #[tokio::test]
 async fn an_endless_answer_is_cut_off() {
@@ -96,7 +165,7 @@ async fn an_endless_answer_is_cut_off() {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await;
         while stream.write_all(&[0; 4096]).await.is_ok() {}
     });
-    let peer = HttpPeer::new(&address).unwrap();
+    let peer = HttpPeer::new(address.parse().unwrap(), NET);
     let result = tokio::time::timeout(Duration::from_secs(10), peer.log(None)).await;
     let error = result.expect("the limit applies soon").unwrap_err();
     assert!(error.to_string().contains("too large"), "{error:#}");

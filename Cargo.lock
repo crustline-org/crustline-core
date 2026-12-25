@@ -428,7 +428,9 @@ dependencies = [
  "clap",
  "crust-updater",
  "crustline-core",
+ "crustline-net",
  "fs-err",
+ "hex",
  "http-body-util",
  "jiff",
  "reqwest",
@@ -470,16 +472,9 @@ dependencies = [
  "anyhow",
  "clap",
  "crustline-core",
- "getrandom 0.4.4",
+ "crustline-net",
  "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
- "reqwest",
- "rustls",
- "sha2 0.11.3",
  "tokio",
- "tokio-rustls",
 ]
 
 [[package]]
@@ -516,16 +511,39 @@ dependencies = [
  "crust-mirror",
  "crust-updater",
  "crustline-core",
+ "crustline-net",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",
- "reqwest",
  "rusqlite",
  "serde",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "crustline-net"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "crustline-core",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -538,17 +556,12 @@ dependencies = [
  "crustline-client",
  "crustline-core",
  "crustline-hub",
+ "crustline-net",
  "ed25519-dalek",
- "getrandom 0.4.4",
  "hex",
- "hyper-util",
- "rcgen",
  "rusqlite",
- "rustls",
- "sha2 0.11.3",
  "tempfile",
  "tokio",
- "tokio-rustls",
 ]
 
 [[package]]
@@ -558,8 +571,8 @@ dependencies = [
  "anyhow",
  "crustline-core",
  "crustline-hub",
+ "crustline-net",
  "ed25519-dalek",
- "reqwest",
  "tempfile",
  "tokio",
 ]

@@ -6,13 +6,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use crust_updater::RepoId;
 use crustline_core::cbor::{self, Value};
+use crustline_net::hub::HubConnector;
 use fs_err as fs;
-use reqwest::{Client, RequestBuilder, redirect};
-use url::Url;
+use reqwest::RequestBuilder;
 
 use crate::layout::{current_metadata, is_safe_name};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Release files are large and connections can be slow.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const MAX_ANSWER: usize = 256 * 1024;
@@ -26,22 +25,15 @@ pub struct Offered {
 /// Offers the repository in `directory` to a Hub.
 ///
 /// The Hub needs no reason to trust the sender, because it verifies everything.
-pub async fn offer(directory: &Path, hub: &Url) -> Result<Offered> {
+pub async fn offer(directory: &Path, hub: &HubConnector) -> Result<Offered> {
     let metadata = directory.join("metadata");
     let files = current_metadata(&metadata)?;
     let first_root = files
         .first()
         .with_context(|| format!("{} has no 1.root.json", metadata.display()))?;
     let id = RepoId::of(&first_root.content);
-    let base = format!(
-        "{}/crustline/v1/mirror/{id}",
-        hub.as_str().trim_end_matches('/')
-    );
-    let client = Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(redirect::Policy::none())
-        .build()?;
+    let base = hub.url(&format!("mirror/{id}"))?;
+    let client = hub.connect().await?;
 
     let files = files
         .into_iter()
@@ -71,7 +63,7 @@ pub async fn offer(directory: &Path, hub: &Url) -> Result<Offered> {
 }
 
 async fn send(request: RequestBuilder) -> Result<Vec<u8>> {
-    let mut response = request.send().await?;
+    let mut response = request.timeout(REQUEST_TIMEOUT).send().await?;
     let status = response.status();
     let mut answer = Vec::new();
     while let Some(chunk) = response.chunk().await? {

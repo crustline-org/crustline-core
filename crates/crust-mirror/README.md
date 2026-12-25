@@ -10,9 +10,8 @@ Lets a Hub carry signed updates. Anyone may offer them, because the Hub checks e
 The operator chooses a repository once, by its first root and its RepoID, just like an updater does:
 
 ```sh
-crustline-hub --network 0011223344556677 \
-    --mirror 1.root.json=REPO_ID --mirror-data mirror \
-    --peer http://hub-a.example:8080
+crustline-hub --mirror 1.root.json=REPO_ID --mirror-data mirror \
+    --peer 'https://hub-a.example:8443#HUBID'
 ```
 
 The Hub then learns about releases in two ways:
@@ -23,7 +22,8 @@ The Hub then learns about releases in two ways:
 ## Offer a repository
 
 ```sh
-crust-offer --repo demo/repo --hub http://hub-a.example:8080 --hub http://hub-b.example:8080
+crust-offer --repo demo/repo --network 0011223344556677 \
+    --hub 'https://hub-a.example:8443#HUBID' --hub 'https://hub-b.example:8443#HUBID'
 ```
 
 `--repo` is a directory published by [`crust-release`](../../release/README.md), or any copy of one. No key and no account are needed.
@@ -34,8 +34,10 @@ A mirrored repository has the layout of a static file server, so an [updater](..
 
 ```sh
 crust-updater --root /opt/crustline install \
-    --source http://hub-b.example:8080/crustline/v1/mirror/REPO_ID/
+    --source https://hub-b.example/crustline/v1/mirror/REPO_ID/
 ```
+
+The updater does not know Hub identities yet, so it cannot use the self-signed certificate of a Hub. Until then, such a Hub needs a TLS server with an ordinary certificate in front of it and the option `--plain-http`.
 
 ## What it refuses
 

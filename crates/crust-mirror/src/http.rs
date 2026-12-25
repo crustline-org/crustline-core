@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get_service, post, put};
 use crust_updater::{RepoId, Source, fetch_verified};
 use crustline_core::cbor::{self, Value};
+use crustline_net::hub::HubConnector;
 use http_body_util::BodyExt;
 use jiff::Timestamp;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -84,11 +85,15 @@ impl Mirror {
     ///
     /// The address must come from the operator. This does not check where it leads.
     pub async fn pull(&self, id: &RepoId, address: &Url) -> Result<()> {
+        self.pull_from(id, Source::new(address)?).await
+    }
+
+    async fn pull_from(&self, id: &RepoId, source: Source) -> Result<()> {
         let repository = self
             .repositories
             .get(&id.to_string())
             .context("this repository is not declared")?;
-        let source = Source::new(address)?.stall_timeout(self.stall_timeout);
+        let source = source.stall_timeout(self.stall_timeout);
         let missing = match repository.adopt(source.clone(), (self.clock)()).await {
             Err(Refusal::Behind) => return Ok(()),
             result => result?,
@@ -110,7 +115,7 @@ impl Mirror {
     }
 
     /// Reads the declared repositories from another Hub, again and again.
-    pub async fn follow(&self, hub: &str, interval: Duration) {
+    pub async fn follow(&self, hub: &HubConnector, interval: Duration) {
         let mut interval = tokio::time::interval(interval);
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_failures = BTreeMap::new();
@@ -118,9 +123,9 @@ impl Mirror {
             interval.tick().await;
             for id in self.repositories.keys() {
                 let result = async {
-                    let hub = hub.trim_end_matches('/');
-                    let address = format!("{hub}/crustline/v1/mirror/{id}/").parse()?;
-                    self.pull(&id.parse()?, &address).await
+                    let client = hub.connect().await?;
+                    let source = Source::new(&hub.url(&format!("mirror/{id}/"))?)?;
+                    self.pull_from(&id.parse()?, source.client(client)).await
                 };
                 // A Hub need not carry the same repositories, so a failure that
                 // repeats is reported once.
@@ -128,7 +133,7 @@ impl Mirror {
                 if let Some(failure) = &failure
                     && last_failures.get(id) != Some(failure)
                 {
-                    eprintln!("cannot read updates {id} from {hub}: {failure}");
+                    eprintln!("cannot read updates {id} from {}: {failure}", hub.address());
                 }
                 match failure {
                     Some(failure) => last_failures.insert(id, failure),

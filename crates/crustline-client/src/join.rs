@@ -1,35 +1,21 @@
 //! Signs a player in to a server, directly and without any Hub.
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
-use crustline_core::cbor::{self, Value};
+use crustline_core::cbor::Value;
+use crustline_core::identity::ENDPOINT;
 use crustline_core::join::{Attempt, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Bytes;
-use hyper::client::conn::http2::{self, SendRequest};
-use hyper::{Method, Request, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::server::ParsedCertificate;
-use rustls::{DigitallySignedStruct, SignatureScheme};
-use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
-use tokio::task::JoinHandle;
-use tokio_rustls::TlsConnector;
-use tokio_rustls::client::TlsStream;
+use crustline_net::identity::SLOT;
+use crustline_net::random;
+use crustline_net::tls::Connection;
 
-/// The slot whose key speaks for the server.
-const SLOT: &str = "node";
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: usize = 64 * 1024;
@@ -103,23 +89,9 @@ async fn join_at(
     })
 }
 
-/// Opens an encrypted connection without knowing who is at the other end.
-pub async fn connect(host: &str, port: u16) -> Result<TlsStream<TcpStream>> {
-    let stream = TcpStream::connect((host, port)).await?;
-    stream.set_nodelay(true)?;
-    // The certificate has no useful name, and the server ignores this one.
-    let name = ServerName::try_from("node.invalid")?;
-    let tls = TlsConnector::from(tls_config()?);
-    Ok(tls.connect(name, stream).await?)
-}
-
-/// An encrypted connection. Who is at the other end is known only after
+/// A connection to a node. Who is at the other end is known only after
 /// [`Self::begin`].
-pub struct NodeConnection {
-    requests: SendRequest<Full<Bytes>>,
-    channel: [u8; 32],
-    task: JoinHandle<()>,
-}
+pub struct NodeConnection(Connection);
 
 /// The server has proven that this connection ends at it.
 pub struct Started {
@@ -149,30 +121,12 @@ impl std::error::Error for Impostor {}
 
 impl NodeConnection {
     pub async fn open(host: &str, port: u16) -> Result<Self> {
-        let stream = connect(host, port).await?;
-        let certificate = stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(<[_]>::first)
-            .context("the server has no certificate")?;
-        let certificate = ParsedCertificate::try_from(certificate)?;
-        let channel = Sha256::digest(certificate.subject_public_key_info()).into();
-        let (requests, connection) =
-            http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
-        let task = tokio::spawn(async move { drop(connection.await) });
-        Ok(Self {
-            requests,
-            channel,
-            task,
-        })
+        Ok(Self(Connection::open(host, port).await?))
     }
 
     /// Verifies that the connection ends at the expected server.
     pub async fn begin(&mut self, target: &Target<'_>, now: u64) -> Result<Started> {
-        let mut client_nonce = [0; 32];
-        getrandom::fill(&mut client_nonce)
-            .map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
+        let client_nonce = random()?;
         let answer = self.post("begin", &[&client_nonce]).await?;
         let [server_nonce, expires, identity, signature] = fields(answer)?;
         let (Value::Uint(expires), Value::Array(identity)) = (expires, identity) else {
@@ -188,7 +142,7 @@ impl NodeConnection {
             server: target.server,
             client_nonce,
             server_nonce: sized(server_nonce)?,
-            channel: self.channel,
+            channel: self.0.channel(),
             expires,
         };
         let key = server_key(target, &identity, now).map_err(Impostor::Identity)?;
@@ -216,34 +170,8 @@ impl NodeConnection {
     }
 
     async fn post(&mut self, step: &str, fields: &[&[u8]]) -> Result<Value> {
-        let fields = fields.iter().map(|field| Value::Bytes(field.to_vec()));
-        let body = cbor::encode(&Value::Array(fields.collect()));
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(format!("https://node.invalid/crustline/v1/join/{step}"))
-            .header("content-type", "application/cbor")
-            .body(Full::new(body.into()))?;
-        self.requests.ready().await?;
-        let response = self.requests.send_request(request).await?;
-        let status = response.status();
-        let body = Limited::new(response.into_body(), MAX_ANSWER)
-            .collect()
-            .await
-            .map_err(|error| anyhow::anyhow!("cannot read the answer: {error}"))?
-            .to_bytes();
-        ensure!(
-            status != StatusCode::FORBIDDEN,
-            "the server refused the sign-in: {}",
-            String::from_utf8_lossy(&body).escape_debug()
-        );
-        ensure!(status.is_success(), "the server answered {status}");
-        cbor::decode(&body).ok().context(MALFORMED)
-    }
-}
-
-impl Drop for NodeConnection {
-    fn drop(&mut self) {
-        self.task.abort();
+        let path = format!("/crustline/v1/join/{step}");
+        self.0.post(&path, fields, MAX_ANSWER).await
     }
 }
 
@@ -259,7 +187,7 @@ fn server_key(target: &Target<'_>, shown: &[Vec<u8>], now: u64) -> Result<[u8; 3
         verifier.process(wire, now)?;
     }
     let identity = verifier.identity(target.server).ok_or(Code::BadChain)?;
-    identity.working_key(SLOT, now).copied()
+    identity.working_key(SLOT, ENDPOINT, now).copied()
 }
 
 const MALFORMED: &str = "the answer of the server is malformed";
@@ -281,59 +209,5 @@ fn sized<const N: usize>(value: Value) -> Result<[u8; N]> {
     match value {
         Value::Bytes(bytes) => bytes.try_into().ok().context(MALFORMED),
         _ => bail!(MALFORMED),
-    }
-}
-
-fn tls_config() -> Result<Arc<rustls::ClientConfig>> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    Ok(Arc::new(config))
-}
-
-/// Accepts every certificate, because there is no authority to ask. That the
-/// certificate belongs to the server is proven in [`NodeConnection::begin`].
-/// The other end must still possess the key of the certificate.
-#[derive(Debug)]
-struct AnyCertificate(Arc<CryptoProvider>);
-
-impl ServerCertVerifier for AnyCertificate {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let algorithms = &self.0.signature_verification_algorithms;
-        verify_tls12_signature(message, cert, dss, algorithms)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let algorithms = &self.0.signature_verification_algorithms;
-        verify_tls13_signature(message, cert, dss, algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
     }
 }
