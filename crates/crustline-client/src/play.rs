@@ -243,10 +243,13 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    use crustline_core::announcement::Kind;
+
     use super::*;
 
     fn endpoint(purpose: Purpose, transport: Transport, host: &str, priority: u8) -> Endpoint {
         Endpoint {
+            kind: Kind::Direct,
             purpose,
             transport,
             host: host.into(),

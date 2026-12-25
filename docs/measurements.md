@@ -57,4 +57,5 @@ The network has to stay usable in this state for 24 hours. That run ends on 26 D
 |---|---|---|
 | The whole network as separate processes: two Hubs, then one, moves, a restored backup, no Hub at all | Every step passes in about 6 seconds | [Rehearsal](../tools/experiments/README.md#rehearsal) |
 | A ban in the owner panel removes a player from a running open.mp 1.6.7 server | 25 ms on Linux and 343 ms on Windows, in [one run](https://github.com/crustline-org/crustline-core/actions/runs/51836287905) of the automatic checks. The players are programs that speak the network protocol of the game | [check.py](../adapters/open-mp/tests/check.py) |
+| 500 players through a relay, 50,000 packets a second | None lost, 0.6 ms added in the median. A line that loses packets loses no more of them with a relay | [relay-cost](../tools/relay-cost/README.md) |
 | Three Hubs, 10,000 servers, 76,180 records, a 10-minute break and a crash | Nothing lost, 727 kB per link and minute | [sync-cost](../tools/sync-cost/README.md) |

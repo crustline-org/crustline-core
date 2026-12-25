@@ -75,12 +75,12 @@ impl Installation {
         if was_running {
             service::stop()?;
         } else {
-            check_port(settings.listen)?;
+            check_port(settings.sign_in_listen())?;
         }
         self.start_and_report(&settings)?;
         if !is_new {
             println!("\nLooking for the newest version ...");
-            self.update(version)?;
+            self.update(version, false)?;
         }
         service::register_updates(&self.home)
     }
@@ -267,7 +267,8 @@ impl Installation {
     }
 
     /// Shows whether there is a newer version, and installs nothing.
-    pub fn check(&self) -> Result<()> {
+    pub fn check(&self, reveal_address: bool) -> Result<()> {
+        self.ensure_not_hidden(reveal_address)?;
         let distribution = Distribution::load(&self.home)?;
         let updater = self.updater(&distribution)?;
         let report = block_on(updater.check(Timestamp::now()))?;
@@ -359,6 +360,14 @@ impl Installation {
         }
         match settings.visibility {
             Visibility::Private => println!("Visibility: private, no Hub is told"),
+            Visibility::Protected => {
+                println!("Visibility: protected, players come through");
+                for relay in &settings.relays {
+                    println!("  {}", relay.host_and_port());
+                }
+                // To ask the Hubs from here would show them this address.
+                println!("  The panel shows whether they work: crustline-setup panel");
+            }
             Visibility::Public => {
                 println!("Visibility: public");
                 for (hub, result) in block_on(listing(&settings, identity.id(), identity.network()))
@@ -419,6 +428,13 @@ impl Installation {
     }
 
     fn report_ports(&self, settings: &Settings) -> Result<()> {
+        if settings.visibility == Visibility::Protected {
+            println!(
+                "Nobody needs to reach this machine from outside. Keep the port of the game closed\n\
+                 in the firewall, because the address can be found where it is open."
+            );
+            return Ok(());
+        }
         let mut ports = vec![settings.listen.port()];
         if settings.hub.enabled {
             ports.push(settings.hub.listen.port());
@@ -452,12 +468,13 @@ impl Installation {
             println!("The Hub is already {}.", if enable { "on" } else { "off" });
             return Ok(());
         }
+        settings.hub.enabled = enable;
+        settings.check()?;
         let path = self.home.hub_identity();
         if enable && !path.exists() {
             println!("The Hub gets an identity and a recovery phrase of its own.");
             create_identity(&path, distribution.network()?, phrase_to, prompt)?;
         }
-        settings.hub.enabled = enable;
         settings.save(&self.home.settings())?;
         if self.fixed.is_some() {
             println!("Restart the container to apply this.");

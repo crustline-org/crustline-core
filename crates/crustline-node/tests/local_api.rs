@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crustline_client::join::{Joined, Target, join};
-use crustline_core::announcement::{Endpoint as Address, Purpose, Transport};
+use crustline_core::announcement::{Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::compat::Descriptor;
 use crustline_core::join::{Attempt, Place, game_channel, player_key};
 use crustline_core::phrase::Entropy;
@@ -119,6 +119,7 @@ impl Node {
             identity: &[],
         };
         let address = Address {
+            kind: Kind::Direct,
             purpose: Purpose::Node,
             transport: Transport::Tcp,
             host: "127.0.0.1".into(),

@@ -54,6 +54,6 @@ Each slice has to be a working system that passes its own acceptance check.
 |---|---|
 | **P5, second part** | More language bindings, packages and adapter documentation |
 | **P6** | Root key replacement and advanced player identity, after an independent review |
-| **P7** | Larger scale, NAT traversal, relays and Protected mode |
+| **P7** | Larger scale, NAT traversal, relays and Protected mode. A [first version](../crates/crustline-relay/README.md) of the last two exists |
 | **P8** | Reputation, trust lists and moderation tools |
 | **P9** | Independent implementations and shared governance of the protocol |

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crustline_client::hub::HubClient;
-use crustline_core::announcement::{Announcement, Endpoint as Address, Purpose, Transport};
+use crustline_core::announcement::{Announcement, Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::record::Network;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::reach::{self, Checker};
@@ -73,6 +73,7 @@ async fn start_node(identity: &LocalIdentity, ip: &str) -> u16 {
 
 fn announcement(host: &str, port: u16) -> Announcement {
     let address = |purpose, transport, port| Address {
+        kind: Kind::Direct,
         purpose,
         transport,
         host: host.into(),

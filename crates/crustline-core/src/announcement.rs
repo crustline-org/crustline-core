@@ -27,12 +27,22 @@ pub struct Announcement {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
+    pub kind: Kind,
     pub purpose: Purpose,
     pub transport: Transport,
     pub host: String,
     pub port: u16,
     /// Lower values are tried first.
     pub priority: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The machine of the server itself.
+    Direct,
+    /// A relay in front of it. Players connect in the same way (plan, section
+    /// 5.3).
+    Relay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,8 +107,12 @@ impl Endpoint {
             Purpose::Node => "node",
             Purpose::Game => "game",
         };
+        let kind = match self.kind {
+            Kind::Direct => "direct",
+            Kind::Relay => "relay",
+        };
         Value::fields([
-            (0, Value::text("direct")),
+            (0, Value::text(kind)),
             (1, Value::text(transport)),
             (2, Value::text(&self.host)),
             (3, Value::Uint(self.port.into())),
@@ -108,11 +122,12 @@ impl Endpoint {
     }
 
     fn from_value(value: &Value) -> Option<Self> {
-        // A relay is an ordinary address to connect to (plan, section 5.3).
-        if !matches!(text(value, 0)?.as_str(), "direct" | "relay") {
-            return None;
-        }
         Some(Self {
+            kind: match text(value, 0)?.as_str() {
+                "direct" => Kind::Direct,
+                "relay" => Kind::Relay,
+                _ => return None,
+            },
             transport: match text(value, 1)?.as_str() {
                 "udp" => Transport::Udp,
                 "tcp" => Transport::Tcp,
@@ -165,6 +180,7 @@ mod tests {
             name: "A server".into(),
             game: "org.example.game".into(),
             endpoints: vec![Endpoint {
+                kind: Kind::Relay,
                 purpose: Purpose::Node,
                 transport: Transport::Tcp,
                 host: "192.0.2.1".into(),

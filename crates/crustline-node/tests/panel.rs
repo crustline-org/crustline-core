@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crustline_client::join::{Target, join};
-use crustline_core::announcement::{Announcement, Endpoint as Address, Purpose, Transport};
+use crustline_core::announcement::{Announcement, Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::identity::LocalIdentity;
@@ -79,6 +79,7 @@ impl Node {
             visibility: Visibility::Public,
             query: Some("127.0.0.1:7777".parse().unwrap()),
             reports,
+            relays: None,
         };
         let hubs = Arc::new(HubBoard::default());
         hubs.add("https://hub.example".into(), false);
@@ -167,6 +168,7 @@ impl Node {
             identity: &[],
         };
         let address = Address {
+            kind: Kind::Direct,
             purpose: Purpose::Node,
             transport: Transport::Tcp,
             host: "127.0.0.1".into(),
@@ -386,6 +388,7 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
         visibility: Visibility::Public,
         query: None,
         reports: watch::channel(None).1,
+        relays: None,
     };
     let hubs = Arc::new(HubBoard::default());
     let access = Arc::new(Access::new().unwrap());

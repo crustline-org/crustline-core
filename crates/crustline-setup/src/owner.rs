@@ -18,6 +18,7 @@ use crustline_node::settings::{
     Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::updates::{Mode, UpdateSettings, Urgent, Window, WithPlayers};
+use crustline_relay::address::RelayAddress;
 use encoding_rs::Encoding;
 use fs_err as fs;
 
@@ -55,6 +56,11 @@ pub struct Answers {
     /// Whether the server is listed. Without a terminal, the default is private
     #[arg(long)]
     pub visibility: Option<VisibilityOption>,
+    /// Relay that hides the address of the server, such as
+    /// relay.example.org:7445#RELAYID. Repeatable. Then --address is where this
+    /// machine reaches the game, such as 127.0.0.1:27015
+    #[arg(long = "relay", value_name = "ADDRESS", conflicts_with = "visibility")]
+    pub relays: Vec<RelayAddress>,
     /// Hub to publish to, repeatable. By default the ones of the distribution
     #[arg(long = "hub", value_name = "ADDRESS")]
     pub hubs: Vec<HubAddress>,
@@ -130,9 +136,14 @@ pub fn choose_settings(
     let visibility = match (answers.visibility, &mut prompt) {
         (Some(VisibilityOption::Public), _) => Visibility::Public,
         (Some(VisibilityOption::Private), _) => Visibility::Private,
+        (None, _) if !answers.relays.is_empty() => Visibility::Protected,
         (None, Some(prompt)) => choose_visibility(prompt)?,
         // Nobody has agreed to publish the address.
         (None, None) => Visibility::Private,
+    };
+    let relays = match visibility {
+        Visibility::Protected => answers.relays.clone(),
+        Visibility::Public | Visibility::Private => Vec::new(),
     };
     let hubs = if answers.hubs.is_empty() {
         distribution.hubs.clone()
@@ -147,6 +158,7 @@ pub fn choose_settings(
         max_players,
         visibility,
         hubs,
+        relays,
         publish_to: PUBLISH_TO,
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
@@ -404,6 +416,19 @@ pub fn warnings(settings: &Settings) -> Vec<String> {
              To allow it, set with_players = \"allowed\" in the [update] settings."
                 .into(),
         );
+    }
+    if settings.visibility == Visibility::Protected {
+        let is_open = |address: IpAddr| address.is_unspecified() || is_public(address);
+        if settings.address.host.parse().is_ok_and(is_open) {
+            warnings.push(format!(
+                "Let the game listen only on 127.0.0.1 and set address = \"127.0.0.1:{}\".\n\
+                 As long as others reach it at {}, they can find out where the server is.",
+                settings.address.port, settings.address
+            ));
+        }
+        if settings.hubs.is_empty() {
+            warnings.push("No Hub is set, so the server is not listed anywhere.".into());
+        }
     }
     if settings.visibility == Visibility::Public {
         if let Ok(address) = settings.address.host.parse()

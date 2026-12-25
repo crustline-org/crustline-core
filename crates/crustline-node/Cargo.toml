@@ -23,6 +23,7 @@ crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
 crustline-hub = { path = "../crustline-hub" }
 crustline-net = { path = "../crustline-net" }
+crustline-relay = { path = "../crustline-relay" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 crust-updater = { path = "../crust-updater" }
 encoding_rs = "0.8.35"

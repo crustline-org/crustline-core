@@ -166,6 +166,7 @@ impl RunningNode {
         let schedule = Schedule {
             renewal: Duration::from_secs(300),
             spacing: SPACING,
+            move_spacing: SPACING,
             retry: Duration::from_millis(50),
             farewell: Duration::from_secs(1),
             ..Schedule::default()

@@ -27,6 +27,11 @@ jobs:
         run: |
           cargo build --workspace --locked
           python3 tools/experiments/rehearse.py target/debug
+      - name: Check that a relay hides the address
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install --yes tcpdump
+          sudo python3 tools/experiments/hidden_address.py target/debug
 
   vectors:
     name: Test vectors are up to date

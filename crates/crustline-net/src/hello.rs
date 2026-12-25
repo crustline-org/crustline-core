@@ -146,7 +146,7 @@ fn read(answer: Value) -> Option<(Vec<Vec<u8>>, [u8; 64])> {
 }
 
 /// Verifies the records of one identity and returns its working key.
-fn current_key(
+pub fn current_key(
     network: Network,
     records: &[Vec<u8>],
     now: u64,
