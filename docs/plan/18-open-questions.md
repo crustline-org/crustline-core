@@ -4,7 +4,7 @@
 
 | No. | Question | Who decides | When | What happens if it is not decided |
 |---|---|---|---|---|
-| Q-1 | Licenses of the SDK, specification, conformance tests and test game ([19.2](19-governance.md#192-licensing)). For the Hub and node it is decided: Apache-2.0 | Rights holder | Gate P0 | The specification and SDK cannot be published |
+| Q-1 | Closed on 2026-12-25. The project owner has decided the licenses of all parts and the patent pledge ([19.2](19-governance.md#192-licensing)) | — | — | — |
 | Q-2 | Merged with Q-9 in revision 2.1 | — | — | — |
 | Q-3 | Values of the constants: Δ, TTLmax by record type, the change log horizon, size limits | The specification authors, from the results of property tests and measurements | P0, refined at P2 | The document gives initial values as assumptions |
 | Q-4 | Who maintains the distribution's initial Hub list, how independent Hubs get into it before a community appears, and who places the Hubs of this list in different locations, including Russia ([5.2](05-discovery-and-visibility.md#52-initial-discovery)) | The team | P1 | The list consists only of the team's nodes, and test BT-1 fails for new clients without an invitation. If all Hubs of the list are in one place, a new client depends on one network |
