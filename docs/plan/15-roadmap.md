@@ -187,7 +187,7 @@ A stage is passed only if all criteria are met. The test identifiers are defined
 | First signed artifact | The conformance runner is published through the update repository with a threshold signature |
 | Research tasks | For each task in [18.4](18-open-questions.md#184-research-tasks) there is a report or a decision to postpone that names the stage |
 | No excluded components | R1-1 |
-| License | Hub and node: Apache-2.0, decided. For the SDK and specification, a written decision by the rights holder ([19.2](19-governance.md#192-licensing)) |
+| License | Decided for the Hub, node, SDK, specification and tests ([19.2](19-governance.md#192-licensing)). The rights holder has to confirm the patent pledge and the license of the test game |
 
 **Gate V1 (P1)**
 
