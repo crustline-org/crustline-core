@@ -61,6 +61,17 @@ crustline create-player --network 0011223344556677
 crustline join --hub 'https://<Hub A>:8443#<HubID>' --hub 'https://<Hub B>:8443#<HubID>' <ServerID>
 ```
 
+**Updates (E7, E8 and the installation in E10).** Make a repository and two releases with [`crust-release`](../../release/README.md). Both Hubs carry it, so add `--mirror 1.root.json=<RepoID>` to their commands. Offer the first release to Hub B and install it from Hub B alone. Offer the second one for E10, after Hub A is off.
+
+```sh
+crust-offer --repo <repository> --network 0011223344556677 --hub 'https://<Hub B>:8443#<HubID>'
+crust-updater --root /opt/crustline init --trusted-root 1.root.json --repo-id <RepoID>
+crust-updater --root /opt/crustline install --network 0011223344556677 \
+  --hub 'https://<Hub B>:8443#<HubID>'
+```
+
+These two programs are built like the others, with `--package crust-mirror --package crust-updater`.
+
 Then follow the table above. After Hub A is switched off for E9, the network has to work for at least 24 hours.
 
 **What to write down.** For each experiment the date, the machines and providers, the output of the commands, and these times: until a server appears at the second Hub, and until the player is connected after the address has changed. Also how far the clocks of the machines are apart.
