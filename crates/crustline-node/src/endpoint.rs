@@ -4,7 +4,6 @@
 //!
 //! The message formats are provisional.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -26,14 +25,20 @@ use ed25519_dalek::SigningKey;
 use tokio::net::TcpListener;
 
 use crate::accounts::{Accounts, Ban, SignIn};
+use crate::events::{Event, Events};
+use crate::newest::Newest;
+use crate::tokens::{Redeemed, Tokens, Visitor};
 
 /// How long a player has to answer, in milliseconds.
 const ATTEMPT_LIFETIME: u64 = 30_000;
-/// Most attempts that are open at the same time.
+/// Most attempts that are open at the same time. To push out the attempt of a
+/// player, strangers have to begin this many between the two requests of it.
 const MAX_ATTEMPTS: usize = 10_000;
 /// A sign-in takes two requests.
 const LIFETIME: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 1024;
+/// Longest nickname in characters.
+const MAX_NICKNAME: usize = 24;
 /// Most players that the test room shows.
 const MAX_LISTED: usize = 100;
 
@@ -47,8 +52,11 @@ pub struct Endpoint {
     identity: Vec<Vec<u8>>,
     certificate: Certificate,
     clock: Clock,
-    attempts: Mutex<BTreeMap<[u8; 32], Attempt>>,
+    attempts: Mutex<Newest<[u8; 32], Attempt>>,
     accounts: Mutex<Accounts>,
+    /// With which players enter the game.
+    tokens: Mutex<Tokens>,
+    events: Events,
     /// The built-in test room: players who signed in, with the latest last.
     room: Mutex<Vec<[u8; 32]>>,
 }
@@ -66,8 +74,10 @@ impl Endpoint {
             identity: identity.records().map(|record| record.wire().into()).into(),
             certificate: Certificate::generate()?,
             clock: Box::new(clock),
-            attempts: Mutex::default(),
+            attempts: Mutex::new(Newest::new(MAX_ATTEMPTS)),
             accounts: Mutex::new(accounts),
+            tokens: Mutex::default(),
+            events: Events::new()?,
             room: Mutex::default(),
         }))
     }
@@ -107,14 +117,7 @@ impl Endpoint {
             ),
             (Value::Uint(3), Value::Bytes(signature.into())),
         ]);
-        let mut attempts = lock(&self.attempts);
-        if attempts.len() >= MAX_ATTEMPTS {
-            attempts.retain(|_, attempt| attempt.expires > now);
-            if attempts.len() >= MAX_ATTEMPTS {
-                return Err(Failure::Busy);
-            }
-        }
-        attempts.insert(attempt.server_nonce, attempt);
+        lock(&self.attempts).insert(attempt.server_nonce, attempt);
         Ok(answer)
     }
 
@@ -123,6 +126,7 @@ impl Endpoint {
         server_nonce: [u8; 32],
         player: [u8; 32],
         signature: &[u8; 64],
+        nickname: Option<&str>,
     ) -> Result<Value, Failure> {
         let now = (self.clock)();
         // Removed before anything else, so that an attempt counts only once.
@@ -135,12 +139,19 @@ impl Endpoint {
         }
         // The room is locked first, so that a ban cannot come in between.
         let mut room = lock(&self.room);
-        let is_new = match lock(&self.accounts).sign_in(&player, now) {
+        let is_new = match lock(&self.accounts).sign_in(&player, nickname, now) {
             Ok(SignIn::New) => true,
             Ok(SignIn::Known) => false,
             Ok(SignIn::Banned(ban)) => return Err(Failure::Refused(refusal(&ban, now))),
             Err(error) => return Err(Failure::Internal(error)),
         };
+        let visitor = Visitor {
+            player,
+            nickname: nickname.map(Into::into),
+            is_new,
+        };
+        let issued = lock(&self.tokens).issue(visitor, now);
+        let (token, expires) = issued.map_err(Failure::Internal)?;
         room.retain(|known| *known != player);
         if room.len() >= MAX_LISTED {
             room.remove(0);
@@ -150,12 +161,49 @@ impl Endpoint {
         Ok(Value::Map(vec![
             (Value::Uint(0), Value::Bool(is_new)),
             (Value::Uint(1), Value::Array(present.collect())),
+            (Value::Uint(2), Value::text(&token)),
+            (Value::Uint(3), Value::Uint(expires)),
         ]))
     }
 
     /// Reads or changes the accounts. Waits for the disk.
     pub fn with_accounts<T>(&self, action: impl FnOnce(&mut Accounts) -> T) -> T {
         action(&mut lock(&self.accounts))
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn server(&self) -> SubjectId {
+        self.server
+    }
+
+    /// What the game has to hear of.
+    pub fn events(&self) -> &Events {
+        &self.events
+    }
+
+    /// Exchanges the token of a player who enters the game. Does not wait for
+    /// the disk.
+    pub fn redeem(&self, token: &str) -> Redeemed {
+        let now = (self.clock)();
+        lock(&self.tokens).redeem(token, now)
+    }
+
+    /// The player has left the game.
+    pub fn leave(&self, player: &[u8; 32]) {
+        lock(&self.room).retain(|present| present != player);
+    }
+
+    /// The bans that keep any of these players out now.
+    pub fn active_bans(&self, players: &[[u8; 32]]) -> Result<Vec<Ban>> {
+        let now = (self.clock)();
+        let accounts = lock(&self.accounts);
+        let bans = players
+            .iter()
+            .map(|player| accounts.active_ban(player, now).transpose());
+        bans.flatten().collect()
     }
 
     /// Bans a player and shows them out. Returns whether the player is known.
@@ -169,6 +217,19 @@ impl Endpoint {
         let mut room = lock(&self.room);
         let is_known = lock(&self.accounts).ban(player, reason, expires, now)?;
         room.retain(|present| present != player);
+        if is_known {
+            let ban = Ban {
+                player: *player,
+                reason: reason.into(),
+                created: now,
+                expires,
+                lifted: None,
+            };
+            // In this order, so that the game hears of the ban after it has let
+            // in a player whose token was just in time.
+            lock(&self.tokens).ban(&ban);
+            self.events.add(Event::Ban((&ban).into()));
+        }
         Ok(is_known)
     }
 }
@@ -201,7 +262,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Failure {
     Malformed,
     Refused(String),
-    Busy,
     Internal(anyhow::Error),
 }
 
@@ -216,7 +276,6 @@ impl IntoResponse for Failure {
         match self {
             Self::Malformed => StatusCode::BAD_REQUEST.into_response(),
             Self::Refused(reason) => (StatusCode::FORBIDDEN, reason).into_response(),
-            Self::Busy => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Self::Internal(error) => {
                 eprintln!("a sign-in failed: {error:#}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -225,11 +284,14 @@ impl IntoResponse for Failure {
     }
 }
 
-/// Reads an array of byte strings.
-fn read<const N: usize>(body: &[u8]) -> Result<[Vec<u8>; N], Failure> {
-    let Ok(Value::Array(items)) = cbor::decode(body) else {
-        return Err(Failure::Malformed);
-    };
+fn read(body: &[u8]) -> Result<Vec<Value>, Failure> {
+    match cbor::decode(body) {
+        Ok(Value::Array(items)) => Ok(items),
+        _ => Err(Failure::Malformed),
+    }
+}
+
+fn byte_strings<const N: usize>(items: Vec<Value>) -> Result<[Vec<u8>; N], Failure> {
     let items = items.into_iter().map(|item| match item {
         Value::Bytes(bytes) => Some(bytes),
         _ => None,
@@ -244,23 +306,85 @@ fn sized<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], Failure> {
     bytes.try_into().map_err(|_| Failure::Malformed)
 }
 
+/// One short line of characters that every game can show.
+fn is_nickname(text: &str) -> bool {
+    (1..=MAX_NICKNAME).contains(&text.len())
+        && text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        && text.trim() == text
+}
+
 fn answer(value: &Value) -> Response {
     let kind = [(header::CONTENT_TYPE, "application/cbor")];
     (kind, cbor::encode(value)).into_response()
 }
 
 async fn begin(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {
-    let [client_nonce] = read(&body)?;
+    let [client_nonce] = byte_strings(read(&body)?)?;
     Ok(answer(&endpoint.begin(sized(client_nonce)?)?))
 }
 
 async fn finish(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {
-    let [server_nonce, player, signature] = read(&body)?;
+    let mut items = read(&body)?;
+    let nickname = match items.len() {
+        4 => items.pop(),
+        _ => None,
+    };
+    let nickname = match nickname {
+        None => None,
+        Some(Value::Text(text)) if is_nickname(&text) => Some(text),
+        Some(_) => return Err(Failure::refused("this nickname is not possible")),
+    };
+    let [server_nonce, player, signature] = byte_strings(items)?;
     let (server_nonce, player) = (sized(server_nonce)?, sized(player)?);
     let signature = sized(signature)?;
     // Waits for the disk.
-    let task = move || endpoint.finish(server_nonce, player, &signature);
+    let task = move || endpoint.finish(server_nonce, player, &signature, nickname.as_deref());
     let result = tokio::task::spawn_blocking(task).await;
     let value = result.map_err(|error| Failure::Internal(error.into()))??;
     Ok(answer(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use crustline_core::join::player_key;
+    use crustline_core::phrase::Entropy;
+
+    use super::*;
+
+    #[test]
+    fn strangers_cannot_keep_players_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, secret) = (dir.path().join("identity"), Entropy::new([1; 32]));
+        let identity = LocalIdentity::create(&path, Network([1; 8]), &secret, 1000).unwrap();
+        let endpoint = Endpoint::new(&identity, Accounts::in_memory().unwrap(), || 1000).unwrap();
+        let begin = || {
+            let Ok(Value::Map(answer)) = endpoint.begin([0; 32]) else {
+                panic!("the attempt was refused");
+            };
+            let Value::Bytes(nonce) = &answer[0].1 else {
+                unreachable!();
+            };
+            <[u8; 32]>::try_from(nonce.as_slice()).unwrap()
+        };
+        let key = player_key(&secret, endpoint.server);
+        let finish = |server_nonce| {
+            let attempt = Attempt {
+                network: endpoint.network,
+                server: endpoint.server,
+                client_nonce: [0; 32],
+                server_nonce,
+                channel: endpoint.certificate.channel(),
+                expires: 1000 + ATTEMPT_LIFETIME,
+            };
+            let player = key.verifying_key().to_bytes();
+            let signature = attempt.sign_as_player(&key);
+            endpoint.finish(server_nonce, player, &signature, None)
+        };
+        let oldest = begin();
+        for _ in 1..MAX_ATTEMPTS {
+            begin();
+        }
+        assert!(finish(begin()).is_ok());
+        assert!(finish(oldest).is_err());
+    }
 }

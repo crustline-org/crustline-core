@@ -247,7 +247,7 @@ const liftButton = (player) =>
 
 const playerKey = (key) => h('span', { class: 'mono', title: key }, shortKey(key));
 
-function playerRow({ player, first_seen, last_seen, ban }) {
+function playerRow({ player, nickname, first_seen, last_seen, ban }) {
   const ends = ban?.expires ? ['Banned until ', time(ban.expires)] : ['Banned'];
   const action = ban
     ? liftButton(player)
@@ -259,6 +259,7 @@ function playerRow({ player, first_seen, last_seen, ban }) {
   return h(
     'tr',
     {},
+    h('td', {}, nickname ?? h('span', { class: 'muted' }, 'None')),
     h('td', {}, playerKey(player)),
     h('td', {}, time(first_seen)),
     h('td', {}, time(last_seen)),
@@ -272,8 +273,8 @@ let search = '';
 const searchBox = h('input', {
   type: 'search',
   class: 'search',
-  'aria-label': 'Find by the start of the key',
-  placeholder: 'Find by the start of the key',
+  'aria-label': 'Find by nickname or start of the key',
+  placeholder: 'Nickname or start of the key',
   oninput: (event) => {
     search = event.target.value.trim();
     clearTimeout(searchBox.timer);
@@ -282,10 +283,10 @@ const searchBox = h('input', {
 });
 
 async function playersPage(page) {
-  const list = await api(`players?${new URLSearchParams({ key: search, page })}`);
-  const columns = ['Player key', 'First sign-in', 'Last sign-in', 'Access', ''];
+  const list = await api(`players?${new URLSearchParams({ find: search, page })}`);
+  const columns = ['Nickname', 'Player key', 'First sign-in', 'Last sign-in', 'Access', ''];
   const nobody = search
-    ? empty('No player found', `No key begins with ${search}.`)
+    ? empty('No player found', `No nickname contains ${search}, and no key begins with it.`)
     : empty('Nobody has signed in yet', 'Players appear here after their first sign-in.');
   return [
     head('Players', 'Everyone who has signed in to this server with Crustline.', searchBox),
