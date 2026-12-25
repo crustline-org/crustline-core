@@ -110,10 +110,10 @@ def interactive_install(work):
         os.write(terminal, f"{text}\n".encode())
 
     answer("Is it the same? (yes/no): ", "yes")
-    answer("Name of your server: ", "Interactive")
     answer("Number: ", "1")  # the game
     answer("Public address or domain", "127.0.0.1")
     answer("Port of the game server [27015]: ", "")
+    answer("Name of your server: ", "Interactive")
     answer("How many players fit on it: ", "50")
     answer("Number: ", "3")  # not one of the options
     answer("Number: ", "1")  # public

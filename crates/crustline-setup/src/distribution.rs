@@ -13,6 +13,7 @@
 //! id = "org.example.game"
 //! name = "Example Game"
 //! port = 27015
+//! query = false
 //! ```
 //!
 //! The first root of the update repository, `1.root.json`, lies beside it.
@@ -59,6 +60,10 @@ pub struct Game {
     pub name: String,
     /// The port that servers of this game usually have.
     pub port: u16,
+    /// Whether its servers answer the SA-MP query protocol. Then the node asks
+    /// the game for the name and the players instead of the owner.
+    #[serde(default)]
+    pub query: bool,
 }
 
 impl Distribution {

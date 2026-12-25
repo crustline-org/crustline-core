@@ -1,7 +1,7 @@
 //! What only the owner can decide: the settings and the identity of the server.
 
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -12,16 +12,25 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
-use crustline_node::settings::{HostPort, HubSettings, Settings, Visibility, sign_in_listen};
+use crustline_node::query::{Query, Timing};
+use crustline_node::settings::{
+    HostPort, HubSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+};
+use encoding_rs::Encoding;
 use fs_err as fs;
 
 use crate::distribution::Distribution;
+use crate::node::block_on;
 use crate::prompt::Prompt;
+
+/// The usual encodings of game servers that do not use UTF-8.
+const LATIN: &Encoding = encoding_rs::WINDOWS_1252;
+const CYRILLIC: &Encoding = encoding_rs::WINDOWS_1251;
 
 /// Answers given in advance. What is missing is asked on a terminal.
 #[derive(Args, Clone, Debug, Default)]
 pub struct Answers {
-    /// Name of the server, for people
+    /// Name of the server, for people. Not needed if the game can be asked
     #[arg(long)]
     pub name: Option<String>,
     /// Identifier of the game, such as org.example.game
@@ -33,6 +42,14 @@ pub struct Answers {
     /// How many players fit on the server
     #[arg(long)]
     pub max_players: Option<u64>,
+    /// Where the game answers the SA-MP query protocol, such as 127.0.0.1:7777.
+    /// The name and the players then come from there
+    #[arg(long, value_name = "HOST:PORT", conflicts_with = "max_players")]
+    pub query: Option<HostPort>,
+    /// Encoding of the name from the game if it is not UTF-8, for example
+    /// windows-1251 for Cyrillic letters
+    #[arg(long, value_name = "NAME", value_parser = parse_encoding)]
+    pub query_encoding: Option<&'static Encoding>,
     /// Whether the server is listed. Without a terminal, the default is private
     #[arg(long)]
     pub visibility: Option<VisibilityOption>,
@@ -63,22 +80,33 @@ pub fn choose_settings(
     distribution: &Distribution,
     mut prompt: Option<&mut Prompt>,
 ) -> Result<Settings> {
-    let name = match (&answers.name, &mut prompt) {
-        (Some(name), _) => name.clone(),
-        (None, Some(prompt)) => prompt.ask("Name of your server", None)?,
-        (None, None) => return missing("--name"),
-    };
-    let (game, port) = match (&answers.game, &mut prompt) {
-        (Some(game), _) => (game.clone(), usual_port(distribution, game)),
+    let game = match (&answers.game, &mut prompt) {
+        (Some(game), _) => game.clone(),
         (None, Some(prompt)) => choose_game(distribution, prompt)?,
         (None, None) => return missing("--game"),
     };
+    let known = distribution.games.iter().find(|known| known.id == game);
+    let port = known.map(|known| known.port);
     let address = match (&answers.address, &mut prompt) {
         (Some(address), _) => address.clone(),
         (None, Some(prompt)) => choose_address(port, prompt)?,
         (None, None) => return missing("--address"),
     };
+    let can_be_asked = known.is_some_and(|known| known.query) && answers.name.is_none();
+    let query = if can_be_asked || answers.query.is_some() {
+        Some(choose_query(answers, address.port, prompt.as_deref_mut())?)
+    } else {
+        None
+    };
+    let name = match (&answers.name, &mut prompt) {
+        (Some(name), _) => Some(name.clone()),
+        (None, _) if query.is_some() => None,
+        (None, Some(prompt)) => Some(prompt.ask("Name of your server", None)?),
+        (None, None) => return missing("--name"),
+    };
     let max_players = match (answers.max_players, &mut prompt) {
+        // The game says how many there are.
+        _ if query.is_some() => 0,
         (Some(number), _) => number,
         (None, Some(prompt)) => prompt.ask("How many players fit on it", None)?,
         (None, None) => return missing("--max-players"),
@@ -96,8 +124,8 @@ pub fn choose_settings(
         answers.hubs.clone()
     };
     Ok(Settings {
-        name: Some(name),
-        query: None,
+        name,
+        query,
         game,
         address,
         max_players,
@@ -114,23 +142,18 @@ fn missing<T>(option: &str) -> Result<T> {
     anyhow::bail!("{option} is needed, because there is no terminal to ask on")
 }
 
-fn usual_port(distribution: &Distribution, id: &str) -> Option<u16> {
-    let game = distribution.games.iter().find(|game| game.id == id);
-    game.map(|game| game.port)
-}
-
-fn choose_game(distribution: &Distribution, prompt: &mut Prompt) -> Result<(String, Option<u16>)> {
+fn choose_game(distribution: &Distribution, prompt: &mut Prompt) -> Result<String> {
     const QUESTION: &str = "Identifier of the game, such as org.example.game";
     if distribution.games.is_empty() {
-        return Ok((prompt.ask(QUESTION, None)?, None));
+        return prompt.ask(QUESTION, None);
     }
     prompt.say("\nWhich game does it run?")?;
     let names = distribution.games.iter().map(|game| game.name.clone());
     let options: Vec<_> = names.chain(["Another game".into()]).collect();
     let choice = prompt.choose("Number", &options)?;
     match distribution.games.get(choice) {
-        Some(game) => Ok((game.id.clone(), Some(game.port))),
-        None => Ok((prompt.ask(QUESTION, None)?, None)),
+        Some(game) => Ok(game.id.clone()),
+        None => prompt.ask(QUESTION, None),
     }
 }
 
@@ -159,6 +182,76 @@ fn choose_address(port: Option<u16>, prompt: &mut Prompt) -> Result<HostPort> {
         port.ok_or("Please enter a number from 1 to 65535.".into())
     })?;
     Ok(HostPort { host, port })
+}
+
+/// Finds out how to ask the game, by asking it.
+fn choose_query(
+    answers: &Answers,
+    port: u16,
+    prompt: Option<&mut Prompt>,
+) -> Result<QuerySettings> {
+    let local = || HostPort {
+        host: Ipv4Addr::LOCALHOST.to_string(),
+        port,
+    };
+    let mut address = answers.query.clone().unwrap_or_else(local);
+    let Some(prompt) = prompt else {
+        let encoding = answers.query_encoding.unwrap_or(LATIN);
+        return Ok(QuerySettings { address, encoding });
+    };
+    prompt.say("\nThe name and the number of players come from your game server.")?;
+    loop {
+        if let Ok(latin) = ask_name(&address, LATIN)
+            && let Ok(cyrillic) = ask_name(&address, CYRILLIC)
+        {
+            let encoding = match answers.query_encoding {
+                Some(encoding) => encoding,
+                None if latin == cyrillic => {
+                    prompt.say(&format!("It answers: {latin}"))?;
+                    LATIN
+                }
+                None => {
+                    prompt.say("It answers. Which of these is its name?")?;
+                    [LATIN, CYRILLIC][prompt.choose("Number", &[latin, cyrillic])?]
+                }
+            };
+            return Ok(QuerySettings { address, encoding });
+        }
+        prompt.say(&format!(
+            "It does not answer at {address}. Is it running, and does it allow queries?"
+        ))?;
+        let options = [
+            "Try again",
+            "It is at another address",
+            "Go on, I will start it later",
+        ];
+        match prompt.choose("Number", &options.map(String::from))? {
+            0 => {}
+            1 => address = prompt.ask("Address of the game for this machine, HOST:PORT", None)?,
+            _ => break,
+        }
+    }
+    let encoding = match answers.query_encoding {
+        Some(encoding) => encoding,
+        None => {
+            prompt.say("Which letters does the name of the server have?")?;
+            let options = ["Latin", "Cyrillic"].map(String::from);
+            [LATIN, CYRILLIC][prompt.choose("Number", &options)?]
+        }
+    };
+    Ok(QuerySettings { address, encoding })
+}
+
+/// The name of the game server, read in one of the possible encodings.
+fn ask_name(address: &HostPort, encoding: &'static Encoding) -> Result<String> {
+    let query = Query {
+        host: address.host.clone(),
+        port: address.port,
+        name: None,
+        encoding,
+        timing: Timing::default(),
+    };
+    Ok(block_on(query.ask())?.name)
 }
 
 /// The address of this machine for connections to the internet. Nothing is
@@ -310,6 +403,11 @@ mod tests {
             id = "org.example.game"
             name = "Example Game"
             port = 27015
+            [[games]]
+            id = "org.example.asked"
+            name = "Asked Game"
+            port = 7777
+            query = true
             "#,
             "00".repeat(32)
         );
@@ -325,7 +423,7 @@ mod tests {
 
     #[test]
     fn the_questions_lead_to_settings() {
-        let (settings, _) = ask("My server\n1\n198.51.100.7\n\n50\n1\n");
+        let (settings, _) = ask("1\n198.51.100.7\n\nMy server\n50\n1\n");
         let settings = settings.unwrap();
         assert_eq!(settings.name.as_deref(), Some("My server"));
         assert_eq!(settings.game, "org.example.game");
@@ -338,8 +436,8 @@ mod tests {
 
     #[test]
     fn another_game_and_wrong_answers() {
-        let input = "Name\n2\norg.example.other\n\
-                     198.51.100.7:7777\nplay.example.org\n0\n7777\nmany\n9\n2\n";
+        let input = "3\norg.example.other\n\
+                     198.51.100.7:7777\nplay.example.org\n0\n7777\nName\nmany\n9\n2\n";
         let (settings, output) = ask(input);
         let settings = settings.unwrap();
         assert_eq!(settings.game, "org.example.other");
@@ -351,7 +449,7 @@ mod tests {
 
     #[test]
     fn an_input_that_ends_is_an_error() {
-        assert!(ask("Name\n").0.is_err());
+        assert!(ask("1\n").0.is_err());
     }
 
     #[test]
@@ -368,6 +466,73 @@ mod tests {
         answers.name = None;
         let error = choose_settings(&answers, &distribution(), None).unwrap_err();
         assert!(error.to_string().contains("--name"));
+    }
+
+    /// A game that answers with this name. Returns its port.
+    fn start_game(name: &'static [u8]) -> u16 {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut question = [0; 11];
+            while let Ok((_, sender)) = socket.recv_from(&mut question) {
+                let mut answer = question.to_vec();
+                answer.extend([0, 3, 0, 50, 0]);
+                answer.extend((name.len() as u32).to_le_bytes());
+                answer.extend(name);
+                socket.send_to(&answer, sender).unwrap();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_game_that_answers_needs_no_name() {
+        let port = start_game(b"My server");
+        let (settings, output) = ask(&format!("2\n198.51.100.7\n{port}\n1\n"));
+        let settings = settings.unwrap();
+        assert_eq!(settings.name, None);
+        assert_eq!(settings.address.port, port);
+        let query = settings.query.unwrap();
+        assert_eq!(query.address.to_string(), format!("127.0.0.1:{port}"));
+        assert!(output.contains("It answers: My server"), "{output}");
+    }
+
+    #[test]
+    fn the_owner_recognizes_the_encoding() {
+        let port = start_game(b"\xcc\xee\xf1\xea\xe2\xe0");
+        let (settings, output) = ask(&format!("2\n198.51.100.7\n{port}\n2\n1\n"));
+        assert!(output.contains("2. Москва"), "{output}");
+        assert_eq!(settings.unwrap().query.unwrap().encoding, CYRILLIC);
+    }
+
+    #[test]
+    fn a_game_can_be_silent_or_elsewhere() {
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        let port = start_game(b"Elsewhere");
+        let start = format!("2\n198.51.100.7\n{silent_port}\n");
+        let (settings, _) = ask(&format!("{start}2\n127.0.0.1:{port}\n1\n"));
+        assert_eq!(settings.unwrap().query.unwrap().address.port, port);
+        let (settings, _) = ask(&format!("{start}3\n2\n1\n"));
+        let query = settings.unwrap().query.unwrap();
+        assert_eq!(
+            (query.address.port, query.encoding),
+            (silent_port, CYRILLIC)
+        );
+    }
+
+    #[test]
+    fn without_a_terminal_the_game_is_expected_on_this_machine() {
+        let answers = Answers {
+            game: Some("org.example.asked".into()),
+            address: Some("198.51.100.7:7778".parse().unwrap()),
+            ..Answers::default()
+        };
+        let settings = choose_settings(&answers, &distribution(), None).unwrap();
+        assert_eq!(
+            settings.query.unwrap().address.to_string(),
+            "127.0.0.1:7778"
+        );
     }
 
     #[test]
