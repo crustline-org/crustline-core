@@ -153,7 +153,7 @@ async fn only_the_games_asked_for_are_sent() {
         let kinds: Vec<_> = headers.iter().map(|header| header.kind.as_str()).collect();
         assert_eq!(kinds[..4], ["id.delegation"; 4]);
         assert_eq!(kinds[4..], ["server.announce"]);
-        assert_eq!(headers[1].tag, b"chess");
+        assert_eq!(headers[4].tag, b"chess");
     }
 }
 
