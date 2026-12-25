@@ -86,6 +86,7 @@ finish-answer = {
 | 200 | The answer is in the body |
 | 400 | The request is malformed |
 | 403 | The sign-in is refused. The body is a short text for people |
+| 429 | The sender asks too often. The `Retry-After` header says after how many seconds the client may try again |
 | 503 | Too many sign-ins are open. The client may try again later |
 
 ## 3. Signed messages
