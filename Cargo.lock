@@ -304,6 +304,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustline-sync-cost"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crustline-core",
+ "crustline-hub",
+ "ed25519-dalek",
+ "reqwest",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

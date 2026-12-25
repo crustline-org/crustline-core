@@ -1,0 +1,20 @@
+[package]
+name = "crustline-sync-cost"
+description = "Measures the traffic and delay of synchronization between two Hubs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+crustline-core = { path = "../../crates/crustline-core" }
+crustline-hub = { path = "../../crates/crustline-hub" }
+ed25519-dalek = "3.0.0"
+reqwest = { version = "0.13.5", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
