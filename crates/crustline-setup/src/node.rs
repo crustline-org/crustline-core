@@ -7,6 +7,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use crust_updater::trial::on_trial;
 use crust_updater::{Address, Installed, RepoId, Report, SourceStatus, Updater};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::Announcement;
@@ -21,7 +22,9 @@ use semver::Version;
 
 use crate::distribution::Distribution;
 use crate::launch::program_in;
-use crate::owner::{Answers, choose_identity, choose_settings, create_identity, warnings};
+use crate::owner::{
+    Answers, choose_identity, choose_settings, choose_updates, create_identity, warnings,
+};
 use crate::prompt::Prompt;
 use crate::service::{self, State};
 
@@ -55,8 +58,11 @@ impl Installation {
         self.trust(&distribution, &root, repo_id, prompt.as_deref_mut())?;
         let was_running = service::state()? == State::Running;
 
-        println!("\nLooking for the newest version ...");
-        block_on(self.update_files(&distribution, version))?;
+        let is_new = crust_updater::active_program(self.home.path())?.is_none();
+        if is_new {
+            println!("\nLooking for the newest version ...");
+            self.install_files(&distribution, version)?;
+        }
         self.copy_program()?;
         for directory in self.home.writable() {
             fs::create_dir_all(directory)?;
@@ -71,7 +77,12 @@ impl Installation {
         } else {
             check_port(settings.listen)?;
         }
-        self.start_and_report(&settings)
+        self.start_and_report(&settings)?;
+        if !is_new {
+            println!("\nLooking for the newest version ...");
+            self.update(version)?;
+        }
+        service::register_updates(&self.home)
     }
 
     /// Makes identity and settings without a service, for a container.
@@ -90,6 +101,10 @@ impl Installation {
             fs::create_dir_all(directory)?;
         }
         self.decide(&distribution, answers, prompt)?;
+        println!(
+            "\nUpdates are never installed in a container. Look for them with `update --check`,"
+        );
+        println!("and replace the image when there is one.");
         println!("\nThe node is ready. Start it now.");
         Ok(())
     }
@@ -103,10 +118,10 @@ impl Installation {
         prompt: Option<&mut Prompt>,
     ) -> Result<()> {
         let repo_id = distribution.repo_id()?;
-        let installed = match Updater::open(self.home.path(), Vec::new()) {
-            Ok(updater) => Some(updater.repo_id()?),
-            Err(crust_updater::Error::NotInitialized(_)) => None,
-            Err(error) => return Err(error.into()),
+        let installed = if self.home.trusted_root().exists() {
+            Some(self.open_updater(Vec::new())?.repo_id()?)
+        } else {
+            None
         };
         if let Some(installed) = installed {
             ensure!(
@@ -146,13 +161,20 @@ impl Installation {
         mut prompt: Option<&mut Prompt>,
     ) -> Result<Settings> {
         let path = self.home.settings();
-        let settings = if path.exists() {
+        let is_new = !path.exists();
+        let mut settings = if path.exists() {
             println!("\nKeeping the settings in {}", path.display());
             Settings::load(&path)?
         } else {
             println!();
             choose_settings(answers, distribution, prompt.as_deref_mut())?
         };
+        let has_answer = prompt.is_some() || answers.critical_policy.is_some();
+        if self.fixed.is_none() && settings.update.is_none() && (is_new || has_answer) {
+            let sees_players = settings.query.is_some();
+            let update = choose_updates(answers, sees_players, prompt.as_deref_mut())?;
+            settings.update = Some(update);
+        }
         for warning in warnings(&settings) {
             println!("\nWarning: {warning}");
         }
@@ -193,7 +215,7 @@ impl Installation {
     }
 
     /// Hubs and file servers that may have updates.
-    fn updater(&self, distribution: &Distribution) -> Result<Updater> {
+    pub fn updater(&self, distribution: &Distribution) -> Result<Updater> {
         let network = distribution.network()?;
         let mut hubs = distribution.hubs.clone();
         if let Ok(settings) = Settings::load(&self.home.settings()) {
@@ -208,45 +230,40 @@ impl Installation {
         }
         sources.extend(distribution.sources.iter().cloned().map(Address::from));
         ensure!(!sources.is_empty(), "no source of updates is known");
-        Ok(Updater::open(self.home.path(), sources)?)
+        self.open_updater(sources)
     }
 
-    async fn update_files(
-        &self,
-        distribution: &Distribution,
-        version: Option<&Version>,
-    ) -> Result<bool> {
+    /// Waits for another updater that is only looking for updates.
+    fn open_updater(&self, sources: Vec<Address>) -> Result<Updater> {
+        let root = self.home.path();
+        let start = Instant::now();
+        loop {
+            match Updater::open(root, sources.clone()) {
+                Err(crust_updater::Error::Busy(_)) if start.elapsed() < PATIENCE => {
+                    if let Some(version) = on_trial(root)? {
+                        bail!(
+                            "version {version} is still on trial, which takes some minutes; see\n\
+                             `crustline-setup status`"
+                        );
+                    }
+                    sleep(Duration::from_millis(500));
+                }
+                result => return Ok(result?),
+            }
+        }
+    }
+
+    /// Installs the first version. There is no service yet that could be watched.
+    fn install_files(&self, distribution: &Distribution, version: Option<&Version>) -> Result<()> {
         let updater = self.updater(distribution)?;
-        let report = updater.check(Timestamp::now()).await?;
-        print_problems(&report);
-        Ok(match updater.install(&report, version).await? {
-            Installed::New(version) => {
-                println!("Installed version {version}");
-                true
-            }
-            Installed::AlreadyCurrent(version) => {
-                println!("Version {version} is already installed");
-                false
-            }
+        block_on(async {
+            let report = updater.check(Timestamp::now()).await?;
+            print_problems(&report);
+            let (Installed::New(version) | Installed::AlreadyCurrent(version)) =
+                updater.install(&report, version).await?;
+            println!("Installed version {version}");
+            Ok(())
         })
-    }
-
-    pub fn update(&self, version: Option<&Version>) -> Result<()> {
-        ensure!(
-            self.fixed.is_none(),
-            "the node is part of this image; replace the image instead"
-        );
-        service::check_system(self.home.path())?;
-        let distribution = Distribution::load(&self.home)?;
-        if !block_on(self.update_files(&distribution, version))? {
-            return Ok(());
-        }
-        if service::state()? != State::Running {
-            println!("The node was not running and stays stopped.");
-            return Ok(());
-        }
-        service::stop()?;
-        self.start_and_report(&Settings::load(&self.home.settings())?)
     }
 
     /// Shows whether there is a newer version, and installs nothing.
@@ -259,6 +276,9 @@ impl Installation {
         match (report.releases.first(), installed) {
             (Some(newest), Some(installed)) if newest.version <= installed => {
                 println!("Version {installed} is the newest");
+            }
+            (Some(newest), Some(_)) if updater.unfit()?.contains_key(&newest.version) => {
+                println!("{}", did_not_work(&newest.version));
             }
             (Some(newest), Some(installed)) => println!(
                 "Version {} is available, {installed} is installed",
@@ -318,6 +338,7 @@ impl Installation {
                 State::NotInstalled => "not installed",
             };
             println!("Service:    {state}");
+            self.print_updates(settings.update.as_ref())?;
         }
         let name = settings.name.as_deref();
         println!("Server:     {}", name.unwrap_or("named by the game"));
@@ -350,7 +371,7 @@ impl Installation {
     }
 
     /// Starts the node and waits until it can be found, or says why not.
-    fn start_and_report(&self, settings: &Settings) -> Result<()> {
+    pub fn start_and_report(&self, settings: &Settings) -> Result<()> {
         service::start()?;
         let start = Instant::now();
         while start.elapsed() < TRIAL {
@@ -505,6 +526,13 @@ async fn listing(
     results
 }
 
+pub fn did_not_work(version: &Version) -> String {
+    format!(
+        "Version {version} did not work here before. To try it again, run\n\
+         `crustline-setup update --version {version}`"
+    )
+}
+
 fn describe(distribution: &Distribution) -> String {
     if distribution.test {
         format!("{} (TEST KEYS)", distribution.name)
@@ -520,7 +548,7 @@ fn introduce(distribution: &Distribution) {
     }
 }
 
-fn print_problems(report: &Report) {
+pub fn print_problems(report: &Report) {
     for (address, status) in &report.sources {
         if *status != SourceStatus::Current {
             println!("  {address}: {status}");

@@ -1,4 +1,4 @@
-"""Makes everything that check.py needs: a test network, two releases, installers.
+"""Makes everything that check.py needs: a test network, releases, installers.
 
     uv run --project release python packaging/tests/prepare.py WORK_DIRECTORY [--image]
 
@@ -93,6 +93,7 @@ def main():
         f"""\
 name = "Installation test"
 test = true
+trial_seconds = 15
 network = "{NETWORK}"
 repo_id = "{hashlib.sha256(root).hexdigest()}"
 hubs = ["https://127.0.0.1:{HUB_PORT}#{hub_id}"]
@@ -122,12 +123,17 @@ port = 27015
         (image,) = (work / "site/install").glob("*.tar")
         artifacts["docker-x86_64"] = image
     repository.release("1.0.0", artifacts)
-    first = work / "first-release"
-    shutil.copytree(repository.directory, first)
-    repository.release("1.1.0", {machine: programs / ("crustd" + SUFFIX)})
-    # The test begins with the first release and publishes the second one later.
-    repository.directory.rename(work / "second-release")
-    first.rename(repository.directory)
+    # What the repository looks like after each release, for the test to publish.
+    releases = work / "releases"
+    shutil.copytree(repository.directory, releases / "1.0.0")
+    working = programs / ("crustd" + SUFFIX)
+    # Ends at once, because it does not know the options of the node.
+    broken = programs / ("crustline" + SUFFIX)
+    for version, program in {"1.1.0": working, "1.2.0": broken, "1.3.0": working}.items():
+        repository.release(version, {machine: program})
+        shutil.copytree(repository.directory, releases / version)
+    shutil.rmtree(repository.directory)
+    shutil.copytree(releases / "1.0.0", repository.directory)
 
 
 if __name__ == "__main__":

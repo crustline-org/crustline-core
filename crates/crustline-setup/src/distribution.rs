@@ -19,6 +19,7 @@
 //! The first root of the update repository, `1.root.json`, lies beside it.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use crust_updater::RepoId;
@@ -42,6 +43,10 @@ pub struct Distribution {
     pub test: bool,
     network: String,
     repo_id: String,
+    /// Watches a new version for this long instead of ten minutes. Only a test
+    /// distribution can say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trial_seconds: Option<u64>,
     /// Hubs that new servers are published to. They are also asked for updates.
     #[serde(default, with = "hub_addresses")]
     pub hubs: Vec<HubAddress>,
@@ -99,6 +104,12 @@ impl Distribution {
         self.repo_id
             .parse()
             .context("the distribution has an invalid RepoID")
+    }
+
+    /// How long a new version has to work before it stays.
+    pub fn trial(&self) -> Duration {
+        let seconds = self.trial_seconds.filter(|_| self.test);
+        Duration::from_secs(seconds.unwrap_or(600))
     }
 
     pub fn network(&self) -> Result<Network> {

@@ -13,6 +13,11 @@ const NAME: &str = "crustline";
 /// The account that the node runs under.
 const USER: &str = "crustline";
 const UNIT: &str = "/etc/systemd/system/crustline.service";
+/// Looks for updates, installs them, and watches how they do.
+const UPDATE: &str = "crustline-update.service";
+const UPDATE_UNIT: &str = "/etc/systemd/system/crustline-update.service";
+const TIMER: &str = "crustline-update.timer";
+const TIMER_UNIT: &str = "/etc/systemd/system/crustline-update.timer";
 const COMMAND: &str = "/usr/local/bin/crustline-setup";
 
 pub const DEFAULT_ROOT: &str = "/opt/crustline";
@@ -105,6 +110,78 @@ fn unit(home: &Home) -> String {
     )
 }
 
+/// Starts looking for updates, now and from then on.
+pub fn register_updates(home: &Home) -> Result<()> {
+    // Not a "oneshot" service, because old versions of systemd do not restart
+    // those. An interrupted update has to go on even if the machine does.
+    let unit = format!(
+        "[Unit]\n\
+         Description=Update of the Crustline node\n\
+         Wants=network-online.target\n\
+         After=network-online.target\n\
+         \n\
+         [Service]\n\
+         ExecStart={program} --root {root} update --scheduled\n\
+         Restart=on-abnormal\n\
+         RestartSec=30\n\
+         LockPersonality=yes\n\
+         NoNewPrivileges=yes\n\
+         PrivateDevices=yes\n\
+         PrivateTmp=yes\n\
+         ProtectControlGroups=yes\n\
+         ProtectHome=yes\n\
+         ProtectKernelModules=yes\n\
+         ProtectKernelTunables=yes\n\
+         ProtectSystem=strict\n\
+         ReadWritePaths={root}\n\
+         RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n\
+         RestrictNamespaces=yes\n",
+        program = program_in(home).display(),
+        root = home.path().display(),
+    );
+    fs::write(UPDATE_UNIT, unit)?;
+    fs::write(
+        TIMER_UNIT,
+        "[Unit]\n\
+         Description=Regular updates of the Crustline node\n\
+         \n\
+         [Timer]\n\
+         OnBootSec=1min\n\
+         OnUnitInactiveSec=30min\n\
+         RandomizedDelaySec=5min\n\
+         \n\
+         [Install]\n\
+         WantedBy=timers.target\n",
+    )?;
+    call("systemctl", &["daemon-reload"])?;
+    call("systemctl", &["enable", "--now", TIMER]).map(drop)
+}
+
+/// Looks for updates now, or goes on with one that is not finished.
+pub fn start_update() -> Result<()> {
+    call("systemctl", &["start", "--no-block", UPDATE]).map(drop)
+}
+
+/// Interrupts an update. It goes on with the next start.
+pub fn stop_update() -> Result<()> {
+    if Path::new(UPDATE_UNIT).exists() {
+        call("systemctl", &["stop", UPDATE])?;
+    }
+    Ok(())
+}
+
+fn unregister_updates() -> Result<()> {
+    if Path::new(TIMER_UNIT).exists() {
+        call("systemctl", &["disable", "--now", TIMER])?;
+        fs::remove_file(TIMER_UNIT)?;
+    }
+    stop_update()?;
+    if Path::new(UPDATE_UNIT).exists() {
+        fs::remove_file(UPDATE_UNIT)?;
+    }
+    Ok(())
+}
+
 /// Gives the service its directories and nobody else access to them.
 pub fn secure(home: &Home) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -148,6 +225,7 @@ pub fn state() -> Result<State> {
 
 /// Removes the service, but no files of the installation.
 pub fn unregister(_: &Home) -> Result<()> {
+    unregister_updates()?;
     if state()? != State::NotInstalled {
         call("systemctl", &["disable", "--now", NAME])?;
         fs::remove_file(UNIT)?;

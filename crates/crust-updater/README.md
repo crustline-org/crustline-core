@@ -3,7 +3,7 @@
 Finds, verifies and installs signed Crustline releases. Releases are made with [`crust-release`](../../release/README.md).
 
 > [!WARNING]
-> **Proof of concept.** It replaces the installed version on command. There is no update policy, database migration, installation journal or automatic rollback yet.
+> **Proof of concept.** There is no database migration yet. Every version has to work with the data of the next one.
 
 ## What it trusts
 
@@ -43,10 +43,35 @@ Hubs are asked first. Obtain the RepoID independently of the root file, because 
 ```text
 /opt/crustline/
 ├── releases/1.0.0/crustd   one directory per version
-├── state/active            the version to run
+├── state/active.0, active.1   the version to run, and the one before it
+├── state/update.journal    an update that is not finished
+├── state/unfit             versions that did not work here
 ├── state/min-secure-version
 └── trust/                  the first root and the latest verified metadata
 ```
+
+## Trial
+
+The program above installs a version without looking further. A caller that also controls the service can use [`trial`](src/trial.rs):
+
+```mermaid
+stateDiagram-v2
+    [*] --> Stopping: the release is unpacked
+    Stopping --> Watching: switched and started
+    Watching --> [*]: it has worked for 10 minutes
+    Watching --> Returning: it has failed 3 times
+    Returning --> [*]: the version before runs again
+```
+
+- A failure is a start that takes longer than 30 seconds, a node that stops answering, or an interruption of the trial.
+- Every step is in the journal before it is taken. After a power failure, `resume` finishes or undoes the update.
+- Two records of the active version take turns, so an interrupted write never damages the one in effect.
+- A failed version is remembered and not offered again. The one before always stays on disk.
+- The way back is also taken if the version before is below the minimum secure version, because a stopped node is worse.
+
+The tests interrupt an update at every single step, and again during its repair. They cover interrupted programs, but not a disk that loses data it has confirmed.
+
+Compared with [section 9 of the plan](../../docs/plan/09-updates.md), these parts are missing: data generations and the change journal, which the first migration of a database will need, staged rollout, direct transitions only from certain versions, and offline installation.
 
 ## The TUF library
 

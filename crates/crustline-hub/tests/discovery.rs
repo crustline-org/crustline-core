@@ -4,6 +4,7 @@ mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use common::Server;
@@ -39,16 +40,27 @@ struct Running {
     task: JoinHandle<anyhow::Result<()>>,
 }
 
+/// A port that stays free until its Hub starts. The system would choose one from
+/// the range that it also uses for outgoing connections, and could take it back.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 impl Place {
     fn new(phrase: u8) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let entropy = Entropy::new([phrase; 32]);
         let path = dir.path().join("hub.identity");
         let identity = LocalIdentity::create(&path, NET, &entropy, system_clock()).unwrap();
-        let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         Self {
             dir,
-            port: probe.local_addr().unwrap().port(),
+            port: free_port(),
             id: identity.id(),
         }
     }
