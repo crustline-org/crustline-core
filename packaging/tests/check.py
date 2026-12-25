@@ -244,6 +244,7 @@ def check_automatic_updates(work, first_id):
         finally:
             update.kill()
             update.wait()
+            print((work / "interrupted.log").read_text())
     check("on trial" in setup("status"), "the update is interrupted")
     setup("update", "--scheduled")
     status = setup("status")
