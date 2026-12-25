@@ -1,0 +1,16 @@
+[package]
+name = "crustline-differential"
+description = "Prints the verdicts of the reference implementation, for comparison with another one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+crustline-core = { path = "../../crates/crustline-core" }
+hex = "0.4.3"
