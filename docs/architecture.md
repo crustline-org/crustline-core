@@ -138,7 +138,7 @@ Hubs pull changes from each other. Every record received this way passes the sam
 
 1. **Change log.** A Hub reads its neighbor's log from the last known position. The log lists record headers, and the Hub requests only the records it lacks.
 2. **Digest comparison.** For long-lived records, Hubs compare digests of their contents and exchange the parts that differ. They do this periodically and whenever the position is no longer valid.
-3. **Header list.** For short-lived announcements, a Hub that has lost its position requests a list of current headers instead. Announcements are not compared regularly, because they are replaced every few minutes. This is conditional until a [proof-of-concept check](technology.md#what-the-proof-of-concept-has-to-check) confirms it.
+3. **Header list.** For short-lived announcements, a Hub that has lost its position requests a list of current headers instead. Announcements are not compared regularly: the change log delivers them, and a Hub asks again for any header it could not accept at first. In a [measurement on three real Hubs](plan/04-synchronization.md#48-synchronization-mechanisms), no current record was lost without such a comparison.
 
 The rules a Hub applies fall into three classes:
 

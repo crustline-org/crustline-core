@@ -200,11 +200,11 @@ Without `log_id`, after a neighbor was restored from a copy the receiver would c
 | Records | After `cursor_reset` | Regularly |
 |---|---|---|
 | Long-lived: identity, profiles, Hub announcements, statements, lists | Digest comparison | Digest comparison. On a mismatch, "key, hash" pairs are transferred first, then the missing records |
-| Short-lived: server announcements with a 15-minute lifetime | One-time list of headers (`sync/heads`) | **Conditionally, until the second half of check K-6:** no regular comparison by buckets. Delivery is ensured by the log and the postponed headers (step 6), not by the server's next publication |
+| Short-lived: server announcements with a 15-minute lifetime | One-time list of headers (`sync/heads`) | No regular comparison. Delivery is ensured by the log and the postponed headers (step 6), not by the server's next publication. **Final after check K-6**, only together with step 6 and the rule on cursors in [4.10](#410-recovery) |
 
 Reason for the second row: live announcements change constantly, their buckets differ almost always, and the comparison turns into a constant transfer (`tech/02-networking.md`, 5.1). The tombstone of an announcement is passed on through the log, like any version.
 
-**Status of the second row.** Approved conditionally. Until check K-6, the reference implementation keeps an option to enable regular comparison of announcements through a parameter. The rule becomes final if K-6 shows convergence after a break and compliance with the properties in [4.9](#49-convergence-and-acceptable-divergence), and the extended model (below) finds no violations. What is already known: properties P1 and P2 ([4.9a](#49a-checking-the-properties-on-adversarial-histories)) do not depend on the delivery mechanism, because the model allows arbitrary delivery. Only liveness, that is, the time a record takes to arrive, depends on the mechanism. The model in [4.9a](#49a-checking-the-properties-on-adversarial-histories) contains no log and no cursors.
+**Status of the second row.** Revision 2.2 first approved it conditionally. The condition was that K-6 shows convergence after a break and compliance with the properties in [4.9](#49-convergence-and-acceptable-divergence), and that the extended model finds no violations. Both conditions are met, the results are below, and the row is final. The Hub has no parameter for regular comparison of announcements. The measurement can be repeated with the measurement tool in the repository of the reference implementation: the tool causes the comparison from outside by removing the cursor from the log request once every 10 minutes, after which the neighbor answers with a reset and the Hub compares all headers. What was known in advance: properties P1 and P2 ([4.9a](#49a-checking-the-properties-on-adversarial-histories)) do not depend on the delivery mechanism; only liveness, that is, the time a record takes to arrive, depends on it. The model in [4.9a](#49a-checking-the-properties-on-adversarial-histories) contains no log and no cursors.
 
 **The first half of K-6: the extended model.** It was done separately, in the repository of the reference implementation (directory `model/`, described in its README). The result is given from the report of the model's authors and was not rechecked while preparing this document:
 
@@ -216,7 +216,21 @@ Reason for the second row: live announcements change constantly, their buckets d
 
 Conclusion: regular comparison of announcements can be dropped **only together with** step 6 and the rule on cursors in [4.10](#410-recovery). Both rules have been added to the plan as mandatory. Regardless of the comparison, the model showed two more errors in the text: a newer version hid the `equivocated` mark, and the choice of the stored evidence pair was not deterministic. They have been corrected in [4.4](#44-duplicates-and-sequence-conflicts) and in step 1.
 
-The row remains conditional: the second half of K-6, a measurement on 10,000 records in the PoC, has not been done. A temporary refusal under policy loses a record in the same way as `future_ts`. The server's next publication cannot be relied on here: a tombstone may have no next publication. Step 6 has therefore been extended to such refusals.
+**The second half of K-6: a measurement on real Hubs.** The result is given from the report of those who carried it out (the description of the measurement tool in the repository of the reference implementation) and was not rechecked in this document. Two chains of three Hubs, the same 76,180 records from 10,000 servers in real time, a delay of 100 ms per link, a 10-minute break between the second and the third Hub, then a crash of the third.
+
+| Measure | Log only | Log and regular comparison |
+|---|---|---|
+| Traffic per link per minute | 727 kB | 943 kB |
+| Delay to a neighbor, median and longest | 27.8 s and 56.8 s | 28.5 s and 75.4 s |
+| Delay across two links, median and longest | 58.2 s and 97.4 s | 57.9 s and 113.1 s |
+| Everything missed was received after the break | in 72.0 s | in 73.8 s |
+| Everything missed was received after the crash | in 60.9 s | in 61.1 s |
+
+In both chains the Hubs arrived at the same records, no current record was lost, the revocations and new delegations made during the break arrived, every Hub has the evidence of all 100 contradictions, and no Hub went back to an older version.
+
+Limitations of the measurement: one run, one machine, three Hubs, synchronized clocks. The comparison listed all headers instead of digests, so its cost is an upper estimate. Digests for long-lived records are not implemented in the Hub and were not measured: comparing those records remains mandatory under the first row of the table and is checked in slice V2. The main run was done before storage scopes were introduced; a short run with scopes also converged.
+
+A temporary refusal under policy loses a record in the same way as `future_ts`. The server's next publication cannot be relied on here: a tombstone may have no next publication. Step 6 has therefore been extended to such refusals.
 
 **Check of the accepted wording.** After the rules were added, the model's authors compared the text of this section and of section [4.4](#44-duplicates-and-sequence-conflicts) with the model and found six inaccuracies, all of which have been corrected. The result is from the authors' report (the section on the accepted wording in the model's README), with 100,000 histories per variant, and was not rechecked in this document:
 

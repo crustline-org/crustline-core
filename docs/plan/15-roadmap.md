@@ -73,7 +73,7 @@ K-5 can be started at any time: it needs test files and a simple server, not a f
 |---|---|
 | Experiments E1–E10 and checks K-1…K-4, K-5a and K-8 passed. Checks K-6 and K-7 were carried out and their result was applied according to the rows below | The report is attached to gate P0 |
 | Check K-1 failed | The language decision is revisited before continuing |
-| Check K-6 was carried out with a negative result | An acceptable outcome. Regular comparison of announcements stays enabled and the conditional row in [4.8](04-synchronization.md#48-synchronization-mechanisms) is replaced. This does not stop the PoC |
+| Check K-6 | **Carried out with a positive result** ([4.8](04-synchronization.md#48-synchronization-mechanisms)). Regular comparison of announcements is not used; step 6 and the rule on cursors in [4.10](04-synchronization.md#410-recovery) are mandatory. Repeating the measurement on several machines is part of the MVP gate, "Convergence on real processes" |
 | Check K-7 for Windows was carried out with a negative result | An acceptable outcome. The fallback build method from `tech/00-recommendation.md`, 2.1, is used. The signature threshold for the Windows build is considered unconfirmed until the check is repeated. For Linux, K-7 must pass |
 | An experiment failed because of an error in the PoC code | Fix and repeat |
 | An experiment failed because of a design decision | The corresponding section of the plan is revised before P0 is closed. The MVP is not started on the basis of an unverified decision |

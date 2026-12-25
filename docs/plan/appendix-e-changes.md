@@ -78,7 +78,7 @@ Revision 2.1 is kept unchanged in the file `ARCHITECTURE_PLAN.rev2.1.md`. The ta
 | ServerID | From the inception with the signature | From the content of the inception without the signature. HKDF from the entropy of the phrase |
 | Transport | QUIC and HTTP/3, HTTP/2 as the fallback | HTTP/2 over TCP is mandatory, HTTP/3 is the second path |
 | Synchronization change log | Served records | Serves headers, bodies are requested by hash |
-| Comparison of announcements | By buckets, regularly | Conditional: only a header list after a cursor reset |
+| Comparison of announcements | By buckets, regularly | Only a header list after a cursor reset. Delivery by the log and the postponed headers |
 | `log_id` | New on recovery | Also after an unclean shutdown |
 | Hub database | One file | Two files, batched writing of announcements |
 | Release type | By role | By the file path assigned to the role |
