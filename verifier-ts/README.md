@@ -40,7 +40,9 @@ node src/cli.ts --net 0102030405060708 --now 1800000000000 < records.txt
 | [`src/record.ts`](src/record.ts) | CRUST-1, sections 3 and 6, and steps 1 to 5 of section 7 |
 | [`src/ed25519.ts`](src/ed25519.ts) | CRUST-1, section 4, by libsodium |
 | [`src/identity.ts`](src/identity.ts) | CRUST-2, sections 1 to 3: phrase, keys, inception, ServerID |
-| [`src/verifier.ts`](src/verifier.ts) | CRUST-1, section 7, from step 6, and CRUST-2, sections 3 to 5 |
+| [`src/verifier.ts`](src/verifier.ts) | CRUST-1, section 7, from step 6, CRUST-2, sections 3 to 5, and `workingKey` for CRUST-5, section 4 |
+
+`workingKey` was added for the [second client](../client-ts/README.md) by an author who knew the Rust code. Everything else was written without it.
 
 ## Choices the specification leaves open
 

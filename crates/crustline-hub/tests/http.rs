@@ -158,6 +158,7 @@ async fn info_reports_network_time_and_limits() {
             (1, Value::Uint(now)),
             (2, Value::Uint(64)),
             (3, Value::text("ok")),
+            (4, Value::Null),
         ])
     };
     assert_eq!(

@@ -7,6 +7,7 @@ on:
       - crates/crust-mirror/**
       - crates/crust-updater/**
       - crates/crustline-hub/**
+      - crates/crustline-net/**
       - release/**
       - Cargo.lock
       - .github/workflows/updater.yml
@@ -16,6 +17,7 @@ on:
       - crates/crust-mirror/**
       - crates/crust-updater/**
       - crates/crustline-hub/**
+      - crates/crustline-net/**
       - release/**
       - Cargo.lock
       - .github/workflows/updater.yml

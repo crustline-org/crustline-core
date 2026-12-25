@@ -449,7 +449,10 @@ dependencies = [
 name = "crust-updater"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "clap",
+ "crustline-core",
+ "crustline-net",
  "fs-err",
  "hex",
  "jiff",
@@ -544,6 +547,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
 ]
 
 [[package]]

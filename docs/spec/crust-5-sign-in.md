@@ -1,0 +1,189 @@
+# CRUST-5: Node endpoint, sign-in
+
+| | |
+|---|---|
+| **Status** | Draft 1. Any part may change until the proof of concept is complete |
+| **Covers** | The connection to a node, the proof of the node's identity, the sign-in of a player |
+| **Does not cover yet** | Direct queries, tokens for the game, ping, HTTP/3, bans |
+| **Depends on** | [CRUST-1](crust-1-records.md) and [CRUST-2](crust-2-identity.md), including their notation |
+| **Test vectors** | [`vectors/join.json`](vectors/README.md#joinjson) |
+
+A player connects directly to the node of a game server. No certificate authority and no Hub takes part. The node proves with its working key that the certificate of this connection is its own. Then the player signs the same values with a key that only this server sees.
+
+```mermaid
+sequenceDiagram
+    participant P as Player
+    participant N as Node
+    P->>N: TLS 1.3 handshake
+    N-->>P: self-signed certificate
+    P->>N: begin: client nonce
+    N-->>P: server nonce, expiry, identity records, node's signature
+    Note over P: Verify the records and the signature<br/>against the certificate of this connection
+    P->>N: finish: server nonce, player key, player's signature
+    N-->>P: accepted
+```
+
+## 1. Connection
+
+- The node listens on TCP. The connection uses TLS 1.3 and HTTP/2, negotiated by ALPN as `h2`. A client MUST refuse older versions of TLS.
+- The certificate MAY be self-signed. Names, dates and issuer in it have no meaning, and a client MUST NOT refuse a connection because of them.
+- The client MUST still verify the TLS handshake itself, including the signature in `CertificateVerify`. It shows that the other end possesses the key of the certificate. Without it, anyone could present a copy of the node's certificate.
+- The client MUST take the certificate from the connection on which it sends the requests, and MUST send `begin` and `finish` on that same connection. The proof does not cover any other connection.
+- The client MUST NOT send early data (0-RTT).
+
+The **channel** of a connection identifies the key of its certificate:
+
+```text
+channel = SHA-256(SubjectPublicKeyInfo)
+```
+
+The input is the complete DER encoding of the field `subjectPublicKeyInfo` ([RFC 5280, section 4.1](https://www.rfc-editor.org/rfc/rfc5280#section-4.1)), including its tag and length, exactly as it appears in the certificate. It is not decoded and encoded again, because that can change the bytes. If there are several certificates, the first one counts, which is the one of the node.
+
+Each side takes the channel from its own end of the connection. It is never sent.
+
+## 2. Requests
+
+Both requests are `POST` with the content type `application/cbor`. Bodies follow the CBOR profile of CRUST-1, section 2. The host name in the request has no meaning.
+
+```cddl
+begin-request = [
+  client_nonce  : bytes .size 32,
+]
+
+begin-answer = {
+  0 => bytes .size 32,       ; server_nonce
+  1 => uint,                 ; expires, Unix milliseconds
+  2 => [* bytes],            ; identity: records of the node, each in the wire form of CRUST-1
+  3 => bytes .size 64,       ; node_signature
+  * uint => any              ; unknown fields, keys 4 and above
+}
+
+finish-request = [
+  server_nonce     : bytes .size 32,
+  player           : bytes .size 32,    ; public key of the player
+  player_signature : bytes .size 64,
+]
+
+finish-answer = {
+  0 => bool,                 ; is_new: the player signs in here for the first time
+  1 => [* bytes .size 32],   ; present: players in the test room
+  * uint => any              ; unknown fields, keys 2 and above
+}
+```
+
+| Request | Path |
+|---|---|
+| `begin` | `/crustline/v1/join/begin` |
+| `finish` | `/crustline/v1/join/finish` |
+
+- Nonces MUST come from a cryptographically secure random generator and MUST NOT be used twice.
+- A request body is at most 1024 bytes long. A client MUST limit how much of an answer it reads. 64 KiB is enough for every answer of this draft.
+- Unknown fields of an answer are ignored. No signature covers them, so a client MUST NOT base a security decision on them.
+- `present` belongs to the test room of the proof of concept and will disappear.
+
+| Status | Meaning |
+|---|---|
+| 200 | The answer is in the body |
+| 400 | The request is malformed |
+| 403 | The sign-in is refused. The body is a short text for people |
+| 429 | The sender asks too often. The `Retry-After` header says after how many seconds the client may try again |
+| 503 | Too many sign-ins are open. The client may try again later |
+
+## 3. Signed messages
+
+Both sides sign the same values, called an **attempt**:
+
+```cddl
+attempt = {
+  0 => bytes .size 8,        ; net: network identifier
+  1 => bytes .size 32,       ; server: the ServerID
+  2 => bytes .size 32,       ; client_nonce
+  3 => bytes .size 32,       ; server_nonce
+  4 => bytes .size 32,       ; channel
+  5 => uint,                 ; expires
+  6 => bytes .size 32 / null ; player: null in the message of the node
+}
+```
+
+```text
+node_signature   = Ed25519-Sign(working key, "crustline/v1/endpoint\0" || SHA-256(attempt with player = null))
+player_signature = Ed25519-Sign(player key,  "crustline/v1/join\0"     || SHA-256(attempt with player = public key))
+```
+
+`attempt` stands for its encoding in the CBOR profile. It is never sent: each side builds it from what it knows itself. The client uses the ServerID and the network it wants to reach, its own nonce and its own channel. It takes only `server_nonce` and `expires` from the answer.
+
+Signatures are verified under the strict rule of CRUST-1, section 4.
+
+## 4. Verifying the node
+
+The client knows the ServerID from an invitation, a saved server or a Hub. It may also know identity records of the server from the same sources. After `begin`, it proceeds in this order and MUST NOT send `finish` if any step fails.
+
+**Step 1.** Start a verifier for the network without any identity. Process the records known before, in the order inception, then delegations. Ignore their result codes, since some may have expired.
+
+**Step 2.** Process the records in `identity`, in the order given. The first result other than `ok` ends the sign-in with that code.
+
+**Step 3.** Find the key of the slot `node` of the wanted ServerID. The first failure ends the sign-in:
+
+| Check | Result code |
+|---|---|
+| A delegation for the slot is known | `bad_chain` |
+| The slot is not disputed | `disputed` |
+| `not_before × 1000 ≤ now + DELTA` | `future_ts` |
+| `now ≤ not_after × 1000` | `expired` |
+| The slot is not revoked, and the delegation contains the capability `endpoint` | `bad_chain` |
+| The key uses algorithm `0x01` | `unsupported_version` |
+
+**Step 4.** Verify `node_signature` with this key over the attempt.
+
+Records known before matter in step 1. They let the client refuse a thief who still has a key that the owner has replaced: the delegation of the thief is `stale`.
+
+> [!IMPORTANT]
+> A failure in step 4 with valid records means that somebody may be relaying the connection. The client MUST NOT offer the player a way to continue.
+
+## 5. The player's key
+
+Each server sees a different key, so that servers cannot tell that two keys belong to one player.
+
+```text
+player_seed = HKDF(IKM = secret, salt = empty, info = "crustline/pid/v1" || ServerID, L = 32)
+```
+
+- `secret` is the account secret of the player: 32 bytes, shown as a phrase as in CRUST-2, section 1.
+- The label is ASCII, with **no** zero byte at the end.
+- `player_seed` is an Ed25519 private key in the sense of RFC 8032, section 5.1.5.
+
+This section moves to CRUST-6 when that document is written.
+
+## 6. What the node does
+
+**On `begin`,** the node creates `server_nonce`, sets `expires` to its current time plus 30 seconds, signs and remembers the attempt.
+
+**On `finish`,** the node:
+
+1. finds the attempt by `server_nonce` and forgets it, whatever the result of the next steps is, so that an attempt counts only once;
+2. refuses if there was none, or if its own time is not before `expires`;
+3. verifies `player_signature` with `player` over the attempt it remembered.
+
+The client does not compare `expires` with its own clock, because the two clocks may differ.
+
+## 7. What the sign-in protects against
+
+| Attack | Why it fails |
+|---|---|
+| An intermediary uses its own certificate and forwards everything | The node signed another channel. Step 4 fails |
+| An intermediary presents a copy of the node's certificate | It lacks the key. The TLS handshake fails |
+| Another server answers at the address | Its records do not lead to the wanted ServerID. Step 3 fails |
+| A server passes the player's signature on to another server | The ServerID and the channel differ |
+| Somebody repeats a recorded `finish` | The attempt is used up, and a new one has another nonce |
+| A thief uses a working key that has been replaced | Refused if the client knows the newer delegation. Otherwise it works until the old delegation expires |
+
+It does not hide which server the player connects to, and it does not protect a player whose secret was stolen.
+
+## 8. Open points
+
+| Point | Choice in this draft |
+|---|---|
+| Reasons for a refusal | Free text. Codes are needed for bans and closed servers |
+| Algorithm of the player's key | Ed25519 without an algorithm byte, unlike CRUST-1, section 5 |
+| Several addresses | The client tries them in the order of `server.announce`. The details belong to the description of that record |
+| Lifetime of 30 seconds | Estimate |

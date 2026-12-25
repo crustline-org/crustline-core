@@ -9,7 +9,7 @@ use common::{DAY, MINUTE, NET, NOW, Server};
 use crustline_core::cbor::Value;
 use crustline_core::record::{Record, RecordHash};
 use crustline_hub::http::Hub;
-use crustline_hub::store::{HeadsPage, LogPage, Position, State, Store};
+use crustline_hub::store::{HeadsPage, LogPage, Position, Scope, State, Store};
 use crustline_hub::sync::{Peer, pull};
 
 const KIND: &str = "server.announce";
@@ -101,6 +101,11 @@ impl TestHub {
         }
     }
 
+    async fn set_scope(&self, games: &[&str]) {
+        let scope = Scope::new(games.iter().map(|game| game.to_string()));
+        self.store(|store, _| store.set_scope(scope)).await;
+    }
+
     async fn state(&self) -> State {
         self.store(|store, now| Ok(store.state(now))).await
     }
@@ -138,6 +143,12 @@ impl Peer for Local {
 }
 
 /// Three records of one moment, lowest hash first.
+fn announce(server: &Server, ts: u64, game: &str) -> Record {
+    let mut draft = server.draft(ts, "");
+    draft.tag = game.into();
+    draft.sign(&server.key).unwrap()
+}
+
 fn triplet(server: &Server, ts: u64) -> Vec<Record> {
     let mut records: Vec<_> = ["a", "b", "c"].map(|name| server.announce(ts, name)).into();
     records.sort_by_key(Record::hash);
@@ -605,5 +616,133 @@ async fn hubs_converge_after_random_histories() {
         }
         assert!(contents[0] == contents[1], "seed {seed}: a and b differ");
         assert!(contents[1] == contents[2], "seed {seed}: b and c differ");
+    }
+}
+
+#[tokio::test]
+async fn a_hub_for_one_game_passes_on_replaced_keys_of_all() {
+    let [all, chess, last] = ["all", "chess", "last"].map(TestHub::new);
+    chess.set_scope(&["chess"]).await;
+    let mut server = Server::new(1);
+    all.introduce(&server).await;
+    let (inside, outside) = (
+        announce(&server, NOW, "chess"),
+        announce(&server, NOW, "go"),
+    );
+    all.publish(&[&inside, &outside]).await;
+    chess.pull(&all).await;
+    assert_eq!(chess.announcements(&server).await, wires(&[&inside]));
+    assert_eq!(chess.publish(&[&outside]).await, ["policy"]);
+
+    server.rotate(2);
+    all.publish(&[&server.delegation()]).await;
+    chess.pull(&all).await;
+    last.pull(&chess).await;
+    let id = server.id();
+    let identity = last.store(move |store, _| store.identity(id)).await;
+    assert_eq!(
+        identity.unwrap().delegations,
+        wires(&[&server.delegation()])
+    );
+}
+
+#[tokio::test]
+async fn a_game_that_returns_to_the_scope_is_complete_again() {
+    let (a, b) = (TestHub::new("a"), TestHub::new("b"));
+    let server = Server::new(1);
+    a.introduce(&server).await;
+    let record = announce(&server, NOW, "go");
+    a.publish(&[&record]).await;
+    b.pull(&a).await;
+    b.set_scope(&["chess"]).await;
+    assert_eq!(b.count(&server).await, 0);
+    b.pull(&a).await;
+    b.set_scope(&["chess", "go"]).await;
+    b.pull(&a).await;
+    assert_eq!(b.announcements(&server).await, wires(&[&record]));
+
+    // The neighbours of b find the returned record in its log.
+    let c = TestHub::new("c");
+    c.pull(&b).await;
+    assert_eq!(c.count(&server).await, 1);
+}
+
+/// Every pair of Hubs has to agree on the games that both of them store.
+#[tokio::test]
+async fn hubs_with_different_scopes_converge() {
+    const GAMES: [&str; 3] = ["chess", "go", "poker"];
+    for seed in 0..200 {
+        let mut random = Random(seed);
+        let hubs = ["a", "b", "c"].map(TestHub::new);
+        let mut scopes: [Vec<&str>; 3] = Default::default();
+        let mut servers = [Server::new(1), Server::new(2)];
+        let mut now = NOW;
+        let mut sent: Vec<Record> = servers.iter().map(Server::inception).collect();
+        for _ in 0..40 {
+            now += random.below(3) * MINUTE;
+            for hub in &hubs {
+                hub.set_clock(now);
+            }
+            let server = &mut servers[random.below(2) as usize];
+            let game = GAMES[random.below(3) as usize];
+            match random.below(10) {
+                0 => {
+                    server.key = ed25519_dalek::SigningKey::from_bytes(&[seed as u8; 32]);
+                    server.generation = now / 1000;
+                    sent.push(server.delegation());
+                }
+                1 | 2 => {
+                    let changed = random.below(3) as usize;
+                    let mask = random.below(8);
+                    let games = GAMES.iter().zip(0..);
+                    let games = games.filter(|(_, bit)| mask & (1 << bit) != 0);
+                    scopes[changed] = games.map(|(game, _)| *game).collect();
+                    hubs[changed].set_scope(&scopes[changed]).await;
+                }
+                3 => sent.push(server.delegation()),
+                4 => {
+                    for name in ["x", "y"] {
+                        let mut draft = server.draft(now, name);
+                        draft.tag = game.into();
+                        sent.push(draft.sign(&server.key).unwrap());
+                    }
+                }
+                _ => sent.push(announce(server, now, game)),
+            }
+            for record in [
+                sent.last().unwrap(),
+                &sent[random.below(sent.len() as u64) as usize],
+            ] {
+                hubs[random.below(3) as usize].publish(&[record]).await;
+            }
+            let to = random.below(3) as usize;
+            let from = (to + 1 + random.below(2) as usize) % 3;
+            hubs[to].pull(&hubs[from]).await;
+        }
+        for _ in 0..3 {
+            for (from, to) in [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)] {
+                hubs[to].pull(&hubs[from]).await;
+            }
+        }
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let mut contents = Vec::new();
+            for hub in [a, b] {
+                let heads = hubs[hub].store(|store, now| store.heads_page(None, now));
+                let mut headers = heads.await.headers;
+                headers.retain(|header| {
+                    header.is_identity()
+                        || [a, b].iter().all(|hub| {
+                            let is_inside = |game: &&str| game.as_bytes() == header.tag;
+                            scopes[*hub].is_empty() || scopes[*hub].iter().any(is_inside)
+                        })
+                });
+                headers.sort_by_key(|header| (header.hash, header.evidence));
+                contents.push(headers);
+            }
+            assert!(
+                contents[0] == contents[1],
+                "seed {seed}: {a} and {b} differ"
+            );
+        }
     }
 }

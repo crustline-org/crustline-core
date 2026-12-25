@@ -130,6 +130,7 @@ async fn info(State(hub): State<Arc<Hub>>) -> Result<Cbor, Failure> {
                 now,
                 max_batch: MAX_BATCH as u64,
                 state: store.state(now),
+                scope: store.scope().clone(),
             })
         })
         .await?;

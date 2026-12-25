@@ -2,8 +2,8 @@ use std::fmt::{self, Write};
 use std::path::PathBuf;
 
 use semver::Version;
-use url::Url;
 
+use crate::address::Address;
 use crate::updater::RepoId;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +27,7 @@ pub enum Error {
     /// No source has metadata that is valid, fresh and not older than what was
     /// seen before. The installed version keeps working.
     #[error("no source has current update metadata{}", list(.0))]
-    NoCurrentSource(Vec<(Url, SourceStatus)>),
+    NoCurrentSource(Vec<(Address, SourceStatus)>),
 
     #[error("no release {}is offered for this platform", .0.as_ref().map_or(String::new(), |version| format!("{version} ")))]
     NotOffered(Option<Version>),
@@ -48,7 +48,7 @@ pub enum Error {
     #[error("release {version} exists but could not be downloaded{}", list(.attempts))]
     Download {
         version: Version,
-        attempts: Vec<(Url, String)>,
+        attempts: Vec<(Address, String)>,
     },
 
     #[error("{0} is damaged")]
@@ -58,10 +58,10 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
-fn list<T: fmt::Display>(entries: &[(Url, T)]) -> String {
+fn list<T: fmt::Display>(entries: &[(Address, T)]) -> String {
     let mut text = String::new();
-    for (url, detail) in entries {
-        write!(text, "\n  {url}: {detail}").expect("writing to a string cannot fail");
+    for (address, detail) in entries {
+        write!(text, "\n  {address}: {detail}").expect("writing to a string cannot fail");
     }
     text
 }

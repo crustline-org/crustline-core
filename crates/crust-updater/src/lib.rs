@@ -8,6 +8,7 @@
 //! This is proof-of-concept code. It replaces the installed version on command
 //! and has no update policy, data migration, installation journal or rollback.
 
+mod address;
 mod error;
 pub mod files;
 mod install;
@@ -17,6 +18,7 @@ mod source;
 pub mod tuf;
 mod updater;
 
+pub use address::Address;
 pub use error::{Error, SourceStatus};
 pub use install::{Installed, fetch_verified};
 pub use profile::check_keys;

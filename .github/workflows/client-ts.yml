@@ -1,0 +1,45 @@
+name: Second client
+
+on:
+  pull_request:
+    paths:
+      - client-ts/**
+      - verifier-ts/src/**
+      - verifier-ts/package-lock.json
+      - crates/crustline-*/**
+      - Cargo.lock
+      - docs/spec/vectors/join.json
+      - .github/workflows/client-ts.yml
+  push:
+    branches: [main]
+    paths:
+      - client-ts/**
+      - verifier-ts/src/**
+      - verifier-ts/package-lock.json
+      - crates/crustline-*/**
+      - Cargo.lock
+      - docs/spec/vectors/join.json
+      - .github/workflows/client-ts.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo build --locked -p crustline-node -p crustline-client -p crustline-hub
+      - run: npm ci --prefix verifier-ts
+      - run: npm ci
+        working-directory: client-ts
+      - run: npm run check
+        working-directory: client-ts
+      - run: npm test
+        working-directory: client-ts

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use crustline_core::record::{Network, SubjectId};
-use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, Url, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, header, redirect};
 use tokio::sync::Mutex;
 
 use crate::hello;
@@ -19,6 +19,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// For one request with its whole answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a request is repeated for a Hub that has no time.
+const MAX_WAITS: usize = 5;
+const MIN_WAIT: Duration = Duration::from_secs(1);
+const MAX_WAIT: Duration = Duration::from_secs(5);
 /// No honest answer is larger. Bounds the memory that a Hub can occupy.
 const MAX_ANSWER: usize = 256 * 1024;
 
@@ -226,8 +230,26 @@ fn builder() -> ClientBuilder {
         .no_proxy()
 }
 
+/// Waits if the Hub has no time for this sender at the moment.
+async fn send_patiently(request: RequestBuilder) -> Result<Response> {
+    for _ in 0..MAX_WAITS {
+        let Some(copy) = request.try_clone() else {
+            break;
+        };
+        let response = copy.send().await?;
+        if response.status() != StatusCode::TOO_MANY_REQUESTS {
+            return Ok(response);
+        }
+        let wait = response.headers().get(header::RETRY_AFTER);
+        let wait = wait.and_then(|wait| wait.to_str().ok()?.parse().ok());
+        let wait = Duration::from_secs(wait.unwrap_or(1));
+        tokio::time::sleep(wait.clamp(MIN_WAIT, MAX_WAIT)).await;
+    }
+    Ok(request.send().await?)
+}
+
 async fn exchange(request: RequestBuilder) -> Result<Option<Vec<u8>>> {
-    let mut response = request.send().await?;
+    let mut response = send_patiently(request).await?;
     let status = response.status();
     if status == StatusCode::NOT_FOUND {
         return Ok(None);

@@ -24,6 +24,7 @@ import pytest
 pytestmark = pytest.mark.skipif(platform.system() != "Linux", reason="releases a Linux file")
 
 PLATFORM = f"linux-{platform.machine()}"
+NETWORK = "0011223344556677"
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -61,6 +62,8 @@ def node(team):
     directory = team.base / "node"
 
     def run(*args, expect=0):
+        if "--hub" in args:
+            args = (*args, "--network", NETWORK)
         command = [program, "--root", str(directory), *map(str, args)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         assert result.returncode == expect, result.stderr
@@ -145,9 +148,6 @@ def test_node_understands_a_mandatory_release(team, node):
         assert "Mandatory" in node("check", "--source", hub)
 
 
-NETWORK = "0011223344556677"
-
-
 class Hub:
     """A Hub process that carries the updates of a team."""
 
@@ -158,17 +158,16 @@ class Hub:
         identity = directory / "hub.identity"
         init = [program_path("crustline-hub"), "init", "--network", NETWORK, "--identity", identity]
         subprocess.run(list(map(str, init)), check=True, stdout=subprocess.DEVNULL)
-        # The updater does not know Hub identities, so it needs plain HTTP here.
         command = [
-            program_path("crustline-hub"), "--listen", "127.0.0.1:0", "--plain-http",
+            program_path("crustline-hub"), "--listen", "127.0.0.1:0",
             "--identity", identity, "--database", directory / "hub.db",
             "--mirror", f"{root}={repo_id(team)}", "--mirror-data", directory / "mirror",
             *options,
         ]  # fmt: skip
         self.process = subprocess.Popen(list(map(str, command)), stdout=subprocess.PIPE, text=True)
         line = self.process.stdout.readline()
-        self.url = re.fullmatch(r"listening on (http://\S+)\n", line)[1]
-        self.updates = f"{self.url}/crustline/v1/mirror/{repo_id(team)}/"
+        self.url = re.fullmatch(r"listening on (https://\S+)\n", line)[1]
+        self.updates = ("--hub", self.url)
 
     def stop(self):
         self.process.kill()
@@ -206,9 +205,7 @@ def test_release_travels_through_hubs_without_the_team(team, node, start_hub):
     assert result.returncode == 0, result.stderr
 
     deadline = time.monotonic() + 30
-    while "release 1.0.0" not in node(
-        "check", "--source", first.updates, "--source", second.updates
-    ):
+    while "release 1.0.0" not in node("check", *first.updates, *second.updates):
         assert time.monotonic() < deadline
     files = team.base / "hub-b/mirror" / repo_id(team) / "public/targets/stable"
     while len(list(files.glob("*"))) < 2:
@@ -218,7 +215,7 @@ def test_release_travels_through_hubs_without_the_team(team, node, start_hub):
     # The first Hub and the team's own copy are gone.
     first.stop()
     shutil.rmtree(team.repo / "targets")
-    assert "Installed 1.0.0" in node("install", "--source", second.updates)
+    assert "Installed 1.0.0" in node("install", *second.updates)
     assert program(team, "1.0.0").read_bytes() == b"one"
 
 
@@ -233,12 +230,12 @@ def test_hub_refuses_what_a_stranger_changed(team, node, start_hub):
     result = offer(stranger, hub)
     assert result.returncode == 1
     assert "differs from its signed description" in result.stderr
-    node("install", "--source", hub.updates, expect=1)
+    node("install", *hub.updates, expect=1)
     assert not program(team, "1.0.0").exists()
 
     # The stranger could not spoil it for the team either.
     assert offer(team.repo, hub).returncode == 0
-    assert "Installed 1.0.0" in node("install", "--source", hub.updates)
+    assert "Installed 1.0.0" in node("install", *hub.updates)
 
 
 def test_nodes_and_hubs_follow_replaced_keys(team, node, start_hub):
@@ -246,7 +243,7 @@ def test_nodes_and_hubs_follow_replaced_keys(team, node, start_hub):
     release(team, "1.0.0", b"one", ["alice", "bob"])
     team.publish()
     offer(team.repo, hub)
-    node("install", "--source", hub.updates)
+    node("install", *hub.updates)
 
     # Carol and the first online key are replaced, and the old copy comes back later.
     old = team.base / "old"
@@ -264,7 +261,7 @@ def test_nodes_and_hubs_follow_replaced_keys(team, node, start_hub):
 
     result = offer(team.repo, hub)
     assert result.returncode == 0, result.stderr
-    assert "Installed 1.0.1" in node("install", "--source", hub.updates)
+    assert "Installed 1.0.1" in node("install", *hub.updates)
 
     # The retired online key can no longer make a Hub or a node believe anything.
     team.ok("refresh", "--repo", old, "--online-key", team.key("online-1"))

@@ -11,6 +11,8 @@ pub mod hello;
 pub mod hub;
 pub mod identity;
 pub mod private_file;
+mod progress;
+mod senders;
 pub mod server;
 pub mod tls;
 

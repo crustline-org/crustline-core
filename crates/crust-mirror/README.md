@@ -30,14 +30,14 @@ crust-offer --repo demo/repo --network 0011223344556677 \
 
 ## Update from a Hub
 
-A mirrored repository has the layout of a static file server, so an [updater](../crust-updater/README.md) can use it as a source:
+An [updater](../crust-updater/README.md) needs only the address of the Hub:
 
 ```sh
-crust-updater --root /opt/crustline install \
-    --source https://hub-b.example/crustline/v1/mirror/REPO_ID/
+crust-updater --root /opt/crustline install --network 0011223344556677 \
+    --hub 'https://hub-b.example:8443#HUBID'
 ```
 
-The updater does not know Hub identities yet, so it cannot use the self-signed certificate of a Hub. Until then, such a Hub needs a TLS server with an ordinary certificate in front of it and the option `--plain-http`.
+A mirrored repository also has the layout of a static file server. If a TLS server with an ordinary certificate stands in front of the Hub, `--source https://hub-b.example/crustline/v1/mirror/REPO_ID/` works too.
 
 ## What it refuses
 
