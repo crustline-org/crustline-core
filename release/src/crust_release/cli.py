@@ -8,7 +8,7 @@ from pathlib import Path
 
 from crust_release import publish, staging
 from crust_release.errors import ReleaseError
-from crust_release.keys import ALGORITHMS, create_test_key, load_signer
+from crust_release.keys import ALGORITHMS, create_test_key, import_public_key, load_signer
 from crust_release.profile import load_profile
 from crust_release.releases import REGULAR, RELEASE_TYPES, Release
 from crust_release.repository import Repository
@@ -30,6 +30,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _test_key(args: argparse.Namespace) -> None:
     path = create_test_key(args.name, args.out, args.algorithm)
     print(f"Test key written to {path}. Do not use it for real releases.")
+
+
+def _import_key(args: argparse.Namespace) -> None:
+    path = import_public_key(args.name, args.out, args.key)
+    print(f"Public key written to {path}. The private key stays on the token.")
 
 
 def _init(args: argparse.Namespace) -> None:
@@ -58,6 +63,19 @@ def _add_release(args: argparse.Namespace) -> None:
             raise ReleaseError(f"{platform} is given twice")
         artifacts[platform] = Path(file)
     staging.stage_release(target, state, release, artifacts, args.drop, _now())
+    _print_review(args)
+
+
+def _change_keys(args: argparse.Namespace) -> None:
+    target = _empty_staging(args)
+    state = Repository(args.repo).load()
+    staging.stage_key_change(target, state, load_profile(args.profile), _now())
+    _print_review(args)
+
+
+def _renew(args: argparse.Namespace) -> None:
+    target = _empty_staging(args)
+    staging.stage_renewal(target, Repository(args.repo).load(), args.role, _now())
     _print_review(args)
 
 
@@ -171,6 +189,9 @@ def _parser() -> argparse.ArgumentParser:
     both = argparse.ArgumentParser(add_help=False, parents=[repo])
     both.add_argument("--staging", type=Path, required=True, help="work in progress")
 
+    token_help = "hsm:KEY_NUMBER?label=TOKEN_LABEL, such as hsm:2 for the only token"
+    key_help = f"private key file, or {token_help}"
+
     def command(name, function, help, parents=()):
         sub = commands.add_parser(name, help=help, description=help, parents=parents)
         sub.set_defaults(command=function)
@@ -180,6 +201,11 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("name", help="name of the key owner")
     sub.add_argument("--out", type=Path, required=True, help="directory for the key files")
     sub.add_argument("--algorithm", choices=ALGORITHMS, default="p256")
+
+    sub = command("import-key", _import_key, "Read a public key from a hardware token.")
+    sub.add_argument("name", help="name of the key owner")
+    sub.add_argument("--out", type=Path, required=True, help="directory for the key file")
+    sub.add_argument("--key", required=True, metavar="ADDRESS", help=token_help)
 
     sub = command("init", _init, "Stage a new repository from a profile.", [both])
     sub.add_argument("--profile", type=Path, required=True)
@@ -204,10 +230,21 @@ def _parser() -> argparse.ArgumentParser:
         help="stop offering an old version, repeatable",
     )  # fmt: skip
 
+    sub = command(
+        "change-keys", _change_keys, "Stage the keys and thresholds of a changed profile.", [both]
+    )
+    sub.add_argument("--profile", type=Path, required=True)
+
+    sub = command("renew", _renew, "Stage new versions with a later expiry date.", [both])
+    sub.add_argument(
+        "--role", action="append", required=True, metavar="ROLE",
+        help="root, targets or a channel, repeatable",
+    )  # fmt: skip
+
     command("review", _review, "Show what is staged and who has signed it.", [both])
 
     sub = command("sign", _sign, "Review the staged changes and sign them.", [both])
-    sub.add_argument("--key", type=Path, required=True)
+    sub.add_argument("--key", required=True, help=key_help)
     sub.add_argument(
         "--built", action="append", default=[], metavar="TARGET=FILE",
         help="compare a staged file with your own build, repeatable",
@@ -218,10 +255,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--from", dest="other", type=Path, required=True)
 
     sub = command("publish", _publish, "Publish the staged changes.", [both])
-    sub.add_argument("--online-key", type=Path, required=True)
+    sub.add_argument("--online-key", required=True, help=key_help)
 
     sub = command("refresh", _refresh, "Renew the timestamp. Meant to run daily.", [repo])
-    sub.add_argument("--online-key", type=Path, required=True)
+    sub.add_argument("--online-key", required=True, help=key_help)
 
     sub = command("verify", _verify, "Check a repository as a client would.", [repo])
     sub.add_argument("--trusted-root", type=Path, required=True)

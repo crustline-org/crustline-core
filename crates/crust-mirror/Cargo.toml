@@ -1,0 +1,41 @@
+[package]
+name = "crust-mirror"
+description = "Lets a Hub carry signed updates that anyone may offer"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "crust-offer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8.9", features = ["http2"] }
+clap = { version = "4.6", features = ["derive"] }
+crust-updater = { path = "../crust-updater" }
+crustline-core = { path = "../crustline-core" }
+crustline-net = { path = "../crustline-net" }
+fs-err = "3"
+hex = "0.4.3"
+http-body-util = "0.1"
+jiff = "1"
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tower-http = { version = "0.6", features = ["fs"] }
+url = "2"
+
+[dev-dependencies]
+semver = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread"] }

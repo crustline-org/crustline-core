@@ -71,4 +71,4 @@ This is the full architecture plan of Crustline: every design decision, the reas
 
 The plan refers to earlier revisions (`ARCHITECTURE_PLAN*.md`) and technology studies (`tech/00` to `tech/04`). These are the team's working files, and they are not part of this repository. The [technology page](../technology.md) summarizes the choices made in the studies.
 
-The models of the synchronization rules (`model/`) are being added to this repository in [pull request 9](https://github.com/crustline-org/crustline-core/pull/9).
+The models of the synchronization rules are in [`model/`](../../model/README.md).

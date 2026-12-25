@@ -59,6 +59,16 @@ pub enum TufError {
     Store(#[source] io::Error),
 }
 
+/// Where metadata comes from. Nothing it returns is trusted.
+pub trait MetadataSource: Send + Sync {
+    /// Reads a file of at most `limit` bytes, or returns `None` if there is none.
+    fn metadata(
+        &self,
+        name: &str,
+        limit: u64,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, FetchError>> + Send;
+}
+
 /// Follows the TUF client workflow against one source.
 pub struct Client {
     library: sigstore_tuf::Updater,
@@ -78,7 +88,7 @@ impl Client {
     /// of the library, which only the conformance tests need.
     pub fn open(
         directory: &Path,
-        source: Source,
+        source: impl MetadataSource + 'static,
         max_metadata_bytes: Option<u64>,
     ) -> Result<Self, TufError> {
         let root = read_optional(&directory.join("root.json"))
@@ -96,7 +106,7 @@ impl Client {
             failure: Arc::default(),
         };
         let store_failure = Arc::clone(&store.failure);
-        let library = sigstore_tuf::Updater::new(source, &root)
+        let library = sigstore_tuf::Updater::new(Adapter(source), &root)
             .map_err(|error| classify(&error))?
             .with_config(config)
             .with_store(store);
@@ -145,6 +155,17 @@ impl Client {
             }
         }
         Ok(files)
+    }
+
+    /// The roles to which the top-level targets delegate.
+    #[must_use]
+    pub fn delegated_roles(&self) -> Vec<String> {
+        let targets = self.library.trusted().targets_role("targets");
+        targets
+            .and_then(|targets| targets.delegations.as_ref())
+            .map(|delegations| delegations.roles.iter().map(|role| role.name.clone()))
+            .map(Iterator::collect)
+            .unwrap_or_default()
     }
 
     /// The version of the verified timestamp, which grows with every publication.
@@ -244,10 +265,19 @@ fn classify(error: &LibraryError) -> TufError {
     })
 }
 
-impl Repository for Source {
+impl MetadataSource for Source {
+    async fn metadata(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, FetchError> {
+        Source::metadata(self, name, limit).await
+    }
+}
+
+/// Presents a source to the library.
+struct Adapter<S>(S);
+
+impl<S: MetadataSource> Repository for Adapter<S> {
     fn fetch_metadata<'a>(&'a self, name: &'a str, max_length: u64) -> FetchFuture<'a> {
         Box::pin(async move {
-            self.metadata(name, max_length).await.map_err(|error| {
+            self.0.metadata(name, max_length).await.map_err(|error| {
                 LibraryError::transport_with_source(format!("{name}: {error}"), error)
             })
         })

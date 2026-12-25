@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use crustline_core::record::{Network, SubjectId};
-use reqwest::{Client, RequestBuilder, StatusCode, Url, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, Url, redirect};
 use tokio::sync::Mutex;
 
 use crate::hello;
-use crate::tls::{Connection, client_config};
+use crate::tls::{Channel, Connection, client_config};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest pause within an answer. Some networks let a connection start and
@@ -107,6 +107,8 @@ pub struct HubConnector {
 
 #[derive(Default)]
 struct State {
+    /// The certificate that the Hub has proven to be its own.
+    channel: Option<Channel>,
     /// Accepts only the certificate that the Hub has proven to be its own.
     client: Option<Client>,
     /// Who answered the first time. A later change is refused.
@@ -116,6 +118,7 @@ struct State {
 impl HubConnector {
     pub fn new(address: HubAddress, network: Network) -> Self {
         let state = State {
+            channel: None,
             client: None,
             id: address.id,
         };
@@ -154,7 +157,19 @@ impl HubConnector {
         .await
     }
 
-    fn url(&self, path: &str) -> Result<Url> {
+    /// Returns a client that talks only to this Hub, after a request that
+    /// makes sure that it still has the same certificate. The client has no
+    /// time limits except for connecting.
+    pub async fn connect(&self) -> Result<Client> {
+        self.get("info", &[]).await?;
+        let channel = self.state.lock().await.channel;
+        Ok(builder()
+            .tls_backend_preconfigured(client_config(channel)?)
+            .build()?)
+    }
+
+    /// The address of something that the Hub serves.
+    pub fn url(&self, path: &str) -> Result<Url> {
         Ok(self.address.url.join(&format!("/crustline/v1/{path}"))?)
     }
 
@@ -179,14 +194,9 @@ impl HubConnector {
         if let Some(client) = &state.client {
             return Ok((client.clone(), false));
         }
-        let builder = Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
+        let builder = builder()
             .read_timeout(STALL_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            // A Hub must not send this program to other addresses.
-            .redirect(redirect::Policy::none())
-            .no_proxy();
-        let mut proven = None;
+            .timeout(REQUEST_TIMEOUT);
         if self.address.is_encrypted {
             let prove = async {
                 let mut connection =
@@ -198,14 +208,22 @@ impl HubConnector {
                 .await
                 .context("the Hub does not prove its identity in time")??;
             state.id = Some(id);
-            proven = Some(channel);
+            state.channel = Some(channel);
         }
         let client = builder
-            .tls_backend_preconfigured(client_config(proven)?)
+            .tls_backend_preconfigured(client_config(state.channel)?)
             .build()?;
         state.client = Some(client.clone());
         Ok((client, true))
     }
+}
+
+fn builder() -> ClientBuilder {
+    Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        // A Hub must not send this program to other addresses.
+        .redirect(redirect::Policy::none())
+        .no_proxy()
 }
 
 async fn exchange(request: RequestBuilder) -> Result<Option<Vec<u8>>> {

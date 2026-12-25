@@ -9,11 +9,14 @@ dependencies = [
     "securesystemslib[crypto]>=1.6.0,<2",
 ]
 
+[project.optional-dependencies]
+hsm = ["securesystemslib[hsm]>=1.6.0,<2"]
+
 [project.scripts]
 crust-release = "crust_release.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.8"]
+dev = ["securesystemslib[hsm]", "pytest>=8", "ruff>=0.8"]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]

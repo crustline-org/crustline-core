@@ -68,6 +68,7 @@ class Rules:
     pending_first: bool = True              # the list is emptied before the log is read
     serve_valid_evidence_only: bool = True  # a kept pair is served only while both are valid
     defer_policy_refusals: bool = True      # a temporary refusal by local policy is remembered
+    restore_dropped: bool = False           # a version that policy made a Hub drop can return
     # Not a rule: histories also contain temporary refusals by local policy (4.2, class 2).
     temporary_refusals: bool = False
 
@@ -96,6 +97,7 @@ class Record(NamedTuple):
     exp: int
     deleted: bool
     h: int
+    game: object = None                     # used by scope_model.py only
 
     @property
     def ver(self):                          # 4.3: at equal (gen, ts) the smaller hash is newer
@@ -304,15 +306,17 @@ class Hub:
             return code
         if r.K in self.refused:
             return 'policy'
+        if not self.admits(r):
+            return 'out_of_scope'
         top = self.hwm.get(r.K)
         if top is not None:
-            if r.ver == top:
+            if r.ver == top and (r.K in self.store or not self.rules.restore_dropped):
                 return 'duplicate'
             if r.ver[:2] < top[:2]:
                 return 'stale'
         current = self.store.get(r.K)
-        conflict = top is not None and r.ver[:2] == top[:2]
-        if top is None or r.ver > top:
+        conflict = top is not None and r.ver[:2] == top[:2] and r.ver != top
+        if top is None or r.ver >= top:
             self.store[r.K], self.hwm[r.K] = r, r.ver
             if not conflict:
                 self._append(header(r))
@@ -323,12 +327,24 @@ class Hub:
             self._append(header(r))
         return 'ok'
 
+    # Hooks for partial replication, see scope_model.py.
+    def admits(self, r):
+        return True
+
+    def offers(self, hd, rx):
+        return True
+
+    def ask_identity(self, tx):
+        return False
+
     def accept_pair(self, pair):
         """R3: two valid records with one (gen, ts) prove a conflict whatever the newest version is."""
         self.gc()
         codes = [self.validity(r) for r in pair]
         if pair[0].K in self.refused and 'ok' in codes:
             return 'policy'
+        if not all(map(self.admits, pair)):
+            return 'out_of_scope'
         if codes == ['ok', 'ok']:
             for r in pair:
                 self.accept(r)
@@ -409,11 +425,11 @@ class Hub:
                 kept.append(e)
         self.log = kept
 
-    def serve_log(self, cursor):
+    def serve_log(self, cursor, rx=None):
         """(headers, position to continue from) or None, which stands for cursor_reset."""
         if cursor is None or cursor[0] != self.log_id or not self.horizon <= cursor[1] <= self.head:
             return None
-        page = [e for e in self.log if e.pos > cursor[1]]
+        page = [e for e in self.log if e.pos > cursor[1] and self.offers(e.header, rx)]
         if len(page) > PAGE:
             return [e.header for e in page[:PAGE]], page[PAGE - 1].pos
         return [e.header for e in page], self.head
@@ -433,16 +449,17 @@ class Hub:
                     out.update({r.h: header(r, evidence=True) for r in pair})
         return list(out.values())
 
-    def serve_heads(self):
-        return self._record_headers(ANNOUNCE)
+    def serve_heads(self, rx=None):
+        return [hd for hd in self._record_headers(ANNOUNCE) if self.offers(hd, rx)]
 
-    def serve_digest(self):
+    def serve_digest(self, rx=None):
         """Digests only narrow down what is transferred, so the model compares full lists."""
         self.gc()
         dels = list(self.dels.values())
         if not self.rules.evidence_in_heads:
             dels = dels[:1]
-        return [header(d, len(self.dels) > 1) for d in dels] + self._record_headers(PROFILE)
+        headers = [header(d, len(self.dels) > 1) for d in dels] + self._record_headers(PROFILE)
+        return [hd for hd in headers if self.offers(hd, rx)]
 
     def serve_fetch(self, h):
         """A tuple of bodies. Empty is the answer 'no'. R3 answers with both halves of a pair."""
@@ -520,6 +537,8 @@ def _process(rx, tx, headers):
         yield 'bodies received'
         for hd, bodies in answers:
             code = rx.take(hd, bodies)
+            if code == 'unknown_generation' and rx.ask_identity(tx):
+                code = rx.take(hd, bodies)
             waiting = rx.deferred.setdefault(tx.name, {})
             waiting.pop(hd.h, None)
             if code not in TRANSIENT or not rx.rules.defer_early:
@@ -551,15 +570,15 @@ def pull(rx, tx):
     cursor = rx.cursors.get(tx.name)
     waiting = list(rx.deferred.get(tx.name, {}).values())
     tx_time = tx.now()
-    page = None if rx.recovering else tx.serve_log(cursor)
+    page = None if rx.recovering else tx.serve_log(cursor, rx)
     if page is None:
         rx.resets += 1
         rx.cursors.pop(tx.name, None)
         head = tx.serve_head()
-        headers = tx.serve_digest()
+        headers = tx.serve_digest(rx)
         yield 'digest received'
         hold = yield from _process(rx, tx, headers)
-        headers, tx_time = tx.serve_heads(), max(tx_time, tx.now())
+        headers, tx_time = tx.serve_heads(rx), max(tx_time, tx.now())
         yield 'heads received'
         hold |= yield from _process(rx, tx, headers)
         if not rx.rules.head_before_reconcile:
@@ -572,7 +591,7 @@ def pull(rx, tx):
             if rx.rules.new_log_id_on_restart:
                 rx.log_id = rx.w.new_log_id()
         tx_time = tx.now()
-        page = tx.serve_log(cursor)
+        page = tx.serve_log(cursor, rx)
     while page is not None:
         headers, pos = page
         if not rx.rules.cursor_after_batch:
@@ -586,20 +605,20 @@ def pull(rx, tx):
         if done:
             break
         tx_time = tx.now()
-        page = tx.serve_log(cursor)
+        page = tx.serve_log(cursor, rx)
     yield from _process(rx, tx, waiting)
 
 
 def digest_sync(rx, tx):
     """Regular reconciliation of long-lived records."""
-    headers = tx.serve_digest()
+    headers = tx.serve_digest(rx)
     yield 'digest received'
     yield from _process(rx, tx, headers)
 
 
 def heads_sync(rx, tx):
     """Regular reconciliation of announcements, the mechanism whose removal is being tested."""
-    headers = tx.serve_heads()
+    headers = tx.serve_heads(rx)
     yield 'heads received'
     yield from _process(rx, tx, headers)
 
@@ -623,7 +642,7 @@ class Liar:
     def now(self):
         return self.w.t + self.rnd.randint(-10, 10)
 
-    def _headers(self):
+    def _headers(self, rx=None):
         out = []
         for x in self.rnd.sample(self.items, min(len(self.items), 3)):
             hd = header(x, self.rnd.random() < 0.5)
@@ -633,7 +652,7 @@ class Liar:
             out.append(hd)
         return out
 
-    def serve_log(self, cursor):
+    def serve_log(self, cursor, rx=None):
         if cursor is None or self.rnd.random() < 0.2:
             return None
         return self._headers(), self.rnd.randint(0, 99)
@@ -667,7 +686,7 @@ KEYS = ((ANNOUNCE, 'a'), (ANNOUNCE, 'b'), (PROFILE, 'p'))
 class History:
     def __init__(self, seed, rules):
         self.rnd = rnd = random.Random(seed)
-        self.w = World(rules, t=100)
+        self.w = self.make_world(rules)
         n, self.links, self.diameter = rnd.choice(TOPOLOGIES)
         # Every clock is within DELTA of every other one. The author may be early by up to DELTA.
         self.hubs = [self.w.hub(f'H{i}', offset=rnd.randint(-2, 2)) for i in range(n)]
@@ -683,6 +702,9 @@ class History:
         self.covered = Counter()
         # A separate source, so that a seed gives the same history with and without refusals.
         self.policy = random.Random(f'policy {seed}') if rules.temporary_refusals else None
+
+    def make_world(self, rules):
+        return World(rules, t=100)
 
     # The hash is random, so neither side of a conflict is systematically the winner.
     def new_hash(self):
@@ -726,10 +748,14 @@ class History:
     def owner_publishes(self):
         if not self.cur or self.cur.key is None:
             return
-        rnd, K = self.rnd, self.rnd.choice(KEYS)
+        self.publish_version(self.rnd.choice(KEYS))
+
+    def publish_version(self, K, deleted=None):
+        rnd = self.rnd
         prev = self.last.get(K)
         ts = max(self.w.t + self.author, self.cur.gen, prev.ts + 1 if prev else 0)
-        deleted, ttl = rnd.random() < 0.25, TTL[K[0]]
+        ttl = TTL[K[0]]
+        deleted = rnd.random() < 0.25 if deleted is None else deleted
         life = ttl if deleted or rnd.random() < 0.6 else rnd.randint(ttl // 3, ttl)
         life = min(ttl, max(life, prev.exp - ts if prev else 0))            # author rule A1
         copies = rnd.choice([2, 2, 3]) if rnd.random() < 0.2 else 1         # signed twice
@@ -744,13 +770,16 @@ class History:
             self.stolen.add(self.cur)
         if self.stolen and rnd.random() < 0.6:
             d = rnd.choice(sorted(self.stolen))
-            K = rnd.choice(KEYS)
+            K = self.forged_key()
             self.items.append(self.w.record(K, d.gen, d.key, self.w.t + rnd.randint(-40, 8),
                                             self.new_hash(), rnd.randint(1, TTL[K[0]] + 1),
                                             rnd.random() < 0.3))
             self.deliver(rnd.choice(self.hubs), self.items[-1])
         elif self.items:                                        # replay of anything ever signed
             self.deliver(rnd.choice(self.hubs), rnd.choice(self.items))
+
+    def forged_key(self):
+        return self.rnd.choice(KEYS)
 
     def drop_sessions(self, hub):
         self.sessions = [s for s in self.sessions if hub not in s[:2]]
@@ -804,6 +833,10 @@ class History:
             if s in self.sessions and self.rnd.random() < 0.05:  # connection breaks
                 self.sessions.remove(s)
 
+    def policy_event(self):
+        if self.policy and self.policy.random() < 0.15:         # a refusal starts or ends
+            self.policy.choice(self.hubs).refused ^= {self.policy.choice(KEYS)}
+
     # --- run ---
 
     def run(self):
@@ -819,8 +852,7 @@ class History:
                 self.adversary()
             elif a < 0.65:
                 self.hub_event()
-            if self.policy and self.policy.random() < 0.15:     # a refusal starts or ends
-                self.policy.choice(self.hubs).refused ^= {self.policy.choice(KEYS)}
+            self.policy_event()
             for _ in range(rnd.randint(0, 3)):
                 self.start_session()
             self.step_sessions()
@@ -845,18 +877,20 @@ class History:
             for h in self.hubs:
                 h.check_safety()
 
-    def settle(self):
-        """The network heals and nothing new is published. 4.9 promises convergence in d rounds."""
+    def heal(self):
         self.sessions.clear()
         for h, offset in zip(self.hubs, self.normal):
             h.offset = offset
             h.refused.clear()
-        hubs, found = self.hubs, set()
-
         if self.liar:                       # it still lies, but a withheld item would be news
-            self.liar.items = sorted({x for h in hubs for x in (
+            self.liar.items = sorted({x for h in self.hubs for x in (
                 *h.dels.values(), *h.store.values(), *(r for e in h.evidence.values() for r in e))},
                 key=lambda x: x.h)
+
+    def settle(self):
+        """The network heals and nothing new is published. 4.9 promises convergence in d rounds."""
+        self.heal()
+        hubs, found = self.hubs, set()
 
         def everywhere(r):
             return all(h.validity(r) == 'ok' for h in hubs)
@@ -916,9 +950,9 @@ class History:
         return found
 
 
-def run_history(seed, rules):
+def run_history(seed, rules, kind=History):
     """(sorted violations, coverage) of one random history."""
-    history = History(seed, rules)
+    history = kind(seed, rules)
     try:
         found = history.run()
     except Violation as e:
@@ -952,27 +986,28 @@ VARIANTS = {
 
 
 def _chunk(job):
-    rules, first, count = job
+    kind, rules, first, count = job
     found, covered = Counter(), Counter()
     for seed in range(first, first + count):
-        violations, cover = run_history(seed, rules)
+        violations, cover = run_history(seed, rules, kind)
         found.update(violations)
         found['any'] += bool(violations)
         covered.update(cover)
     return found, covered
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+def main(variants=VARIANTS, kind=History, coverage=('plan', 'proposed', 'adopted',
+                                                    'adopted, refusals')):
+    ap = argparse.ArgumentParser(description='Check synchronization rules on random histories.')
     ap.add_argument('--histories', type=int, default=20000)
     ap.add_argument('--seed', type=int, default=1)
-    ap.add_argument('--only', nargs='*', choices=VARIANTS, metavar='NAME',
-                    help='variants to run: ' + '; '.join(VARIANTS))
+    ap.add_argument('--only', nargs='*', choices=variants, metavar='NAME',
+                    help='variants to run: ' + '; '.join(variants))
     args = ap.parse_args()
     step = 250
     with multiprocessing.Pool() as pool:
-        for name in args.only or VARIANTS:
-            jobs = [(VARIANTS[name], s, min(step, args.seed + args.histories - s))
+        for name in args.only or variants:
+            jobs = [(kind, variants[name], s, min(step, args.seed + args.histories - s))
                     for s in range(args.seed, args.seed + args.histories, step)]
             found, covered = Counter(), Counter()
             for f, c in pool.imap_unordered(_chunk, jobs):
@@ -982,7 +1017,7 @@ def main():
             detail = ', '.join(f'{k}: {v}' for k, v in sorted(found.items())) or 'none'
             print(f'{name:42s} histories={args.histories} failed={failed} violations: {detail}',
                   flush=True)
-            if name in ('plan', 'proposed', 'adopted', 'adopted, refusals'):
+            if name in coverage:
                 print('  checks made: ' + ', '.join(f'{k}: {v}' for k, v in sorted(covered.items())))
 
 
