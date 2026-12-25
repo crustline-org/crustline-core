@@ -10,7 +10,7 @@ use crust_updater::RepoId;
 use crustline_core::record::Network;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
-use crustline_hub::store::Store;
+use crustline_hub::store::{Scope, Store};
 use crustline_hub::sync::pull;
 use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::identity::{LocalIdentity, new_entropy};
@@ -24,7 +24,7 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Experimental Crustline Hub.
 ///
-/// Has no limits per sender yet, so do not expose it to the internet for long.
+/// The message formats will change.
 #[derive(Parser)]
 #[command(args_conflicts_with_subcommands = true)]
 struct Options {
@@ -69,6 +69,10 @@ struct RunOptions {
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "peer", value_name = "ADDRESS")]
     peers: Vec<HubAddress>,
+    /// Store only servers of this game, such as org.example.game. Can be
+    /// repeated. By default, servers of all games are stored.
+    #[arg(long = "game", value_name = "GAME")]
+    games: Vec<String>,
     /// Seconds between two synchronizations with the same Hub.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     sync_interval: u64,
@@ -88,11 +92,6 @@ fn parse_mirror(text: &str) -> Result<(PathBuf, RepoId)> {
         .context("expected ROOT_FILE=REPO_ID")?;
     Ok((root.into(), id.parse().context("invalid RepoID")?))
 }
-
-const LIMITS: Limits = Limits {
-    connections: 1024,
-    lifetime: Duration::from_secs(5 * 60),
-};
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     let mut network = [0; 8];
@@ -127,7 +126,8 @@ async fn run(options: RunOptions) -> Result<()> {
         "--plain-http is allowed only with a loopback address"
     );
     let network = identity.network();
-    let store = Store::open(&options.database, network)?;
+    let mut store = Store::open(&options.database, network)?;
+    store.set_scope(Scope::new(options.games))?;
     let hub = Arc::new(Hub::new(store, system_clock));
     let mut mirror = Mirror::new(&options.mirror_data);
     for (root, id) in &options.mirrors {
@@ -163,7 +163,14 @@ async fn run(options: RunOptions) -> Result<()> {
         );
         let certificate = Certificate::generate()?;
         let app = app.merge(hello::router(&identity, certificate.channel()));
-        serve(listener, certificate, app, LIMITS, shutdown_requested()).await;
+        serve(
+            listener,
+            certificate,
+            app,
+            Limits::default(),
+            shutdown_requested(),
+        )
+        .await;
     }
     hub.close().await
 }

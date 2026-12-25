@@ -6,6 +6,7 @@
 mod accept;
 mod replicate;
 mod run_file;
+mod scope;
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,12 +17,14 @@ use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::{Code, DELTA_MS};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use accept::Admission;
 pub use accept::Outcome;
 pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position};
 use run_file::{Run, RunFile};
+pub use scope::Scope;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// Largest sum of record sizes in one page, in bytes.
 const PAGE_SIZE: usize = 16 * 1024;
 const CLOCK_SAVE_INTERVAL: u64 = 60_000;
@@ -84,7 +87,7 @@ impl State {
 
 pub struct Store {
     db: Connection,
-    network: Network,
+    admission: Admission,
     run_file: Option<RunFile>,
     run_id: [u8; 16],
     recovering: bool,
@@ -148,8 +151,11 @@ impl Store {
         tx.commit()?;
 
         let mut store = Self {
+            admission: Admission {
+                network,
+                scope: Scope::load(&db)?,
+            },
             db,
-            network,
             run_file,
             run_id,
             recovering,
@@ -188,8 +194,28 @@ impl Store {
         Ok(())
     }
 
+    /// Changes which games are stored. Reads all neighbours from the start
+    /// afterwards, because records that were outside have been passed over.
+    ///
+    /// No synchronization may be running: it could save an old cursor.
+    pub fn set_scope(&mut self, scope: Scope) -> Result<()> {
+        if scope == self.admission.scope {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        scope.save(&tx)?;
+        tx.execute_batch("DELETE FROM cursors; DELETE FROM deferred;")?;
+        tx.commit()?;
+        self.admission.scope = scope;
+        Ok(())
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.admission.scope
+    }
+
     pub fn network(&self) -> Network {
-        self.network
+        self.admission.network
     }
 
     pub fn state(&self, now: u64) -> State {
@@ -232,7 +258,7 @@ impl Store {
         let results = wires
             .iter()
             .map(|wire| {
-                let result = accept::accept(&tx, self.network, wire, now)?;
+                let result = accept::accept(&tx, &self.admission, wire, now)?;
                 Ok(result.map_err(|refusal| refusal.code))
             })
             .collect::<Result<_>>()?;

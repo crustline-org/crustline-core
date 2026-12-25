@@ -7,7 +7,7 @@ use crustline_core::DELTA_MS;
 use crustline_core::record::{RecordHash, RecordType, SubjectId};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::accept::{accept, accept_pair, parse};
+use super::accept::{Admission, accept, accept_pair, parse};
 use super::{Moment, Store, random_id};
 
 /// Most headers in one page.
@@ -319,7 +319,8 @@ impl Store {
         let tx = self.db.transaction()?;
         let mut wanted = Vec::new();
         for header in headers {
-            if is_wanted(&tx, &header)? {
+            let is_inside = self.admission.scope.contains(&header.kind, &header.tag);
+            if is_inside && is_wanted(&tx, &header)? {
                 wanted.push(header);
             } else {
                 forget_deferred(&tx, neighbour, &header)?;
@@ -343,7 +344,7 @@ impl Store {
         let tx = self.db.transaction()?;
         let mut is_complete = true;
         for (header, wires) in answers {
-            let may_change = take_answer(&tx, self.network, wires, now)?;
+            let may_change = take_answer(&tx, &self.admission, wires, now)?;
             forget_deferred(&tx, neighbour, header)?;
             // Between Hubs whose clocks are within the tolerance, no honest
             // record is further ahead than this.
@@ -362,22 +363,22 @@ impl Store {
 /// Returns whether the records were refused only for now.
 fn take_answer(
     tx: &Transaction,
-    network: crustline_core::record::Network,
+    admission: &Admission,
     wires: &[Vec<u8>],
     now: u64,
 ) -> Result<bool> {
     let verdict = match wires {
         [] => return Ok(false),
-        [wire] => accept(tx, network, wire, now)?,
+        [wire] => accept(tx, admission, wire, now)?,
         [first, second] => {
-            let is_inception = parse(network, first)
+            let is_inception = parse(admission.network, first)
                 .is_ok_and(|record| record.record_type() == RecordType::Inception);
             if is_inception {
                 // A refusal shows in the result of the second record.
-                let _ = accept(tx, network, first, now)?;
-                accept(tx, network, second, now)?
+                let _ = accept(tx, admission, first, now)?;
+                accept(tx, admission, second, now)?
             } else {
-                accept_pair(tx, network, [first, second], now)?
+                accept_pair(tx, admission, [first, second], now)?
             }
         }
         _ => bail!("the neighbour sent more records than requested"),
@@ -456,10 +457,15 @@ fn is_wanted_version(tx: &Transaction, header: &Header) -> Result<bool> {
         }
     }
     if moment == known {
-        return Ok(hash != known_hash);
+        return Ok(hash != known_hash || !is_stored(tx, header)?);
     }
     // Older than the current version, so only worth it as evidence.
     Ok(header.evidence)
+}
+
+fn is_stored(tx: &Transaction, header: &Header) -> Result<bool> {
+    let mut query = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM records WHERE hash = ?1)")?;
+    Ok(query.query_row([header.hash.0], |row| row.get(0))?)
 }
 
 fn forget_deferred(tx: &Transaction, neighbour: &str, header: &Header) -> Result<()> {
