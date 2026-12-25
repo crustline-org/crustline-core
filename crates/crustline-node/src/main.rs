@@ -1,24 +1,30 @@
 use std::io::{IsTerminal, stdin, stdout};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
+use crust_updater::RepoId;
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{self, Announcement, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
+use crustline_hub::service;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
+use crustline_node::home::Home;
 use crustline_node::publisher::{Schedule, run};
+use crustline_node::settings::{HostPort, HubSettings, Settings, Visibility, sign_in_listen};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// Experimental Crustline node.
 #[derive(Parser)]
+#[command(version)]
 struct Options {
     /// File with the working key of the server.
     #[arg(long, default_value = "server.identity")]
@@ -37,7 +43,7 @@ enum Command {
     /// Show the ServerID.
     Id,
     /// Announce the server until the program is stopped.
-    Run(RunOptions),
+    Run(Box<RunOptions>),
 }
 
 #[derive(Args)]
@@ -49,6 +55,20 @@ struct NetworkOption {
 
 #[derive(Args)]
 struct RunOptions {
+    /// Directory of an installed node. Everything else is read from there.
+    #[arg(long, value_name = "DIRECTORY", conflicts_with = "ManualOptions")]
+    home: Option<PathBuf>,
+    #[command(flatten)]
+    manual: Option<ManualOptions>,
+    /// Stop when the standard input is closed. For the program that started
+    /// this one, where it cannot send a signal.
+    #[arg(long)]
+    stop_with_input: bool,
+}
+
+/// For a node without an installation.
+#[derive(Args)]
+struct ManualOptions {
     /// Hub to publish to, such as https://192.0.2.1:8443#HUBID. Can be
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "hub", value_name = "ADDRESS", required = true)]
@@ -60,17 +80,17 @@ struct RunOptions {
     #[arg(long)]
     game: String,
     /// Public address of the game server, such as 192.0.2.7:27015 (UDP).
-    #[arg(long, value_name = "HOST:PORT", value_parser = parse_address)]
-    address: (String, u16),
+    #[arg(long, value_name = "HOST:PORT")]
+    address: HostPort,
     #[arg(long, default_value_t = 0)]
     max_players: u64,
     /// Where to listen for players who sign in (TCP).
-    #[arg(long, default_value = "0.0.0.0:7443")]
+    #[arg(long, default_value_t = sign_in_listen())]
     listen: SocketAddr,
     /// Public address for the sign-in. By default the host of the game server
     /// with the port of --listen.
-    #[arg(long, value_name = "HOST:PORT", value_parser = parse_address)]
-    sign_in_address: Option<(String, u16)>,
+    #[arg(long, value_name = "HOST:PORT")]
+    sign_in_address: Option<HostPort>,
     /// Database of the players who have signed in.
     #[arg(long, default_value = "accounts.db")]
     accounts: PathBuf,
@@ -80,14 +100,6 @@ fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     let mut network = [0; 8];
     hex::decode_to_slice(text, &mut network)?;
     Ok(Network(network))
-}
-
-fn parse_address(text: &str) -> Result<(String, u16)> {
-    let (host, port) = text.rsplit_once(':').context("expected HOST:PORT")?;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let port = port.parse().context("the port is not a number")?;
-    ensure!(!host.is_empty() && port != 0, "expected HOST:PORT");
-    Ok((host.to_owned(), port))
 }
 
 #[tokio::main]
@@ -125,59 +137,195 @@ async fn main() -> Result<()> {
             println!("{}", hex::encode(identity.id().0));
             Ok(())
         }
-        Command::Run(run_options) => {
-            let mut identity = LocalIdentity::open(&options.identity)?;
-            let hubs = run_options.hubs.into_iter();
-            let hubs = hubs.map(|hub| HubClient::new(hub, identity.network()));
-            let hubs = hubs.collect();
-            let accounts = Accounts::open(&run_options.accounts)?;
-            let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
-            let listener = TcpListener::bind(run_options.listen)
-                .await
-                .with_context(|| format!("cannot listen on {}", run_options.listen))?;
-            let listen_port = listener.local_addr()?.port();
-            let (stopping, stopped) = oneshot::channel::<()>();
-            let players = tokio::spawn(endpoint.serve(listener, async { drop(stopped.await) }));
-            let (host, port) = run_options.address;
-            let sign_in = run_options.sign_in_address;
-            let (node_host, node_port) = sign_in.unwrap_or((host.clone(), listen_port));
-            let announcement = Announcement {
-                name: run_options.name,
-                game: run_options.game,
-                endpoints: vec![
-                    announcement::Endpoint {
-                        purpose: Purpose::Node,
-                        transport: Transport::Tcp,
-                        host: node_host,
-                        port: node_port,
-                        priority: 0,
-                    },
-                    announcement::Endpoint {
-                        purpose: Purpose::Game,
-                        transport: Transport::Udp,
-                        host,
-                        port,
-                        priority: 0,
-                    },
-                ],
-                players: 0,
-                max_players: run_options.max_players,
-            };
-            println!("ServerID: {}", hex::encode(identity.id().0));
-            let result = run(
-                &mut identity,
-                &announcement,
-                hubs,
-                Schedule::default(),
-                shutdown_requested(),
-            )
-            .await;
-            // Players may finish what they have begun.
-            drop(stopping);
-            players.await?;
-            result
+        Command::Run(run_options) => run_node(options.identity, *run_options).await,
+    }
+}
+
+async fn run_node(identity: PathBuf, options: RunOptions) -> Result<()> {
+    let (stopping, stopped) = watch::channel(());
+    let stops_with_input = options.stop_with_input;
+    tokio::spawn(async move {
+        if stops_with_input {
+            tokio::select! {
+                () = shutdown_requested() => {}
+                () = input_closed() => {}
+            }
+        } else {
+            shutdown_requested().await;
+        }
+        drop(stopping);
+    });
+    let node = match (options.home, options.manual) {
+        (Some(home), None) => Node::installed(&Home::new(home))?,
+        (None, Some(manual)) => Node::manual(identity, manual),
+        _ => bail!("either --home or the options of a server are needed"),
+    };
+    node.run(stopped).await
+}
+
+/// What `crustd run` runs.
+struct Node {
+    identity: PathBuf,
+    accounts: PathBuf,
+    settings: Settings,
+    hub: Option<service::Options>,
+}
+
+impl Node {
+    fn manual(identity: PathBuf, options: ManualOptions) -> Self {
+        Self {
+            identity,
+            accounts: options.accounts,
+            settings: Settings {
+                name: options.name,
+                game: options.game,
+                address: options.address,
+                max_players: options.max_players,
+                visibility: Visibility::Public,
+                hubs: options.hubs,
+                listen: options.listen,
+                sign_in_address: options.sign_in_address,
+                hub: HubSettings::default(),
+                unknown: toml::Table::new(),
+            },
+            hub: None,
         }
     }
+
+    fn installed(home: &Home) -> Result<Self> {
+        let mut settings = Settings::load(&home.settings())?;
+        for name in settings.unknown.keys() {
+            eprintln!("the setting {name:?} is not known to this version and has no effect");
+        }
+        let hub = settings.hub.enabled.then(|| hub_options(home, &settings));
+        let hub = hub.transpose()?;
+        if let Some(hub) = &hub {
+            let id = hex::encode(LocalIdentity::open(&hub.identity)?.id().0);
+            let own = format!("https://127.0.0.1:{}#{id}", hub.listen.port());
+            settings.hubs.push(own.parse()?);
+        }
+        Ok(Self {
+            identity: home.server_identity(),
+            accounts: home.accounts(),
+            hub,
+            settings,
+        })
+    }
+
+    async fn run(self, stopped: watch::Receiver<()>) -> Result<()> {
+        let mut identity = LocalIdentity::open(&self.identity)?;
+        let settings = self.settings;
+        let accounts = Accounts::open(&self.accounts)?;
+        let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
+        let listener = TcpListener::bind(settings.listen)
+            .await
+            .with_context(|| format!("cannot listen on {}", settings.listen))?;
+        println!("ServerID: {}", hex::encode(identity.id().0));
+        let players = tokio::spawn(endpoint.serve(listener, closed(stopped.clone())));
+        // Runs longer than the rest, so that it hears the farewell of the server.
+        let (stopping_hub, hub_stopped) = watch::channel(());
+        let hub = match self.hub {
+            Some(options) => service::start(options, closed(hub_stopped))
+                .await
+                .inspect_err(|error| eprintln!("the Hub cannot start: {error:#}"))
+                .ok(),
+            None => None,
+        };
+        let result = match settings.visibility {
+            Visibility::Public => {
+                let network = identity.network();
+                let hubs = settings.hubs.iter().cloned();
+                let hubs = hubs.map(|hub| HubClient::new(hub, network)).collect();
+                let announcement = announcement(&settings);
+                let schedule = Schedule::default();
+                run(
+                    &mut identity,
+                    &announcement,
+                    hubs,
+                    schedule,
+                    closed(stopped),
+                )
+                .await
+            }
+            Visibility::Private => {
+                println!("private: no Hub is told about this server");
+                closed(stopped).await;
+                Ok(())
+            }
+        };
+        // Players may finish what they have begun.
+        players.await?;
+        drop(stopping_hub);
+        if let Some(hub) = hub {
+            hub.await??;
+        }
+        result
+    }
+}
+
+fn announcement(settings: &Settings) -> Announcement {
+    let sign_in = settings.sign_in_address();
+    Announcement {
+        name: settings.name.clone(),
+        game: settings.game.clone(),
+        endpoints: vec![
+            announcement::Endpoint {
+                purpose: Purpose::Node,
+                transport: Transport::Tcp,
+                host: sign_in.host,
+                port: sign_in.port,
+                priority: 0,
+            },
+            announcement::Endpoint {
+                purpose: Purpose::Game,
+                transport: Transport::Udp,
+                host: settings.address.host.clone(),
+                port: settings.address.port,
+                priority: 0,
+            },
+        ],
+        players: 0,
+        max_players: settings.max_players,
+    }
+}
+
+/// The Hub of an installed node. It synchronizes with the Hubs that the server
+/// is published to, and carries the updates that the owner trusts.
+fn hub_options(home: &Home, settings: &Settings) -> Result<service::Options> {
+    let root = home.trusted_root();
+    let mirrors = if root.exists() {
+        let id = RepoId::of(&std::fs::read(&root)?);
+        vec![(root, id)]
+    } else {
+        Vec::new()
+    };
+    Ok(service::Options {
+        identity: home.hub_identity(),
+        database: home.hub_database(),
+        listen: settings.hub.listen,
+        plain_http: false,
+        peers: settings.hubs.clone(),
+        games: Vec::new(),
+        sync_interval: Duration::from_secs(60),
+        mirrors,
+        mirror_data: home.hub_mirror(),
+    })
+}
+
+/// Completes when the sender is gone.
+async fn closed(mut stopped: watch::Receiver<()>) {
+    while stopped.changed().await.is_ok() {}
+}
+
+/// Completes when nobody can write to the standard input any more.
+async fn input_closed() {
+    let (sender, receiver) = oneshot::channel::<()>();
+    // Not a task: a blocked read would keep the runtime from ending.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut stdin(), &mut std::io::sink());
+        drop(sender);
+    });
+    drop(receiver.await);
 }
 
 async fn shutdown_requested() {

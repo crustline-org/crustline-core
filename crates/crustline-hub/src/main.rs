@@ -1,26 +1,15 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
-use crust_mirror::Mirror;
 use crust_updater::RepoId;
 use crustline_core::record::Network;
-use crustline_hub::client::HttpPeer;
-use crustline_hub::http::{Hub, router};
-use crustline_hub::store::{Scope, Store};
-use crustline_hub::sync::pull;
-use crustline_net::hub::{HubAddress, HubConnector};
+use crustline_hub::service;
+use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
-use crustline_net::server::{Limits, serve};
-use crustline_net::tls::Certificate;
-use crustline_net::{hello, system_clock};
-use tokio::net::TcpListener;
-use tokio::time::MissedTickBehavior;
-
-const PURGE_INTERVAL: Duration = Duration::from_secs(60);
+use crustline_net::system_clock;
 
 /// Experimental Crustline Hub.
 ///
@@ -119,98 +108,22 @@ fn init(path: &Path, network: Network) -> Result<()> {
 }
 
 async fn run(options: RunOptions) -> Result<()> {
-    let identity = LocalIdentity::open(&options.identity)
-        .context("the Hub needs an identity; create one with `crustline-hub init`")?;
     ensure!(
-        !options.plain_http || options.listen.ip().is_loopback(),
-        "--plain-http is allowed only with a loopback address"
+        options.identity.exists(),
+        "the Hub needs an identity; create one with `crustline-hub init`"
     );
-    let network = identity.network();
-    let mut store = Store::open(&options.database, network)?;
-    store.set_scope(Scope::new(options.games))?;
-    let hub = Arc::new(Hub::new(store, system_clock));
-    let mut mirror = Mirror::new(&options.mirror_data);
-    for (root, id) in &options.mirrors {
-        let root =
-            std::fs::read(root).with_context(|| format!("cannot read {}", root.display()))?;
-        mirror.declare(&root, id).await?;
-    }
-    let mirror = Arc::new(mirror);
-    let listener = TcpListener::bind(options.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", options.listen))?;
-    let address = listener.local_addr()?;
-
-    tokio::spawn(purge_regularly(hub.clone()));
-    let interval = Duration::from_secs(options.sync_interval);
-    for address in options.peers {
-        let name = address.to_string();
-        let (follower, hub_address) = (mirror.clone(), HubConnector::new(address.clone(), network));
-        tokio::spawn(async move { follower.follow(&hub_address, interval).await });
-        let peer = HttpPeer::new(address, network);
-        tokio::spawn(pull_regularly(hub.clone(), name, peer, network, interval));
-    }
-    let app = router(hub.clone()).merge(crust_mirror::router(mirror));
-    if options.plain_http {
-        println!("listening on http://{address}");
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_requested())
-            .await?;
-    } else {
-        println!(
-            "listening on https://{address}#{}",
-            hex::encode(identity.id().0)
-        );
-        let certificate = Certificate::generate()?;
-        let app = app.merge(hello::router(&identity, certificate.channel()));
-        serve(
-            listener,
-            certificate,
-            app,
-            Limits::default(),
-            shutdown_requested(),
-        )
-        .await;
-    }
-    hub.close().await
-}
-
-async fn purge_regularly(hub: Arc<Hub>) {
-    let mut interval = tokio::time::interval(PURGE_INTERVAL);
-    loop {
-        interval.tick().await;
-        if let Err(error) = hub.with_store(|store, now| store.purge(now)).await {
-            eprintln!("cannot delete old records: {error:#}");
-        }
-    }
-}
-
-async fn pull_regularly(
-    hub: Arc<Hub>,
-    address: String,
-    peer: HttpPeer,
-    network: Network,
-    interval: Duration,
-) {
-    let mut interval = tokio::time::interval(interval);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut is_same_network = false;
-    loop {
-        interval.tick().await;
-        let result = async {
-            if !is_same_network {
-                ensure!(
-                    peer.network().await? == network,
-                    "it belongs to another network"
-                );
-                is_same_network = true;
-            }
-            pull(&hub, &address, &peer).await
-        };
-        if let Err(error) = result.await {
-            eprintln!("cannot synchronize with {address}: {error:#}");
-        }
-    }
+    let options = service::Options {
+        identity: options.identity,
+        database: options.database,
+        listen: options.listen,
+        plain_http: options.plain_http,
+        peers: options.peers,
+        games: options.games,
+        sync_interval: Duration::from_secs(options.sync_interval),
+        mirrors: options.mirrors,
+        mirror_data: options.mirror_data,
+    };
+    service::start(options, shutdown_requested()).await?.await?
 }
 
 async fn shutdown_requested() {
