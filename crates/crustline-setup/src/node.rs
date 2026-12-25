@@ -27,9 +27,9 @@ use crate::owner::{
 };
 use crate::prompt::Prompt;
 use crate::service::{self, State};
+use crate::updates::check_node;
 
-/// How long the node must keep running before it counts as started.
-const TRIAL: Duration = Duration::from_secs(5);
+/// For the node to start, and for the Hubs to list it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Installation {
@@ -332,6 +332,9 @@ impl Installation {
         }
         if self.fixed.is_none() {
             let state = match service::state()? {
+                State::Running if block_on(check_node(&self.home)).is_err() => {
+                    "running, but players cannot sign in"
+                }
                 State::Running => "running",
                 State::Stopped => "stopped",
                 State::Changing => "starting or stopping",
@@ -374,10 +377,11 @@ impl Installation {
     pub fn start_and_report(&self, settings: &Settings) -> Result<()> {
         service::start()?;
         let start = Instant::now();
-        while start.elapsed() < TRIAL {
+        // The service can be running although the node in it keeps failing.
+        while let Err(error) = block_on(check_node(&self.home)) {
             ensure!(
-                service::state()? == State::Running,
-                "the node does not keep running; see {}",
+                start.elapsed() < PATIENCE,
+                "the node does not work: {error:#}; see {}",
                 service::LOG_HINT
             );
             sleep(Duration::from_millis(500));
