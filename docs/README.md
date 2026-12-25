@@ -11,6 +11,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
 | [Install a node](installation.md) | How a server owner will install and run a node, for now only in tests |
 | [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
+| [Crustline for open.mp](../adapters/open-mp/README.md) | How players enter an open.mp server with their identity |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
 | [Specification index](spec/README.md) | Which protocol documents are planned |
 | [Glossary](glossary.md) | What the project's terms mean |

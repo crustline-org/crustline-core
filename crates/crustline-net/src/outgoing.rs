@@ -84,6 +84,20 @@ impl FromStr for AddressRange {
     }
 }
 
+/// The network of this size that contains the address, by its first address.
+pub fn network_of(address: IpAddr, v4_length: u32, v6_length: u32) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V4(address) => {
+            let mask = u32::MAX.checked_shl(32 - v4_length).unwrap_or(0);
+            Ipv4Addr::from_bits(address.to_bits() & mask).into()
+        }
+        IpAddr::V6(address) => {
+            let mask = u128::MAX.checked_shl(128 - v6_length).unwrap_or(0);
+            Ipv6Addr::from_bits(address.to_bits() & mask).into()
+        }
+    }
+}
+
 const NOT_PUBLIC_V4: [AddressRange; 16] = [
     AddressRange::v4(0, 0, 0, 0, 8),
     AddressRange::v4(10, 0, 0, 0, 8),
@@ -207,6 +221,18 @@ mod tests {
 
     async fn resolve_to(host: &str, addresses: &[&str]) -> Result<Vec<SocketAddr>> {
         resolve_with(host, 7443, &[], |_| async { found(addresses) }).await
+    }
+
+    #[test]
+    fn neighbouring_addresses_are_in_one_network() {
+        let network = |text: &str| network_of(text.parse().unwrap(), 24, 48).to_string();
+        assert_eq!(network("192.0.2.7"), "192.0.2.0");
+        assert_eq!(network("::ffff:192.0.2.7"), "192.0.2.0");
+        assert_eq!(network("2001:db8:1:2::3"), "2001:db8:1::");
+        assert_eq!(
+            network_of("1.2.3.4".parse().unwrap(), 0, 0).to_string(),
+            "0.0.0.0"
+        );
     }
 
     #[test]

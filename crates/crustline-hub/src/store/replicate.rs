@@ -8,10 +8,14 @@ use crustline_core::record::{RecordHash, RecordType, SubjectId};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::accept::{Admission, accept, accept_pair, parse};
+use super::scope::Scope;
 use super::{Moment, Store, random_id};
 
 /// Most headers in one page.
 pub const MAX_HEADERS: usize = 100;
+/// Most entries looked at for one page. A reader who asks for few games gets
+/// pages with few headers instead of keeping the database busy.
+const MAX_SCANNED: usize = 2000;
 /// Most hashes in one request for records.
 pub const MAX_FETCH: usize = 64;
 /// No further answers are added to a response of this size, in bytes.
@@ -128,8 +132,8 @@ pub(super) fn append_change(
 
 // Serving neighbours.
 impl Store {
-    /// Changes after a position.
-    pub fn log_page(&self, since: Option<Position>, now: u64) -> Result<LogPage> {
+    /// Changes after a position, without records of games outside `scope`.
+    pub fn log_page(&self, since: Option<Position>, scope: &Scope, now: u64) -> Result<LogPage> {
         let (log_id, horizon): ([u8; 16], u64) =
             self.db
                 .query_row("SELECT log_id, horizon FROM meta", [], |row| {
@@ -163,14 +167,19 @@ impl Store {
             Header::COLUMNS
         );
         let mut query = self.db.prepare_cached(&sql)?;
-        let mut rows = query.query(params![since, MAX_HEADERS + 1])?;
+        let mut rows = query.query(params![since, MAX_SCANNED + 1])?;
+        let mut scanned = 0;
         while let Some(row) = rows.next()? {
-            if page.headers.len() == MAX_HEADERS {
+            if page.headers.len() == MAX_HEADERS || scanned == MAX_SCANNED {
                 page.more = true;
                 break;
             }
-            page.headers.push(Header::from_row(row)?);
+            scanned += 1;
             page.position.pos = row.get(7)?;
+            let header = Header::from_row(row)?;
+            if scope.contains(&header.kind, &header.tag) {
+                page.headers.push(header);
+            }
         }
         if !page.more {
             page.position.pos = head;
@@ -178,9 +187,15 @@ impl Store {
         Ok(page)
     }
 
-    /// Everything this Hub holds, in parts. A change made meanwhile may be
-    /// missing, but it is in the log after the position known before.
-    pub fn heads_page(&self, after: Option<(u8, u64)>, now: u64) -> Result<HeadsPage> {
+    /// Everything this Hub holds within `scope`, in parts. A change made
+    /// meanwhile may be missing, but it is in the log after the position known
+    /// before.
+    pub fn heads_page(
+        &self,
+        after: Option<(u8, u64)>,
+        scope: &Scope,
+        now: u64,
+    ) -> Result<HeadsPage> {
         const SECTIONS: [&str; 3] = [
             "SELECT 'id.delegation', subject, CAST(slot AS BLOB), generation, ts, hash,
                     (SELECT count(*) > 1 FROM delegations AS other
@@ -197,17 +212,23 @@ impl Store {
             headers: Vec::new(),
             next: None,
         };
+        let mut scanned = 0;
         let (first, mut after) = after.unwrap_or((0, 0));
         for (section, sql) in (0..).zip(SECTIONS).skip(first.into()) {
             let mut query = self.db.prepare_cached(sql)?;
-            let mut rows = query.query(params![after, now, MAX_HEADERS + 1])?;
+            let mut rows = query.query(params![after, now, MAX_SCANNED + 1])?;
             while let Some(row) = rows.next()? {
                 let width = if section == EVIDENCE { 2 } else { 1 };
-                if page.headers.len() + width > MAX_HEADERS {
+                if page.headers.len() + width > MAX_HEADERS || scanned == MAX_SCANNED {
                     page.next = Some((section, after));
                     return Ok(page);
                 }
+                scanned += 1;
+                after = row.get(7)?;
                 let header = Header::from_row(row)?;
+                if !scope.contains(&header.kind, &header.tag) {
+                    continue;
+                }
                 if section == EVIDENCE {
                     page.headers.push(Header {
                         hash: RecordHash(row.get(8)?),
@@ -215,7 +236,6 @@ impl Store {
                     });
                 }
                 page.headers.push(header);
-                after = row.get(7)?;
             }
             after = 0;
         }
@@ -267,9 +287,6 @@ impl Store {
     /// Where to continue in the log of a neighbour. `None` if everything has
     /// to be compared.
     pub fn cursor(&self, neighbour: &str) -> Result<Option<Position>> {
-        if self.recovering {
-            return Ok(None);
-        }
         let cursor = self.db.query_row(
             "SELECT log_id, pos FROM cursors WHERE neighbour = ?1",
             [neighbour],
@@ -291,14 +308,25 @@ impl Store {
         Ok(())
     }
 
-    /// Ends [`super::State::Recovering`] after a full comparison.
-    pub fn finish_recovery(&mut self) -> Result<()> {
-        if self.recovering {
+    pub fn is_recovering(&self) -> bool {
+        self.recovering
+    }
+
+    /// Notes that a neighbour has been read completely, and which games it
+    /// stores. Ends [`super::State::Recovering`] if nothing can be missing any
+    /// more: a neighbour for other games does not show what was lost.
+    pub fn finish_recovery(&mut self, neighbour: &str, scope: Scope) -> Result<()> {
+        if !self.recovering {
+            return Ok(());
+        }
+        self.compared.insert(neighbour.to_owned(), scope);
+        if Scope::together_cover(self.compared.values(), &self.admission.scope) {
             self.db.execute(
                 "UPDATE meta SET recovering = 0, log_id = ?1",
                 [random_id()?],
             )?;
             self.recovering = false;
+            self.compared.clear();
         }
         Ok(())
     }

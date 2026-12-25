@@ -9,7 +9,7 @@ use common::{DAY, NET, NOW, Server};
 use crustline_core::Code;
 use crustline_core::record::{Record, RecordHash, Signer};
 use crustline_hub::http::Hub;
-use crustline_hub::store::{HeadsPage, LogPage, MAX_RECORDS, Outcome, Position, Store};
+use crustline_hub::store::{HeadsPage, LogPage, MAX_RECORDS, Outcome, Position, Scope, Store};
 use crustline_hub::sync::{Peer, pull};
 
 fn new_hub() -> Arc<Hub> {
@@ -47,13 +47,17 @@ fn lasting(author: &Server, slot: &str, number: usize, size: usize) -> Record {
 struct Honest(Arc<Hub>);
 
 impl Peer for Honest {
+    async fn scope(&self) -> Result<Scope> {
+        Ok(Scope::default())
+    }
+
     async fn log(&self, since: Option<Position>) -> Result<LogPage> {
-        let task = move |store: &mut Store, now| store.log_page(since, now);
+        let task = move |store: &mut Store, now| store.log_page(since, &Scope::default(), now);
         self.0.with_store(task).await
     }
 
     async fn heads(&self, after: Option<(u8, u64)>) -> Result<HeadsPage> {
-        let task = move |store: &mut Store, now| store.heads_page(after, now);
+        let task = move |store: &mut Store, now| store.heads_page(after, &Scope::default(), now);
         self.0.with_store(task).await
     }
 

@@ -16,7 +16,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::{Record, RecordHash};
 use crustline_core::verifier::Verifier;
 use crustline_hub::http::{Hub, router};
-use crustline_hub::store::{Header, HeadsPage, LogPage, Position, Store};
+use crustline_hub::store::{Header, HeadsPage, LogPage, Position, Scope, Store};
 use crustline_hub::sync::{Peer, pull};
 use crustline_hub::wire;
 use tower::ServiceExt;
@@ -169,7 +169,11 @@ fn wires(records: &[Record]) -> Vec<Vec<u8>> {
 fn messages(records: &[Record]) -> Vec<Vec<u8>> {
     let mut store = Store::in_memory(NET).unwrap();
     let origin = Position {
-        log_id: store.log_page(None, NOW).unwrap().position.log_id,
+        log_id: store
+            .log_page(None, &Scope::default(), NOW)
+            .unwrap()
+            .position
+            .log_id,
         pos: 0,
     };
     store
@@ -178,8 +182,12 @@ fn messages(records: &[Record]) -> Vec<Vec<u8>> {
     let hashes: Vec<_> = records.iter().take(8).map(Record::hash).collect();
     let answers = store.fetch(&hashes, NOW).unwrap();
     [
-        wire::write_log(&store.log_page(Some(origin), NOW).unwrap()),
-        wire::write_heads(&store.heads_page(None, NOW).unwrap()),
+        wire::write_log(
+            &store
+                .log_page(Some(origin), &Scope::default(), NOW)
+                .unwrap(),
+        ),
+        wire::write_heads(&store.heads_page(None, &Scope::default(), NOW).unwrap()),
         wire::write_hashes(&hashes),
         wire::write_answers(answers),
         Value::Array(wires(records).into_iter().map(Value::Bytes).collect()),
@@ -262,7 +270,7 @@ async fn damaged_requests_cause_no_failure() {
     for _ in 0..setting("CRUSTLINE_ROUNDS", 5_000) / 5 {
         let (a, b) = (*random.pick(&numbers), *random.pick(&numbers));
         let log_id = "00".repeat(16);
-        let request = match random.below(8) {
+        let request = match random.below(10) {
             0..3 => {
                 let path = *random.pick(&["records", "sync/fetch"]);
                 Request::post(format!("/crustline/v1/{path}"))
@@ -273,7 +281,9 @@ async fn damaged_requests_cause_no_failure() {
                     3 => format!("servers?after={a}&game={b}"),
                     4 => format!("sync/log?since={log_id}:{a}"),
                     5 => format!("sync/heads?after={a}:{b}"),
-                    6 => format!("records/{a}/{id}?after={b}"),
+                    6 => format!("sync/log?games={a}&since={log_id}:{b}"),
+                    7 => format!("sync/heads?games={a},{b}"),
+                    8 => format!("records/{a}/{id}?after={b}"),
                     _ => format!("id/{}{a}", &id[a.len().min(64)..]),
                 };
                 Request::get(format!("/crustline/v1/{path}")).body(Body::empty())
@@ -329,6 +339,11 @@ impl Liar {
 }
 
 impl Peer for Liar {
+    async fn scope(&self) -> Result<Scope> {
+        let is_partial = self.random(|random| random.below(2) == 0);
+        Ok(Scope::new(is_partial.then(|| "other".into())))
+    }
+
     async fn log(&self, since: Option<Position>) -> Result<LogPage> {
         let before = since.map_or(0, |since| since.pos);
         let (reset, more, step) = self.random(|random| {

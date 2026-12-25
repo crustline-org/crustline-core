@@ -18,13 +18,28 @@ hub --identity b.identity --database b.db --listen 127.0.0.1:8444 --peer 'https:
 
 `init` shows the recovery phrase of the Hub once. A Hub prints its full address with the HubID when it starts.
 
-The second Hub reads the first one every 60 seconds. For both directions, give the first one a `--peer` as well. `--help` lists all options.
+The second Hub reads the first one every 60 seconds. For both directions, give the first one a `--peer` as well, or let the Hubs [find each other](#finding-other-hubs). `--help` lists all options.
 
 Beside the database, the Hub keeps a small file with the ending `.state`. It reveals that the database was lost, replaced with an older copy or not closed properly. Do not include it in backups of the database.
+
+## Finding other Hubs
+
+A Hub needs one `--peer` to begin with and finds more until it reads four Hubs, or as many as `--neighbours` says. With `--neighbours 0` it reads only those named with `--peer`.
+
+With `--public-address 192.0.2.1:8443` a Hub announces itself, so that others find it as well. The announcement is a signed `hub.announce` record. The Hub gives it to its neighbours, and it spreads like any other record. It cannot be taken back from everybody who has seen it.
+
+- **An address is only a claim.** A Hub connects to it, asks for a proof of identity, and only then remembers the Hub in its address book and tells others about it. After a restart, the address book is enough to find the network again.
+- **Strangers cause little traffic.** A Hub tries at most eight addresses in one round and at most four unknown ones per hour in one network (IPv4 /24 or IPv6 /48). Addresses that fail are left alone for longer each time. Local addresses are refused unless `--allow-network` permits them.
+- **Neighbours are diverse.** Of the Hubs that were found, at most one is in the same IPv4 /16 or IPv6 /32. A Hub for other games is not used, and at most half of them may lack some of the games that this Hub stores.
+- **Old neighbours stay.** Only the newest one is replaced once an hour, so that new Hubs are read by somebody. A neighbour that fails five times in a row is replaced as well.
+
+To try this on one machine, add `--allow-network 127.0.0.0/8` and a `--public-address` on `127.0.0.1` to each Hub.
 
 ## A Hub for some games
 
 With `--game org.example.game`, which can be repeated, a Hub stores only servers of these games and refuses others with the code `policy`. It still stores the identity records of all servers, so that it never hides from its neighbours that a key was replaced. The games can be changed at each start; the Hub then compares everything with its neighbours again.
+
+Such a Hub asks its neighbours only for its own games, up to 50 of them. After it has lost its database, it reports the state `recovering` until it has read neighbours that together store all of its games.
 
 ## Encryption
 
@@ -58,8 +73,9 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `GET /crustline/v1/records/{type}/{subject}` | Records of one subject |
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |
 | `GET /crustline/v1/servers?game=&after=` | Servers with a valid announcement, and what is needed to verify them |
-| `GET /crustline/v1/sync/log?since=` | Changes after a position |
-| `GET /crustline/v1/sync/heads?after=` | Headers of everything |
+| `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |
+| `GET /crustline/v1/sync/log?since=&games=` | Changes after a position |
+| `GET /crustline/v1/sync/heads?after=&games=` | Headers of everything |
 | `POST /crustline/v1/sync/fetch` | Records by hash |
 | `/crustline/v1/mirror/{repo_id}/…` | [Signed updates](../crust-mirror/README.md#interface) |
 

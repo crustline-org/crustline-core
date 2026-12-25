@@ -13,7 +13,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::Record;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
-use crustline_hub::store::Store;
+use crustline_hub::store::{Scope, Store};
 use crustline_hub::sync::{Peer, pull};
 use crustline_net::hub::HubConnector;
 use ed25519_dalek::{Signer, SigningKey};
@@ -66,7 +66,7 @@ async fn records_travel_over_http() {
         let mut after = None;
         loop {
             let page = hub
-                .with_store(move |store, now| store.heads_page(after, now))
+                .with_store(move |store, now| store.heads_page(after, &Scope::default(), now))
                 .await
                 .unwrap();
             hashes.extend(page.headers.into_iter().map(|header| header.hash));
@@ -81,6 +81,80 @@ async fn records_travel_over_http() {
     assert_eq!(contents[0].len(), 151);
     assert_eq!(contents[0], contents[1]);
     assert_eq!(contents[0], contents[2]);
+}
+
+/// A reader for one game gets the headers of that game and all replaced keys,
+/// and its cursor moves past the rest.
+#[tokio::test]
+async fn only_the_games_asked_for_are_sent() {
+    let a = new_hub();
+    let server = Server::new(1);
+    let publish = |records: Vec<Record>| {
+        let a = a.clone();
+        async move {
+            let wires: Vec<_> = records
+                .iter()
+                .map(|record| record.wire().to_vec())
+                .collect();
+            let publish = a.with_store(move |store, now| {
+                store.publish(&wires.iter().map(Vec::as_slice).collect::<Vec<_>>(), now)
+            });
+            publish.await.unwrap();
+        }
+    };
+    // One identity cannot have that many records.
+    let others = [2, 3, 4].map(Server::new);
+    let of_game = |server: &Server, game: String| {
+        let mut draft = server.draft(NOW, "server");
+        draft.tag = game.into_bytes();
+        draft.sign(&server.key).unwrap()
+    };
+    let address = listen(router(a.clone())).await;
+    let scope = Scope::new(["chess".to_string()]);
+    let connector = HubConnector::new(address.parse().unwrap(), NET);
+    let peer = HttpPeer::with_connector(connector, &scope);
+    let start = peer.log(None).await.unwrap().position;
+
+    for server in others.iter().chain([&server]) {
+        publish(vec![server.inception(), server.delegation()]).await;
+    }
+    // More than are looked at for one page.
+    publish(
+        (0..2100)
+            .map(|game| of_game(&others[game % 3], format!("game {game}")))
+            .collect(),
+    )
+    .await;
+    publish(vec![of_game(&server, "chess".into())]).await;
+
+    let (mut position, mut from_log, mut pages) = (start, Vec::new(), 0);
+    loop {
+        let page = peer.log(Some(position)).await.unwrap();
+        assert!(!page.reset);
+        position = page.position;
+        pages += 1;
+        from_log.extend(page.headers);
+        if !page.more {
+            break;
+        }
+    }
+    assert_eq!(pages, 2);
+    let mut from_heads = Vec::new();
+    let mut after = None;
+    loop {
+        let page = peer.heads(after).await.unwrap();
+        from_heads.extend(page.headers);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    for headers in [from_log, from_heads] {
+        let kinds: Vec<_> = headers.iter().map(|header| header.kind.as_str()).collect();
+        assert_eq!(kinds[..4], ["id.delegation"; 4]);
+        assert_eq!(kinds[4..], ["server.announce"]);
+        assert_eq!(headers[1].tag, b"chess");
+    }
 }
 
 #[tokio::test]
