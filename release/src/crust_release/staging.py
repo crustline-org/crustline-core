@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from securesystemslib.exceptions import UnverifiedSignatureError
-from securesystemslib.signer import CryptoSigner, Key
+from securesystemslib.signer import Key, Signer
+from tuf.api.exceptions import UnsignedMetadataError
 from tuf.api.metadata import (
     DelegatedRole,
     Delegations,
@@ -25,7 +26,7 @@ from tuf.api.metadata import (
 )
 
 from crust_release.errors import ReleaseError
-from crust_release.keys import check_key, owner_of
+from crust_release.keys import check_key, describe_error, owner_of
 from crust_release.profile import (
     CHANNELS,
     ONLINE_ROLES,
@@ -413,16 +414,26 @@ def stage_release(
         shutil.copyfile(file, staging.artifact_path(target))
 
 
-def sign(staging: Staging, staged: Staged, signer: CryptoSigner) -> list[str]:
+def sign(staging: Staging, staged: Staged, signer: Signer) -> list[str]:
     """Sign every staged role the key belongs to, and return their names."""
     keyid = signer.public_key.keyid
     roles = [role for role in staged.roles if keyid in staged.signers(role)]
     if not roles:
         raise ReleaseError("this key is not allowed to sign any of the staged roles")
+    # All of them first, so that a token which fails halfway leaves nothing behind.
     for role in roles:
-        staged.roles[role].sign(signer, append=True)
+        add_signature(staged.roles[role], signer)
+    for role in roles:
         staging.write(role, staged.roles[role])
     return roles
+
+
+def add_signature(metadata: Metadata, signer: Signer) -> None:
+    try:
+        metadata.sign(signer, append=True)
+    except UnsignedMetadataError as error:
+        reason = describe_error(error.__cause__ or error)
+        raise ReleaseError(f"the key did not sign: {reason}") from error
 
 
 def merge(staging: Staging, staged: Staged, other: Staged) -> int:

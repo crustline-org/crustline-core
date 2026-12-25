@@ -3,7 +3,7 @@
 Prepares, signs and publishes Crustline releases as [TUF](https://theupdateframework.io/) metadata. It works on local directories and needs no network, so a release does not depend on any hosting service.
 
 > [!WARNING]
-> **Proof of concept, for test keys only.** Private keys are plain files. Hardware keys are not supported yet, and no real release has been made with this tool.
+> **Proof of concept, for test keys only.** Hardware keys have been tried only with a software token, and no real release has been made with this tool.
 
 ## How a release is made
 
@@ -56,6 +56,7 @@ uv run crust-release status $dirs
 | Command | Purpose |
 |---|---|
 | `test-key` | Generate a P-256 or Ed25519 key pair for tests |
+| `import-key` | Read a public key from a [hardware token](#hardware-keys) |
 | `init` | Stage a new repository from a [profile](profiles/poc.toml) |
 | `add-release` | Stage files for a channel |
 | `change-keys` | Stage the keys and thresholds of a changed profile |
@@ -79,6 +80,20 @@ uv run crust-release status $dirs
 | A key counts once, and its identifier must belong to it | A repeated key would lower the threshold |
 | Metadata of one role stays within 8192 bytes | Some networks stall a connection after a small amount of data |
 | `timestamp.json` is written last | Clients start from it, so they never see a half-published release |
+
+## Hardware keys
+
+A private key can stay on a token that offers PKCS#11, such as a YubiKey with a P-256 key in PIV slot 9c. Name the driver of the token, then use an address wherever a key file is expected:
+
+```sh
+export PYKCS11LIB=/usr/lib/x86_64-linux-gnu/libykcs11.so
+uv run --extra hsm crust-release import-key alice --out demo/keys --key hsm:2
+uv run --extra hsm crust-release sign $dirs --key hsm:2
+```
+
+The number is the PKCS#11 identifier of the key, and slot 9c is number 2. With several tokens connected, add the label of one: `"hsm:2?label=YubiKey+PIV+%23123"`, where `%23` stands for `#`. The tool asks for the PIN once per command and never repeats a wrong one.
+
+The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them.
 
 ## Replacing keys
 
@@ -131,7 +146,6 @@ Keeping these fields out of the metadata leaves room for more releases. A releas
 
 ## Not included yet
 
-- hardware keys;
 - adding or removing channels;
 - requirements other than `min_secure_version`, such as database schema and protocol versions;
 - hashes of file fragments for resumable downloads.

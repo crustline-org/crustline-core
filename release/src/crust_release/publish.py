@@ -6,7 +6,7 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from securesystemslib.signer import CryptoSigner
+from securesystemslib.signer import Signer
 from tuf.api.metadata import Metadata, MetaFile, Root, Snapshot, Timestamp
 
 from crust_release.errors import ReleaseError
@@ -17,16 +17,14 @@ from crust_release.repository import (
     serialize,
     write_atomically,
 )
-from crust_release.staging import Staging, check_size, expires_after
+from crust_release.staging import Staging, add_signature, check_size, expires_after
 from crust_release.verify import verify_repository
 
 # A daily refresh renews the snapshot too once it gets this close to its end.
 SNAPSHOT_RENEWAL = timedelta(days=30)
 
 
-def publish(
-    repository: Repository, staging: Staging, signer: CryptoSigner, now: datetime
-) -> list[str]:
+def publish(repository: Repository, staging: Staging, signer: Signer, now: datetime) -> list[str]:
     """Publish the staged roles and return the files a client can now verify."""
     staged = staging.load(repository, now)
     problems = staged.missing_signatures()
@@ -52,7 +50,7 @@ def publish(
     return paths
 
 
-def refresh(repository: Repository, signer: CryptoSigner, now: datetime) -> Timestamp:
+def refresh(repository: Repository, signer: Signer, now: datetime) -> Timestamp:
     """Sign a new timestamp, and a new snapshot if the current one ends soon."""
     state = repository.load()
     root = state.root.signed
@@ -85,11 +83,11 @@ def _next_timestamp(
     )
 
 
-def _sign_online(role: str, signed: object, root: Root, signer: CryptoSigner) -> Metadata:
+def _sign_online(role: str, signed: object, root: Root, signer: Signer) -> Metadata:
     if signer.public_key.keyid not in root.roles[role].keyids:
         raise ReleaseError(f"this key is not allowed to sign {role}")
     metadata = Metadata(signed)
-    metadata.sign(signer)
+    add_signature(metadata, signer)
     check_size(role, metadata, root.roles[role].keyids)
     return metadata
 
