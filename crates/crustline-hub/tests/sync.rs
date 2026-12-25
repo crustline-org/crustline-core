@@ -380,7 +380,7 @@ async fn a_hub_restored_from_an_old_copy_catches_up_in_both_directions() {
 
     let b = TestHub::open("b", &live);
     b.pull(&a).await;
-    b.store(|store, _| store.close()).await;
+    b.hub.close().await.unwrap();
     drop(b);
     std::fs::copy(&live, &copy).unwrap();
 
@@ -391,7 +391,7 @@ async fn a_hub_restored_from_an_old_copy_catches_up_in_both_directions() {
     b.pull(&a).await;
     a.pull(&b).await;
     let old_log_id = b.log_id().await;
-    b.store(|store, _| store.close()).await;
+    b.hub.close().await.unwrap();
     drop(b);
 
     std::fs::copy(&copy, &live).unwrap();
@@ -426,7 +426,7 @@ async fn an_unclean_stop_starts_a_new_log() {
     let path = dir.path().join("hub.db");
     let hub = TestHub::open("a", &path);
     let id = hub.log_id().await;
-    hub.store(|store, _| store.close()).await;
+    hub.hub.close().await.unwrap();
     drop(hub);
     let hub = TestHub::open("a", &path);
     assert_eq!(hub.log_id().await, id);
@@ -441,7 +441,7 @@ async fn a_lost_database_is_noticed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hub.db");
     let hub = TestHub::open("a", &path);
-    hub.store(|store, _| store.close()).await;
+    hub.hub.close().await.unwrap();
     drop(hub);
     std::fs::remove_file(&path).unwrap();
     let hub = TestHub::open("a", &path);

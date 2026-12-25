@@ -1,0 +1,286 @@
+//! The messages that Hubs exchange, in CBOR.
+//!
+//! Provisional until CRUST-4 is written. The answers of a neighbour are not
+//! trusted, so everything that is read is checked for its form.
+
+use crustline_core::cbor::{self, Value};
+use crustline_core::record::{Network, RecordHash, SubjectId};
+
+use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position, State};
+
+/// The start of the answer to `GET /crustline/v1/info`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub network: Network,
+    pub now: u64,
+    pub max_batch: u64,
+    pub state: State,
+}
+
+pub(crate) fn map<const N: usize>(values: [Value; N]) -> Value {
+    let keys = (0..).map(Value::Uint);
+    Value::Map(keys.zip(values).collect())
+}
+
+pub(crate) fn byte_strings(items: Vec<Vec<u8>>) -> Value {
+    Value::Array(items.into_iter().map(Value::Bytes).collect())
+}
+
+pub fn write_info(info: &Info) -> Value {
+    map([
+        Value::Bytes(info.network.0.into()),
+        Value::Uint(info.now),
+        Value::Uint(info.max_batch),
+        Value::text(info.state.as_str()),
+    ])
+}
+
+/// Reads the network identifier of a neighbour.
+pub fn read_network(body: &[u8]) -> Option<Network> {
+    // Later versions may add fields, so only the first one is looked at.
+    let Value::Map(fields) = cbor::decode(body).ok()? else {
+        return None;
+    };
+    match fields.into_iter().next()? {
+        (Value::Uint(0), Value::Bytes(network)) => Some(Network(network.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+pub fn write_log(page: &LogPage) -> Value {
+    map([
+        Value::Uint(page.now),
+        Value::Bytes(page.position.log_id.into()),
+        Value::Uint(page.position.pos),
+        Value::Bool(page.reset),
+        Value::Bool(page.more),
+        write_headers(&page.headers),
+    ])
+}
+
+pub fn read_log(body: &[u8]) -> Option<LogPage> {
+    match fields(body)? {
+        [
+            Value::Uint(now),
+            Value::Bytes(log_id),
+            Value::Uint(pos),
+            Value::Bool(reset),
+            Value::Bool(more),
+            headers,
+        ] => Some(LogPage {
+            now,
+            position: Position {
+                log_id: log_id.try_into().ok()?,
+                pos,
+            },
+            reset,
+            more,
+            headers: read_headers(headers)?,
+        }),
+        _ => None,
+    }
+}
+
+pub fn write_heads(page: &HeadsPage) -> Value {
+    let next = page.next.map(|(section, row)| {
+        let section = Value::Uint(section.into());
+        Value::Array(vec![section, Value::Uint(row)])
+    });
+    map([
+        Value::Uint(page.now),
+        write_headers(&page.headers),
+        next.unwrap_or(Value::Null),
+    ])
+}
+
+pub fn read_heads(body: &[u8]) -> Option<HeadsPage> {
+    let [Value::Uint(now), headers, next] = fields(body)? else {
+        return None;
+    };
+    let next = match next {
+        Value::Null => None,
+        Value::Array(next) => match next[..] {
+            [Value::Uint(section), Value::Uint(row)] => Some((section.try_into().ok()?, row)),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(HeadsPage {
+        now,
+        headers: read_headers(headers)?,
+        next,
+    })
+}
+
+pub fn write_hashes(hashes: &[RecordHash]) -> Value {
+    byte_strings(hashes.iter().map(|hash| hash.0.into()).collect())
+}
+
+/// Reads a request for records.
+pub fn read_hashes(body: &[u8]) -> Option<Vec<RecordHash>> {
+    let hashes = read_byte_strings(cbor::decode(body).ok()?)?;
+    if !(1..=MAX_FETCH).contains(&hashes.len()) {
+        return None;
+    }
+    let hashes = hashes.into_iter();
+    hashes
+        .map(|hash| Some(RecordHash(hash.try_into().ok()?)))
+        .collect()
+}
+
+pub fn write_answers(answers: Vec<Vec<Vec<u8>>>) -> Value {
+    Value::Array(answers.into_iter().map(byte_strings).collect())
+}
+
+pub fn read_answers(body: &[u8]) -> Option<Vec<Vec<Vec<u8>>>> {
+    let Value::Array(answers) = cbor::decode(body).ok()? else {
+        return None;
+    };
+    answers.into_iter().map(read_byte_strings).collect()
+}
+
+/// A map with exactly the keys from 0 to N - 1.
+fn fields<const N: usize>(body: &[u8]) -> Option<[Value; N]> {
+    let Value::Map(entries) = cbor::decode(body).ok()? else {
+        return None;
+    };
+    let values = (0..)
+        .zip(entries)
+        .map(|(expected, (key, value))| (key == Value::Uint(expected)).then_some(value));
+    values.collect::<Option<Vec<_>>>()?.try_into().ok()
+}
+
+pub(crate) fn read_byte_strings(value: Value) -> Option<Vec<Vec<u8>>> {
+    let Value::Array(items) = value else {
+        return None;
+    };
+    let items = items.into_iter().map(|item| match item {
+        Value::Bytes(bytes) => Some(bytes),
+        _ => None,
+    });
+    items.collect()
+}
+
+fn write_headers(headers: &[Header]) -> Value {
+    let headers = headers.iter().map(|header| {
+        Value::Array(vec![
+            Value::text(&header.kind),
+            Value::Bytes(header.subject.0.into()),
+            Value::Bytes(header.tag.clone()),
+            Value::Uint(header.generation),
+            Value::Uint(header.ts),
+            Value::Bytes(header.hash.0.into()),
+            Value::Bool(header.evidence),
+        ])
+    });
+    Value::Array(headers.collect())
+}
+
+fn read_headers(value: Value) -> Option<Vec<Header>> {
+    let Value::Array(headers) = value else {
+        return None;
+    };
+    if headers.len() > MAX_HEADERS {
+        return None;
+    }
+    headers.into_iter().map(read_header).collect()
+}
+
+fn read_header(value: Value) -> Option<Header> {
+    let Value::Array(fields) = value else {
+        return None;
+    };
+    match <[Value; 7]>::try_from(fields).ok()? {
+        [
+            Value::Text(kind),
+            Value::Bytes(subject),
+            Value::Bytes(tag),
+            Value::Uint(generation),
+            Value::Uint(ts),
+            Value::Bytes(hash),
+            Value::Bool(evidence),
+        ] => Some(Header {
+            kind,
+            subject: SubjectId(subject.try_into().ok()?),
+            tag,
+            generation,
+            ts,
+            hash: RecordHash(hash.try_into().ok()?),
+            evidence,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header() -> Header {
+        Header {
+            kind: "server.announce".into(),
+            subject: SubjectId([1; 32]),
+            tag: vec![2],
+            generation: 3,
+            ts: 4,
+            hash: RecordHash([5; 32]),
+            evidence: true,
+        }
+    }
+
+    #[test]
+    fn a_full_log_page_survives_the_way() {
+        let page = LogPage {
+            now: 1,
+            position: Position {
+                log_id: [2; 16],
+                pos: 3,
+            },
+            reset: false,
+            more: true,
+            headers: vec![header(); MAX_HEADERS],
+        };
+        assert_eq!(read_log(&cbor::encode(&write_log(&page))), Some(page));
+    }
+
+    #[test]
+    fn a_full_heads_page_survives_the_way() {
+        for next in [None, Some((2, 7))] {
+            let page = HeadsPage {
+                now: 1,
+                headers: vec![header(); MAX_HEADERS],
+                next,
+            };
+            assert_eq!(read_heads(&cbor::encode(&write_heads(&page))), Some(page));
+        }
+    }
+
+    #[test]
+    fn requests_and_answers_survive_the_way() {
+        let hashes = vec![RecordHash([1; 32]); MAX_FETCH];
+        let body = cbor::encode(&write_hashes(&hashes));
+        assert_eq!(read_hashes(&body), Some(hashes));
+        let answers = vec![vec![vec![1], vec![2]]; MAX_FETCH];
+        let body = cbor::encode(&write_answers(answers.clone()));
+        assert_eq!(read_answers(&body), Some(answers));
+    }
+
+    #[test]
+    fn other_forms_are_refused() {
+        for hashes in [vec![], vec![vec![1; 32]; MAX_FETCH + 1], vec![vec![1; 31]]] {
+            assert_eq!(read_hashes(&cbor::encode(&byte_strings(hashes))), None);
+        }
+        let too_many = map([
+            Value::Uint(1),
+            write_headers(&vec![header(); MAX_HEADERS + 1]),
+            Value::Null,
+        ]);
+        let wrong_key = Value::Map(vec![(Value::Uint(1), Value::Null)]);
+        for value in [too_many, wrong_key, Value::Null, map([Value::Null])] {
+            let body = cbor::encode(&value);
+            assert_eq!(read_heads(&body), None);
+            assert_eq!(read_log(&body), None);
+            assert_eq!(read_network(&body), None);
+        }
+    }
+}

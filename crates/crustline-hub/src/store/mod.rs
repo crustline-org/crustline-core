@@ -151,8 +151,9 @@ impl Store {
         Ok(store)
     }
 
-    /// Saves the state and marks it as complete. Nothing may change after it.
-    pub fn close(&mut self) -> Result<()> {
+    /// Saves the state and marks it as complete. Without this, the next start
+    /// assumes that the program was interrupted.
+    pub fn close(mut self) -> Result<()> {
         self.save_clock()?;
         self.db.execute("UPDATE meta SET is_clean = 1", [])?;
         Ok(())

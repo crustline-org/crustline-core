@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -18,7 +18,8 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::{MAX_WIRE_SIZE, SubjectId};
 use serde::Deserialize;
 
-use crate::store::{Outcome, Store};
+use crate::store::{Outcome, Position, Store};
+use crate::wire::{self, Info, byte_strings, map};
 
 /// Most records in one `POST /crustline/v1/records`.
 pub const MAX_BATCH: usize = 64;
@@ -27,7 +28,8 @@ pub const MAX_BATCH: usize = 64;
 const MAX_BODY: usize = MAX_BATCH * (MAX_WIRE_SIZE + 8) + 8;
 
 pub struct Hub {
-    store: Mutex<Store>,
+    /// `None` after closing.
+    store: Mutex<Option<Store>>,
     system_clock: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -35,7 +37,7 @@ impl Hub {
     /// `system_clock` returns Unix milliseconds. It may go back.
     pub fn new(store: Store, system_clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         Self {
-            store: Mutex::new(store),
+            store: Mutex::new(Some(store)),
             system_clock: Box::new(system_clock),
         }
     }
@@ -50,8 +52,23 @@ impl Hub {
         tokio::task::spawn_blocking(move || {
             // Every change is one transaction, so a panic leaves no half of it.
             let mut store = hub.store.lock().unwrap_or_else(|error| error.into_inner());
+            let store = store.as_mut().context("the Hub is closing")?;
             let now = store.advance_clock((hub.system_clock)())?;
-            task(&mut store, now)
+            task(store, now)
+        })
+        .await?
+    }
+
+    /// Saves everything. Tasks that come later fail.
+    pub async fn close(self: &Arc<Self>) -> Result<()> {
+        let hub = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut store = hub.store.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(mut store) = store.take() else {
+                return Ok(());
+            };
+            store.advance_clock((hub.system_clock)())?;
+            store.close()
         })
         .await?
     }
@@ -63,6 +80,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/records", post(publish))
         .route("/crustline/v1/records/{type}/{subject}", get(records))
         .route("/crustline/v1/id/{id}", get(identity))
+        .route("/crustline/v1/sync/log", get(sync_log))
+        .route("/crustline/v1/sync/heads", get(sync_heads))
+        .route("/crustline/v1/sync/fetch", post(sync_fetch))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(hub)
 }
@@ -94,13 +114,6 @@ impl IntoResponse for Failure {
 
 struct Cbor(Value);
 
-impl Cbor {
-    fn map<const N: usize>(values: [Value; N]) -> Self {
-        let keys = (0..).map(Value::Uint);
-        Self(Value::Map(keys.zip(values).collect()))
-    }
-}
-
 impl IntoResponse for Cbor {
     fn into_response(self) -> Response {
         let kind = [(header::CONTENT_TYPE, "application/cbor")];
@@ -108,19 +121,18 @@ impl IntoResponse for Cbor {
     }
 }
 
-fn byte_strings(items: Vec<Vec<u8>>) -> Value {
-    Value::Array(items.into_iter().map(Value::Bytes).collect())
-}
-
 async fn info(State(hub): State<Arc<Hub>>) -> Result<Cbor, Failure> {
-    let (network, now) = hub
-        .with_store(|store, now| Ok((store.network(), now)))
+    let info = hub
+        .with_store(|store, now| {
+            Ok(Info {
+                network: store.network(),
+                now,
+                max_batch: MAX_BATCH as u64,
+                state: store.state(now),
+            })
+        })
         .await?;
-    Ok(Cbor::map([
-        Value::Bytes(network.0.into()),
-        Value::Uint(now),
-        Value::Uint(MAX_BATCH as u64),
-    ]))
+    Ok(Cbor(wire::write_info(&info)))
 }
 
 async fn publish(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
@@ -140,17 +152,8 @@ async fn publish(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failu
 }
 
 fn read_batch(body: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let Value::Array(items) = cbor::decode(body).ok()? else {
-        return None;
-    };
-    if !(1..=MAX_BATCH).contains(&items.len()) {
-        return None;
-    }
-    let wires = items.into_iter().map(|item| match item {
-        Value::Bytes(wire) => Some(wire),
-        _ => None,
-    });
-    wires.collect()
+    let wires = wire::read_byte_strings(cbor::decode(body).ok()?)?;
+    (1..=MAX_BATCH).contains(&wires.len()).then_some(wires)
 }
 
 fn read_id(text: &str) -> Result<SubjectId, Failure> {
@@ -166,11 +169,11 @@ async fn identity(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Result
         .with_store(move |store, _| store.identity(id))
         .await?
         .ok_or(Failure::NotFound)?;
-    Ok(Cbor::map([
+    Ok(Cbor(map([
         Value::Bytes(identity.inception),
         byte_strings(identity.delegations),
         Value::Bool(identity.disputed),
-    ]))
+    ])))
 }
 
 #[derive(Deserialize)]
@@ -193,8 +196,72 @@ async fn records(
     let page = hub
         .with_store(move |store, now| store.records(&kind, subject, after.as_deref(), now))
         .await?;
-    Ok(Cbor::map([
+    Ok(Cbor(map([
         byte_strings(page.wires),
         page.next.map_or(Value::Null, Value::Bytes),
-    ]))
+    ])))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    /// `log_id:pos`, with the first part in hexadecimal.
+    since: Option<String>,
+}
+
+async fn sync_log(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<LogQuery>,
+) -> Result<Cbor, Failure> {
+    let since = query
+        .since
+        .map(|text| read_position(&text).ok_or(Failure::BadRequest("`since` is not a position")))
+        .transpose()?;
+    let page = hub
+        .with_store(move |store, now| store.log_page(since, now))
+        .await?;
+    Ok(Cbor(wire::write_log(&page)))
+}
+
+fn read_position(text: &str) -> Option<Position> {
+    let (id, pos) = text.split_once(':')?;
+    let mut log_id = [0; 16];
+    hex::decode_to_slice(id, &mut log_id).ok()?;
+    Some(Position {
+        log_id,
+        pos: pos.parse().ok()?,
+    })
+}
+
+#[derive(Deserialize)]
+struct HeadsQuery {
+    /// The value of `next` in the previous page, joined by a colon.
+    after: Option<String>,
+}
+
+async fn sync_heads(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<HeadsQuery>,
+) -> Result<Cbor, Failure> {
+    let read = |text: &str| {
+        let (section, row) = text.split_once(':')?;
+        Some((section.parse().ok()?, row.parse().ok()?))
+    };
+    let after = query
+        .after
+        .map(|text| read(&text).ok_or(Failure::BadRequest("`after` is not a place in the list")))
+        .transpose()?;
+    let page = hub
+        .with_store(move |store, now| store.heads_page(after, now))
+        .await?;
+    Ok(Cbor(wire::write_heads(&page)))
+}
+
+async fn sync_fetch(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
+    let hashes = wire::read_hashes(&body).ok_or(Failure::BadRequest(
+        "expected a CBOR array of 1 to 64 hashes",
+    ))?;
+    let answers = hub
+        .with_store(move |store, now| store.fetch(&hashes, now))
+        .await?;
+    Ok(Cbor(wire::write_answers(answers)))
 }
