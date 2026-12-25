@@ -213,6 +213,8 @@ async fn malformed_requests_are_refused() {
         format!("/crustline/v1/sync/log?since={}:-1", "00".repeat(16)),
         "/crustline/v1/sync/heads?after=1".to_owned(),
         "/crustline/v1/sync/heads?after=256:1".to_owned(),
+        format!("/crustline/v1/sync/heads?after=1:{}", u64::MAX),
+        format!("/crustline/v1/servers?after={}", u64::MAX),
     ] {
         let response = hub.get(&path).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");

@@ -21,6 +21,7 @@ use anyhow::{Context, Result, ensure};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Running,
+    /// On purpose, or because it was never started.
     Stopped,
     /// Starting, stopping, or waiting to be started again after a failure.
     Changing,

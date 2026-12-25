@@ -102,7 +102,9 @@ async fn only_the_games_asked_for_are_sent() {
             publish.await.unwrap();
         }
     };
-    let of_game = |game: String| {
+    // One identity cannot have that many records.
+    let others = [2, 3, 4].map(Server::new);
+    let of_game = |server: &Server, game: String| {
         let mut draft = server.draft(NOW, "server");
         draft.tag = game.into_bytes();
         draft.sign(&server.key).unwrap()
@@ -113,15 +115,17 @@ async fn only_the_games_asked_for_are_sent() {
     let peer = HttpPeer::with_connector(connector, &scope);
     let start = peer.log(None).await.unwrap().position;
 
-    publish(vec![server.inception(), server.delegation()]).await;
+    for server in others.iter().chain([&server]) {
+        publish(vec![server.inception(), server.delegation()]).await;
+    }
     // More than are looked at for one page.
     publish(
         (0..2100)
-            .map(|game| of_game(format!("game {game}")))
+            .map(|game| of_game(&others[game % 3], format!("game {game}")))
             .collect(),
     )
     .await;
-    publish(vec![of_game("chess".into())]).await;
+    publish(vec![of_game(&server, "chess".into())]).await;
 
     let (mut position, mut from_log, mut pages) = (start, Vec::new(), 0);
     loop {
@@ -147,8 +151,9 @@ async fn only_the_games_asked_for_are_sent() {
     }
     for headers in [from_log, from_heads] {
         let kinds: Vec<_> = headers.iter().map(|header| header.kind.as_str()).collect();
-        assert_eq!(kinds, ["id.delegation", "server.announce"]);
-        assert_eq!(headers[1].tag, b"chess");
+        assert_eq!(kinds[..4], ["id.delegation"; 4]);
+        assert_eq!(kinds[4..], ["server.announce"]);
+        assert_eq!(headers[4].tag, b"chess");
     }
 }
 

@@ -34,7 +34,7 @@ less install.sh
 sh install.sh
 ```
 
-The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server, shows the recovery phrase, and starts the node. If your game is SA-MP or open.mp, start the game server first: the installer takes the name and the number of players from it. At the end, it tells you which Hubs list your server.
+The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server and [when to update it](#updates), shows the recovery phrase, and starts the node. If your game is SA-MP or open.mp, start the game server first: the installer takes the name and the number of players from it. At the end, it tells you which Hubs list your server.
 
 ## Windows
 
@@ -70,14 +70,44 @@ On Linux and Windows, run these as administrator. On Windows, the program is in 
 | `crustline-setup panel` | Shows a one-time link to the panel of your server, for a browser on the same machine |
 | `crustline-setup update --check` | Shows whether there is a newer version |
 | `crustline-setup update` | Installs it and restarts the node |
+| `crustline-setup update --previous` | Goes back to the version before |
 | `crustline-setup hub on` | Also runs a [Hub of your own](#your-own-hub) |
 | `crustline-setup uninstall` | Removes the program and keeps the identity, settings and data |
-
-Updates are installed only when you ask for them.
 
 **Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Most of them can also be changed in the panel, which applies them at once. After editing the file, restart the service. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
 
 **Messages** are shown by `journalctl -u crustline` on Linux and `docker logs crustline` in Docker. On Windows, they are in `data\crustd.log`.
+
+## Updates
+
+You decide during the installation when new versions are installed. The system looks for them about every half hour.
+
+| Release | What it is | Your choice |
+|---|---|---|
+| **Regular** | An ordinary new version | By itself after 3 days, from 02:00 to 05:00, while nobody plays. Or only by you |
+| **Critical** | Closes a security hole | At once, only in those hours, or only by you |
+| **Mandatory** | Needed to stay compatible with other servers and Hubs | At once, only in those hours, or only by you |
+
+**An update interrupts only new sign-ins**, for some seconds. The game server is never restarted. The node does not update by itself while players are there. It sees them only in SA-MP and open.mp servers, so for other games the installer asks whether to update anyway.
+
+**A new version is on trial for 10 minutes.** If it does not start, or players cannot sign in, the version before comes back by itself. That takes about two minutes. New accounts and bans are kept. The failed version is not installed again, unless you ask for it with `crustline-setup update --version <version>`. An update also survives a power failure at any moment.
+
+If you notice a problem later, go back with `crustline-setup update --previous`. `crustline-setup status` shows what is available, what it waits for and what has failed.
+
+To change your choice, edit `config/crustd.toml`. It applies from the next look for updates:
+
+```toml
+[update]
+mode = "auto-delayed"      # auto-delayed, auto-security (urgent ones only), manual or off
+delay_days = 3             # for regular releases
+window = "02:00-05:00"     # local time, "00:00-00:00" is the whole day
+with_players = "never"     # never, below:5 or allowed
+mandatory = "window"       # auto, window or notify
+critical = "auto"          # auto, window or notify
+```
+
+> [!NOTE]
+> The installer itself, which also does the updates, is not updated by itself yet. Run a newer installer to replace it. Your settings and identity stay.
 
 ## Public or private
 
@@ -115,14 +145,15 @@ For scripts and hosting panels, give all answers as options:
 ```sh
 sudo ./crustline-setup-linux-x86_64 install --repo-id <RepoID> \
     --name "My server" --game org.example.game --address 192.0.2.7:27015 \
-    --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt
+    --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt \
+    --critical-policy auto --mandatory-policy window --update-with-players allowed
 ```
 
-`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private. For SA-MP and open.mp, leave out `--name` and `--max-players`, and add `--query-encoding windows-1251` if the name has Cyrillic letters.
+`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private. `--critical-policy` and `--mandatory-policy` are required, because there is no safe guess. Without `--update-with-players allowed`, a node that cannot see the players never updates by itself. For SA-MP and open.mp, leave out `--name` and `--max-players`, and add `--query-encoding windows-1251` if the name has Cyrillic letters.
 
 ## Not included yet
 
-- automatic updates, and going back to the previous version if a new one fails;
+- updates of the installer by itself;
 - finding the public address and forwarding ports on a home router;
 - a check from outside that players can reach the server;
 - ARM processors, and Linux without systemd other than in Docker.

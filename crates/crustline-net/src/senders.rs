@@ -2,10 +2,13 @@
 //!
 //! Addresses are forgotten as soon as they are irrelevant for the limits.
 
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr};
+use std::cmp::Reverse;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+
+use tokio::sync::Notify;
 
 /// Most senders with an own budget. Further ones share a budget.
 const MAX_SENDERS: usize = 100_000;
@@ -42,6 +45,15 @@ fn sender(address: IpAddr) -> Sender {
     })
 }
 
+/// What one attacker can easily have as a whole: 256 neighbouring IPv4
+/// addresses, or an IPv6 network of the size that one site gets.
+fn network(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V4(address) => Ipv4Addr::from(u32::from(address) >> 8 << 8).into(),
+        IpAddr::V6(address) => Ipv6Addr::from(u128::from(address) >> 80 << 80).into(),
+    }
+}
+
 struct Account {
     connections: usize,
     budget: f64,
@@ -69,6 +81,15 @@ pub(crate) struct Senders {
     limits: SenderLimits,
     max: usize,
     accounts: Mutex<HashMap<Sender, Account>>,
+    open: Mutex<Open>,
+}
+
+/// The open connections of each network, the oldest first.
+#[derive(Default)]
+struct Open {
+    networks: HashMap<IpAddr, VecDeque<(u64, Arc<Notify>)>>,
+    /// Numbers the connections in the order in which they came.
+    next: u64,
 }
 
 impl Senders {
@@ -81,12 +102,14 @@ impl Senders {
             limits,
             max,
             accounts: Mutex::default(),
+            open: Mutex::default(),
         })
     }
 
     /// `None` if the sender has too many connections.
     pub(crate) fn connect(self: &Arc<Self>, address: IpAddr, now: Instant) -> Option<Place> {
         let mut accounts = self.lock();
+        let network = network(address);
         let mut sender = sender(address);
         if !accounts.contains_key(&sender) && accounts.len() >= self.max {
             self.retain_busy(&mut accounts, now);
@@ -101,10 +124,37 @@ impl Senders {
             return None;
         }
         account.connections += 1;
+        drop(accounts);
+        let closed = Arc::new(Notify::new());
+        let mut open = self.open();
+        let number = open.next;
+        open.next += 1;
+        let connections = open.networks.entry(network).or_default();
+        connections.push_back((number, closed.clone()));
         Some(Place {
             senders: self.clone(),
             sender,
+            network,
+            number,
+            closed,
         })
+    }
+
+    /// Closes the oldest connection of the network that has the most. Whoever
+    /// takes all places only loses them again, and others get one.
+    pub(crate) fn make_room(&self) {
+        let mut open = self.open();
+        let busiest = open.networks.iter().max_by_key(|(_, connections)| {
+            let oldest = connections.front().map(|(number, _)| *number);
+            (connections.len(), Reverse(oldest))
+        });
+        if let Some(network) = busiest.map(|(network, _)| *network) {
+            open.remove(network, |connections| {
+                if let Some((_, closed)) = connections.pop_front() {
+                    closed.notify_one();
+                }
+            });
+        }
     }
 
     /// Forgets senders for whom every limit is as on the first day.
@@ -122,15 +172,39 @@ impl Senders {
     fn lock(&self) -> MutexGuard<'_, HashMap<Sender, Account>> {
         self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn open(&self) -> MutexGuard<'_, Open> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Open {
+    /// Removes connections of a network, and forgets it after the last one.
+    fn remove(&mut self, network: IpAddr, action: impl FnOnce(&mut VecDeque<(u64, Arc<Notify>)>)) {
+        if let Some(connections) = self.networks.get_mut(&network) {
+            action(connections);
+            if connections.is_empty() {
+                self.networks.remove(&network);
+            }
+        }
+    }
 }
 
 /// One connection of a sender. The place becomes free when this is dropped.
 pub(crate) struct Place {
     senders: Arc<Senders>,
     sender: Sender,
+    network: IpAddr,
+    number: u64,
+    closed: Arc<Notify>,
 }
 
 impl Place {
+    /// Is notified when the connection has to make room for another one.
+    pub(crate) fn closed(&self) -> Arc<Notify> {
+        self.closed.clone()
+    }
+
     /// Whether the sender may cause this much work now. One is an ordinary
     /// request.
     pub(crate) fn spend(&self, cost: u32, now: Instant) -> bool {
@@ -155,6 +229,9 @@ impl Drop for Place {
         if let Some(account) = self.senders.lock().get_mut(&self.sender) {
             account.connections -= 1;
         }
+        self.senders.open().remove(self.network, |connections| {
+            connections.retain(|(number, _)| *number != self.number);
+        });
     }
 }
 
@@ -217,6 +294,43 @@ mod tests {
         let _a = senders.connect(ip("192.0.2.1"), now).unwrap();
         let _b = senders.connect(ip("::ffff:192.0.2.1"), now).unwrap();
         assert!(senders.connect(ip("192.0.2.1"), now).is_none());
+    }
+
+    #[test]
+    fn the_busiest_network_makes_room() {
+        let limits = SenderLimits {
+            connections: 9,
+            ..LIMITS
+        };
+        let (senders, now) = (Senders::new(limits), Instant::now());
+        let connect = |address| senders.connect(ip(address), now).unwrap();
+        let is_closed = |place: &Place| {
+            let closed = place.closed();
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            std::pin::pin!(closed.notified())
+                .poll(&mut context)
+                .is_ready()
+        };
+        let quiet = connect("192.0.2.1");
+        // Three senders of one network, which has more than each other sender.
+        let first = connect("2001:db8:0:1::1");
+        let second = connect("2001:db8:0:2::1");
+        let third = connect("2001:db8:0:3::1");
+        let _other = [connect("198.51.100.1"), connect("198.51.100.1")];
+        senders.make_room();
+        assert!(is_closed(&first));
+        assert!(
+            [&quiet, &second, &third]
+                .into_iter()
+                .all(|place| !is_closed(place))
+        );
+        drop((first, second, third, _other));
+        senders.make_room();
+        assert!(is_closed(&quiet));
+        // Everybody has gone.
+        drop(quiet);
+        senders.make_room();
+        assert!(senders.open().networks.is_empty());
     }
 
     #[test]

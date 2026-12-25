@@ -7,6 +7,7 @@
 //! <home>/keys/hub.identity       working key of the Hub, if there is one
 //! <home>/data/                   databases, which can be large, and known Hubs
 //! <home>/trust/first-root.json   the update repository that the owner trusts
+//! <home>/state/updates.json      what is known about updates
 //! ```
 //!
 //! The updater keeps its files in the same directory. The account that `crustd`
@@ -62,6 +63,10 @@ impl Home {
 
     pub fn hub_mirror(&self) -> PathBuf {
         self.0.join("data/mirror")
+    }
+
+    pub fn update_report(&self) -> PathBuf {
+        self.0.join("state/updates.json")
     }
 
     pub fn trusted_root(&self) -> PathBuf {

@@ -356,6 +356,7 @@ impl Node {
                 query: options.query.map(|address| QuerySettings {
                     address,
                     encoding: options.query_encoding,
+                    unknown: toml::Table::new(),
                 }),
                 visibility: Visibility::Public,
                 hubs: options.hubs,
@@ -364,8 +365,10 @@ impl Node {
                 sign_in_address: options.sign_in_address,
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
+                update: None,
                 local_api: LocalApiSettings {
                     listen: options.local_api,
+                    unknown: toml::Table::new(),
                 },
                 unknown: toml::Table::new(),
             },
@@ -377,7 +380,7 @@ impl Node {
 
     fn installed(home: &Home) -> Result<Self> {
         let mut settings = Settings::load(&home.settings())?;
-        for name in settings.unknown.keys() {
+        for name in settings.unknown_names() {
             eprintln!("the setting {name:?} is not known to this version and has no effect");
         }
         let hub = settings.hub.enabled.then(|| hub_options(home, &settings));
@@ -580,7 +583,10 @@ async fn listen_for_panel(panel: &Panel, address: SocketAddr) -> Result<TcpListe
 /// Asks the game if possible. Otherwise the settings are all there is.
 fn reports(settings: &Settings) -> Reports {
     let name = settings.name.clone();
-    let Some(QuerySettings { address, encoding }) = settings.query.clone() else {
+    let Some(QuerySettings {
+        address, encoding, ..
+    }) = settings.query.clone()
+    else {
         return status::fixed(Status {
             name: name.unwrap_or_default(),
             players: 0,

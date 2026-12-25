@@ -292,12 +292,16 @@ async fn the_cursor_waits_while_the_neighbour_is_far_ahead() {
 #[tokio::test]
 async fn more_early_records_than_a_hub_remembers_arrive() {
     let [a, b, c] = ["a", "b", "c"].map(TestHub::new);
-    let server = Server::new(1);
-    a.introduce(&server).await;
+    // One identity cannot have that many records.
+    let servers = [1, 2].map(Server::new);
+    for server in &servers {
+        a.introduce(server).await;
+    }
     b.pull(&a).await;
     a.set_clock(NOW + 4 * MINUTE);
     let early: Vec<_> = (0..1100_u16)
         .map(|tag| {
+            let server = &servers[usize::from(tag % 2)];
             let mut draft = server.draft(NOW + 9 * MINUTE, "early");
             draft.tag = tag.to_be_bytes().into();
             draft.sign(&server.key).unwrap()
@@ -306,10 +310,14 @@ async fn more_early_records_than_a_hub_remembers_arrive() {
     a.publish(&early.iter().collect::<Vec<_>>()).await;
     for hub in [&b, &c] {
         hub.pull(&a).await; // b through the log, c through the list of headers
-        assert_eq!(hub.count(&server).await, 0);
+        for server in &servers {
+            assert_eq!(hub.count(server).await, 0);
+        }
         hub.set_clock(NOW + 4 * MINUTE);
         hub.pull(&a).await;
-        assert_eq!(hub.count(&server).await, 1100, "{}", hub.name);
+        for server in &servers {
+            assert_eq!(hub.count(server).await, 550, "{}", hub.name);
+        }
     }
 }
 

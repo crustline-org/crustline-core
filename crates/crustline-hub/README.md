@@ -55,7 +55,11 @@ With `--mirror 1.root.json=REPO_ID` a Hub also carries the signed updates of tha
 
 Each sender, which is one IPv4 address or one IPv6 /64 network, may have 32 connections and make 1000 requests at once and 50 per second in the long run. A request with a large body counts as several. After that the Hub answers 429 with `rate_limited`, and other Hubs and clients wait before they continue. Addresses are kept in memory only, and only while they matter for these limits.
 
+When all 1024 connections are in use, a new one takes the place of the oldest one from the network that has the most. A network is 256 neighbouring IPv4 addresses or an IPv6 /48.
+
 With `--plain-http` there are no such limits, because the server in front hides the addresses. It has to set its own.
+
+An identity can have 1000 records at a time. The database grows to about 1 GiB. After that, the Hub forgets the identities that it has known for the shortest time, with their records. A flood of new identities therefore cannot fill the disk or push out servers that were there before, but new servers may have to wait until it is over.
 
 ## Interface
 

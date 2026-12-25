@@ -8,6 +8,7 @@
 //! - [`home`] says where an installed node keeps its files.
 //! - [`query`] asks the game for its name and players.
 //! - [`status`] is what the game says about itself.
+//! - [`updates`] says when an update may be installed.
 
 pub mod accounts;
 pub mod adapters;
@@ -23,3 +24,4 @@ pub mod query;
 pub mod settings;
 pub mod status;
 pub mod tokens;
+pub mod updates;

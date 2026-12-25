@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::TryLockError;
 use std::io::Seek;
@@ -15,7 +16,9 @@ use crate::error::{Error, SourceStatus};
 use crate::files::write_atomically;
 use crate::install::{Installation, Installed, fetch_verified};
 use crate::profile::{CHANNELS, check_keys};
-use crate::release::{Description, MAX_DESCRIPTION_BYTES, Release, description_path, listed};
+use crate::release::{
+    Description, MAX_DESCRIPTION_BYTES, Release, ReleaseKind, description_path, listed,
+};
 use crate::source::Source;
 use crate::tuf::{Client, MAX_METADATA_BYTES, Target, TufError};
 
@@ -138,6 +141,16 @@ impl Updater {
         self.installation().min_secure_version()
     }
 
+    /// The version that was installed before the present one.
+    pub fn previous(&self) -> Result<Option<Version>, Error> {
+        self.installation().previous()
+    }
+
+    /// Versions that did not work here, with the reason.
+    pub fn unfit(&self) -> Result<BTreeMap<Version, String>, Error> {
+        self.installation().unfit()
+    }
+
     /// Asks every source for metadata and reports what the freshest one offers.
     pub async fn check(&self, now: Timestamp) -> Result<Report, Error> {
         let mut statuses = Vec::new();
@@ -184,8 +197,32 @@ impl Updater {
         Ok(report)
     }
 
+    /// The releases in a report that can replace the installed version, newest
+    /// first. None of them is beyond a mandatory release, which cannot be skipped.
+    pub fn candidates<'a>(&self, report: &'a Report) -> Result<Vec<&'a Release>, Error> {
+        let installed = self.installed()?;
+        let minimum = self.min_secure_version()?;
+        let unfit = self.unfit()?;
+        let mut candidates: Vec<_> = report
+            .releases
+            .iter()
+            .filter(|release| installed.as_ref().is_none_or(|v| release.version > *v))
+            .filter(|release| minimum.as_ref().is_none_or(|v| release.version >= *v))
+            .filter(|release| !unfit.contains_key(&release.version))
+            .collect();
+        let is_mandatory =
+            |release: &&Release| matches!(release.kind, ReleaseKind::Mandatory { .. });
+        if installed.is_some()
+            && let Some(first) = candidates.iter().rposition(is_mandatory)
+        {
+            candidates.drain(..first);
+        }
+        Ok(candidates)
+    }
+
     /// Installs `wanted`, or the newest release if no version is given, from what
-    /// [`check`](Self::check) found.
+    /// [`check`](Self::check) found. Nothing watches whether it works; for that,
+    /// see [`replace`](Self::replace).
     ///
     /// The caller sees the report first, because a refused channel or an unusable
     /// release can mean that the newest release here is not the newest there is.
@@ -199,7 +236,19 @@ impl Updater {
             .iter()
             .find(|release| wanted.is_none_or(|version| release.version == *version))
             .ok_or_else(|| Error::NotOffered(wanted.cloned()))?;
-        let version = &release.version;
+        let result = self.unpack(report, &release.version).await?;
+        if let Installed::New(version) = &result {
+            self.installation().activate(version)?;
+        }
+        Ok(result)
+    }
+
+    /// Downloads a release and puts its files in place, but does not switch to it.
+    pub async fn unpack(&self, report: &Report, version: &Version) -> Result<Installed, Error> {
+        let mut releases = report.releases.iter();
+        let release = releases
+            .find(|release| release.version == *version)
+            .ok_or_else(|| Error::NotOffered(Some(version.clone())))?;
         if let Some(installed) = self.installed()? {
             if installed == *version {
                 return Ok(Installed::AlreadyCurrent(installed));
@@ -230,7 +279,7 @@ impl Updater {
             };
             match result {
                 Ok(file) => {
-                    installation.activate(version, file)?;
+                    installation.unpack(version, file)?;
                     return Ok(Installed::New(version.clone()));
                 }
                 Err(reason) => attempts.push((address.clone(), reason)),
@@ -393,7 +442,7 @@ impl Updater {
         }
     }
 
-    fn installation(&self) -> Installation<'_> {
+    pub(crate) fn installation(&self) -> Installation<'_> {
         Installation { root: &self.root }
     }
 }
