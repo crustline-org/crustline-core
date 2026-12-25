@@ -1,0 +1,93 @@
+#!/bin/sh
+# Builds the certificates used by tests/endorsement.rs: a made-up chip
+# manufacturer with a root and an intermediate, and endorsement certificates
+# in the shape real chips carry them. Nothing here belongs to a real
+# manufacturer or a real chip.
+#
+# Run it from any directory. It needs OpenSSL 3 and overwrites
+# tests/vectors/certificates. The tests do not depend on the keys, which are
+# thrown away, and pin their own clock, so the files only need regenerating
+# when a test needs a new shape of certificate.
+set -eu
+
+out="$(cd "$(dirname "$0")" && pwd)/certificates"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+days=36500
+# 2.23.133.8.1 is tcg-kp-EKCertificate.
+cat > ext.cnf <<'CNF'
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+[ek]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, keyEncipherment
+extendedKeyUsage = 2.23.133.8.1
+subjectAltName = critical, dirName:tpm
+authorityKeyIdentifier = keyid
+[ek_without_usage]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, keyEncipherment
+subjectAltName = critical, dirName:tpm
+[not_a_ca]
+basicConstraints = critical, CA:FALSE
+[tpm]
+1.2.23.133.2.1 = id:54455354
+2.2.23.133.2.2 = Test.TPM
+3.2.23.133.2.3 = id:00010000
+CNF
+
+rsa() { openssl genrsa -out "$1.key" "$2" 2>/dev/null; }
+request() { openssl req -new -key "$1.key" -subj "$2" -out "$1.csr"; }
+sign() { # name, issuer, section
+    openssl x509 -req -in "$1.csr" -CA "$2.pem" -CAkey "$2.key" -CAcreateserial \
+        -days "$days" -sha256 -extfile ext.cnf -extensions "$3" -out "$1.pem" 2>err.log || { cat err.log >&2; exit 1; }
+}
+
+# The manufacturer: an RSA root and an elliptic-curve intermediate.
+rsa root 3072
+openssl req -x509 -new -key root.key -subj "/O=Test Chip Maker/CN=Test Root" \
+    -days "$days" -sha256 -config ext.cnf -extensions ca -out root.pem
+openssl ecparam -name secp384r1 -genkey -noout -out intermediate.key
+request intermediate "/O=Test Chip Maker/CN=Test Intermediate"
+sign intermediate root ca
+
+# A chip of that manufacturer.
+rsa ek 2048
+request ek "/CN=unused"
+sign ek intermediate ek
+sign_as() { cp ek.csr "$1.csr"; sign "$1" "$2" "$3"; }
+sign_as ek-without-usage intermediate ek_without_usage
+
+# A software chip: it signs its own certificate.
+rsa software 2048
+openssl req -x509 -new -key software.key -subj "/CN=Software TPM" -days "$days" \
+    -sha256 -config ext.cnf -extensions ek -out software.pem
+
+# Another manufacturer the node does not trust.
+rsa other-root 3072
+openssl req -x509 -new -key other-root.key -subj "/O=Other Maker/CN=Other Root" \
+    -days "$days" -sha256 -config ext.cnf -extensions ca -out other-root.pem
+sign_as ek-of-other-maker other-root ek
+
+# A certificate that is not allowed to issue others, issuing one anyway.
+rsa leaf 2048
+request leaf "/O=Test Chip Maker/CN=Not A CA"
+sign leaf root not_a_ca
+sign_as ek-under-leaf leaf ek
+
+# A chip whose key is too short for the check.
+rsa short 1024
+request short "/CN=unused"
+sign short intermediate ek
+
+mkdir -p "$out"
+for name in root intermediate ek ek-without-usage software other-root \
+    ek-of-other-maker leaf ek-under-leaf short; do
+    openssl x509 -in "$name.pem" -outform DER -out "$out/$name.der"
+done
+openssl rsa -in ek.key -pubout -outform DER 2>/dev/null |
+    openssl rsa -pubin -inform DER -modulus -noout | sed 's/^Modulus=//' > "$out/ek.modulus.hex"

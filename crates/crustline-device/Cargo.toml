@@ -15,8 +15,10 @@ workspace = true
 aes = "0.9.4"
 cfb-mode = "0.9.1"
 hmac = "0.13.0"
+rustls-pki-types = "1"
 rsa = { version = "0.10.0", default-features = false, features = ["pkcs1v15", "std"] }
 sha2 = "0.11.3"
+webpki = { package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 aes = "0.9.4"

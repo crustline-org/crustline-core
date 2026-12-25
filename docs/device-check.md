@@ -68,7 +68,8 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | Wrapping the secret for credential activation | Built. Tested against a software stand-in written from the TPM 2.0 specification |
 | Checking the certification of the login key and the login signature | Built. Same tests, and a certification and a signature recorded from a hardware chip |
 | Accepting only keys the chip created and will not export | Built |
-| Step 2, the certificate chain and the list of manufacturer roots | Not built |
+| Step 2, the certificate chain up to a manufacturer root | Built. Tested with certificates of a made-up manufacturer, including a software chip that signs its own certificate. Revocation is not checked |
+| The list of manufacturer roots a node trusts | Not built. The check takes the roots from its caller |
 | The client's half and the Windows service | Not built |
 | Use of the check in the node at sign-in, the owner's setting | Not built |
 | Bans by device | Not built |
@@ -94,7 +95,7 @@ Not measured yet:
 - an installed service surviving a restart. The system account was tried through a one-time task, not a real service;
 - this crate's activation challenge against a real chip. The same parameters passed on the chip from a separate script, and the crate's checks of certification and signature pass on statements recorded from the chip;
 - chips of other manufacturers, other machines, Linux;
-- the certificate chain to the manufacturer root. On the machine measured the root was not in the Windows store.
+- the certificate chain of a real chip. On the machine measured the manufacturer's root was not in the Windows store and was not obtained, so the chain check has only seen made-up certificates.
 
 ## Open questions
 

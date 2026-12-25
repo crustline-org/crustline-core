@@ -560,6 +560,8 @@ dependencies = [
  "hex",
  "hmac",
  "rsa",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde_json",
  "sha2 0.11.3",
 ]

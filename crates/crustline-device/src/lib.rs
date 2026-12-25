@@ -18,17 +18,19 @@
 //! 3. **Login, every session.** The certified key signs the login transcript.
 //!    The node checks it with [`verify_login_signature`].
 //!
-//! Checking that the endorsement key belongs to a chip made by a known
-//! manufacturer is a separate step, done on the endorsement certificate
-//! before any of the above is trusted.
+//! Before any of that is trusted, [`verify_endorsement_certificate`] checks
+//! that the endorsement key belongs to a chip made by a manufacturer the node
+//! trusts. Without it a software chip passes every other step.
 
 mod attest;
 mod credential;
+mod endorsement;
 mod public;
 mod wire;
 
 pub use attest::{verify_certification, verify_login_signature};
 pub use credential::{Challenge, EndorsementKey, make_credential};
+pub use endorsement::{ManufacturerRoots, verify_endorsement_certificate};
 pub use public::{KeyRole, PublicArea};
 
 /// Why a device check was refused.
@@ -43,6 +45,11 @@ pub enum Error {
     WeakKey,
     /// The endorsement key is not a usable RSA key.
     BadEndorsementKey,
+    /// A certificate given as a manufacturer root cannot be used as one.
+    BadRoot,
+    /// The endorsement certificate does not lead to a trusted manufacturer,
+    /// is outside its validity period, or is not an endorsement certificate.
+    UntrustedChip,
     /// The secret to wrap is empty or too long for the key's hash.
     BadSecret,
     /// The statement was not produced inside a TPM, or is not a certification.
@@ -62,6 +69,8 @@ impl std::fmt::Display for Error {
             Self::UnsupportedAlgorithm => "the key uses an unsupported algorithm",
             Self::WeakKey => "the key is not bound to the chip as its role requires",
             Self::BadEndorsementKey => "the endorsement key is not a usable RSA key",
+            Self::BadRoot => "a manufacturer root certificate is not usable",
+            Self::UntrustedChip => "the chip is not certified by a trusted manufacturer",
             Self::BadSecret => "the secret is empty or too long",
             Self::NotACertification => "the statement is not a TPM key certification",
             Self::WrongNonce => "the statement answers a different challenge",
