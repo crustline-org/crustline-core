@@ -4,8 +4,9 @@ import random
 import unittest
 
 import sync_model
-from log_sync_model import (ANNOUNCE, DELTA, H_LOG, PLAN, PLAN_RECONCILED, PROFILE, PROPOSED, TTL,
-                            Params, World, broken, digest_sync, pull, run_history, sync)
+from log_sync_model import (ADOPTED, ANNOUNCE, DELTA, H_LOG, PENDING_MAX, PLAN,
+                            PLAN_RECONCILED, PROFILE, PROPOSED, Params, World,
+                            broken, pull, run_history, sync)
 
 A1 = (ANNOUNCE, 'a')
 P1 = (PROFILE, 'p')
@@ -244,6 +245,79 @@ class Findings(Scenario):
             for _ in range(2):
                 sync(b, a); sync(a, b)
             self.assertEqual({r.h for r in a.evidence[A1]} == {r.h for r in b.evidence[A1]}, expected)
+
+
+class AdoptedRules(Scenario):
+    """The wording that went into the plan after the findings (4.4 and 4.8 step 6)."""
+
+    def test_findings_stay_fixed(self):
+        a, b = self.world(ADOPTED, (0, -2))
+        sync(b, a)
+        a.accept(self.rec(10, ts=self.w.t + DELTA))
+        self.w.t += 1
+        sync(b, a)
+        self.assertNotIn(A1, b.store)
+        self.w.t += 1
+        sync(b, a)
+        self.assertIn(A1, b.store)
+
+    def test_far_future_header_after_a_reset_keeps_the_hub_recovering(self):
+        for rules, expected in ((ADOPTED, True), (broken('hold_after_reset', base=ADOPTED), False)):
+            a, b = self.world(rules)
+            b.wipe(); b.accept_delegation(self.d)
+            b.offset = -40
+            self.w.t += 20                         # B stands still at 100
+            a.accept(self.rec(10)); sync(b, a)
+            self.assertEqual(b.recovering, expected)
+            b.offset = 0
+            sync(b, a)
+            self.assertEqual(A1 in b.store, expected)
+
+    def test_full_pending_list_holds_the_cursor(self):
+        keys = [(ANNOUNCE, str(i)) for i in range(PENDING_MAX + 1)]
+        for rules, expected in ((ADOPTED, True), (broken('hold_when_full', base=ADOPTED), False)):
+            a, b = self.world(rules, (0, -2))
+            sync(b, a)
+            for i, K in enumerate(keys):
+                a.accept(self.rec(10 + i, K=K, ts=self.w.t + DELTA))
+            sync(b, a)
+            self.assertLessEqual(len(b.deferred['A']), PENDING_MAX)
+            self.w.t += 2
+            sync(b, a)
+            self.assertEqual(all(K in b.store for K in keys), expected)
+
+    def test_full_pending_list_is_emptied_while_the_cursor_is_held(self):
+        for rules, expected in ((ADOPTED, True), (broken('pending_first', base=ADOPTED), False)):
+            a, b = self.world(rules, (0, -2))
+            sync(b, a)
+            for i in range(PENDING_MAX):
+                a.accept(self.rec(10 + i, K=(ANNOUNCE, str(i)), ts=self.w.t + DELTA))
+            sync(b, a)
+            self.w.t += 2                              # those two are acceptable now
+            for i in range(PENDING_MAX + 1):           # and three newer ones are early again
+                a.accept(self.rec(20 + i, K=(PROFILE, str(i)), ts=self.w.t + DELTA))
+            sync(b, a)
+            self.assertEqual((ANNOUNCE, '0') in b.store, expected)
+
+    def test_expired_evidence_is_kept_but_not_served(self):
+        for rules, served in ((ADOPTED, 0), (broken('serve_valid_evidence_only', base=ADOPTED), 2)):
+            a, = self.world(rules, (0,))
+            a.accept(self.rec(10, K=P1, life=20)); a.accept(self.rec(11, K=P1, life=20))
+            self.w.t += 21
+            digest = [hd for hd in a.serve_digest() if hd.K == P1]
+            self.assertIn(P1, a.evidence)
+            self.assertEqual((len(digest), len(a.serve_fetch(10))), (served, served))
+
+    def test_record_refused_by_policy_for_now_is_requested_again(self):
+        for rules, expected in ((ADOPTED, True), (broken('defer_policy_refusals', base=ADOPTED), False)):
+            a, b = self.world(rules)
+            sync(b, a)
+            b.refused.add(A1)
+            a.accept(self.rec(10, deleted=True)); sync(b, a)
+            self.assertNotIn(A1, b.store)
+            b.refused.clear()
+            sync(b, a)
+            self.assertEqual(A1 in b.store, expected)
 
 
 class Agreement(unittest.TestCase):

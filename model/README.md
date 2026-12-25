@@ -107,12 +107,41 @@ A Hub keeps at most one pair of evidence per key. If three records share a versi
 
 ### Ambiguities in the plan
 
+These were in the text before the findings were applied.
+
 | Where | Problem | What the model does |
 |---|---|---|
 | 4.8, compaction | "The last entry for each key remains" removes one half of an evidence pair, which must stay in the log | Keeps the last entry per key, and both halves of a kept pair |
 | 3.8 and 4.5 | Two delegations of one generation conflict if the *keys* differ (3.8) or if the *content* differs (4.5) | Compares content |
 | 4.1 and 4.3 | Versions are compared lexicographically (4.1), but at equal times the *smaller* hash is newer (4.3) | Follows 4.3 |
 | 4.4 | No retention period is given for `equivocated` evidence | Keeps a pair while both records are valid |
+
+## The adopted wording
+
+The plan adopted R1 to R4 with some differences, and extended R1 to temporary refusals by local policy. The model checks that wording separately, again on 100,000 histories per variant:
+
+| Rules | L1 | L1, tombstone | E1 | G1 | G2 | I1, S1, P1, P2 | Histories with a violation |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Adopted** | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Adopted**, with temporary refusals | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| without `hold_after_reset` | 100 | 39 | 25 | 23 | 0 | 0 | 142 |
+| without `hold_when_full` | 19 | 4 | 4 | 4 | 0 | 0 | 26 |
+| without `pending_first` | 6 | 1 | 1 | 0 | 0 | 0 | 8 |
+| without `serve_valid_evidence_only` | 0 | 0 | 0 | 0 | 6,065 | 0 | 6,065 |
+| with temporary refusals, without `defer_policy_refusals` | 1,650 | 654 | 492 | 393 | 0 | 0 | 2,400 |
+
+G2 means that some Hubs keep serving conflict evidence that every Hub would now refuse, so digests cannot match.
+
+| Rule | Meaning |
+|---|---|
+| Cursor held by the header | The cursor stays if a header is more than `2Δ` ahead, instead of comparing clocks with the neighbour |
+| `hold_after_reset` | The same applies to `sync/heads` and digests after a cursor reset: the new cursor is not saved, and the Hub stays in `recovering` |
+| `hold_when_full` | The list of refused headers is bounded (2 per neighbour in the model). When it is full, the cursor stays |
+| `pending_first` | Refused headers are requested before the log is read, even if the cursor is held. Otherwise a full list holds the cursor, and the held cursor keeps the list full |
+| `serve_valid_evidence_only` | An evidence pair is kept until `ts + TTLmax + Δ`, but served only while both records are valid |
+| `defer_policy_refusals` | A record refused for now by a quota or a pending reachability check is remembered like an early one |
+
+`pending_first` is not in the plan yet. The model found it while checking the bounded list.
 
 ## How a history works
 
@@ -130,7 +159,6 @@ One unit of model time is a minute. Long periods are scaled down with their orde
 ### Not covered
 
 - Partial replication, where a Hub stores only some games.
-- Temporary refusals by local policy, such as a quota or a pending reachability check. A record refused this way and then skipped by the cursor is lost just as in R1.
 - Clocks set forward by mistake, several delegation slots, and root key rotation (profile B).
 - Traffic and delay. The second half of K-6 measures them on 10,000 records with real Hubs.
 
@@ -140,8 +168,8 @@ The models use only the Python standard library. They were run with Python 3.13.
 
 ```bash
 python3 -m unittest discover -s model              # scenarios, about a second
-python3 model/log_sync_model.py                    # every variant, 20,000 histories each, about 3 minutes on 4 cores
-python3 model/log_sync_model.py --histories 100000 # the tables above, about 15 minutes
+python3 model/log_sync_model.py                    # every variant, 20,000 histories each, several minutes on 4 cores
+python3 model/log_sync_model.py --histories 100000 # the tables above, about 25 minutes
 python3 model/log_sync_model.py --only plan proposed
 python3 -I model/sync_model.py 100000 1            # the original acceptance model
 ```

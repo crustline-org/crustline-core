@@ -25,9 +25,10 @@ DELTA = 5
 TTL = {ANNOUNCE: 15, PROFILE: 40}
 LIFE = 60                                   # D_max, the longest life of a delegation
 H_LOG = 30                                  # log horizon
+PENDING_MAX = 2                             # refused headers kept per neighbour, if bounded
 PAGE = 4                                    # headers in one sync/log response
 ID_KEY = (IDENTITY,)
-TRANSIENT = ('future', 'unknown_generation')    # refusals that can turn into acceptance later
+TRANSIENT = ('future', 'unknown_generation', 'policy')  # refusals that can turn into acceptance
 
 
 @dataclass(frozen=True)
@@ -57,12 +58,26 @@ class Rules:
     reset_cursors_on_recovery: bool = False  # R2: a Hub that lost data drops its own cursors
     forward_evidence: bool = False          # R3: evidence travels even when a newer version exists
     stable_evidence: bool = False           # R4: the evidence pair does not depend on order
+    # The wording adopted in the plan, where it differs from the proposal.
+    hold_by_header: bool = False            # the cursor stays on a header beyond now + 2 * DELTA
+    bounded_pending: bool = False           # at most PENDING_MAX refused headers per neighbour
+    keep_evidence_longer: bool = False      # a pair is kept as long as hwm, not while it is valid
+    # Details of the adopted wording. Switching one off must produce a violation.
+    hold_after_reset: bool = True           # the same applies to heads and digests after a reset
+    hold_when_full: bool = True             # a full list holds the cursor
+    pending_first: bool = True              # the list is emptied before the log is read
+    serve_valid_evidence_only: bool = True  # a kept pair is served only while both are valid
+    defer_policy_refusals: bool = True      # a temporary refusal by local policy is remembered
+    # Not a rule: histories also contain temporary refusals by local policy (4.2, class 2).
+    temporary_refusals: bool = False
 
 
 PLAN = Rules()
 PLAN_RECONCILED = Rules(reconcile_announcements=True)
 PROPOSED = Rules(defer_early=True, reset_cursors_on_recovery=True, forward_evidence=True,
                  stable_evidence=True)
+ADOPTED = replace(PROPOSED, hold_by_header=True, bounded_pending=True, keep_evidence_longer=True)
+ADOPTED_REFUSING = replace(ADOPTED, temporary_refusals=True)
 
 
 def broken(*names, base=PLAN):
@@ -139,6 +154,7 @@ class Hub:
         self.w, self.p, self.rules, self.name = world, world.p, world.rules, name
         self.offset = offset                # system clock minus true time
         self.t_max = 0
+        self.refused = set()                # keys that local policy refuses for now
         self.bodies_received = self.resets = 0
         self.wipe(recovering=False)
 
@@ -210,8 +226,19 @@ class Hub:
         self.hwm = {K: v for K, v in self.hwm.items()
                     if v[1] + self.p.ttl[K[0]] + self.p.delta >= n}
         self.store = {K: r for K, r in self.store.items() if self.validity(r) == 'ok'}
-        self.evidence = {K: e for K, e in self.evidence.items()
-                         if all(self.validity(r) == 'ok' for r in e)}
+        if self.rules.keep_evidence_longer:
+            self.evidence = {K: e for K, e in self.evidence.items()
+                             if e[0].ts + self.p.ttl[K[0]] + self.p.delta >= n}
+        else:
+            self.evidence = {K: e for K, e in self.evidence.items() if self._valid_pair(e)}
+
+    def _valid_pair(self, pair):
+        return all(self.validity(r) == 'ok' for r in pair)
+
+    def served_evidence(self):
+        if self.rules.serve_valid_evidence_only:
+            return {K: e for K, e in self.evidence.items() if self._valid_pair(e)}
+        return self.evidence
 
     # --- class 1 validity and acceptance (4.2 - 4.5) ----------------------------------------
 
@@ -275,6 +302,8 @@ class Hub:
         code = self.validity(r)
         if code != 'ok':
             return code
+        if r.K in self.refused:
+            return 'policy'
         top = self.hwm.get(r.K)
         if top is not None:
             if r.ver == top:
@@ -298,6 +327,8 @@ class Hub:
         """R3: two valid records with one (gen, ts) prove a conflict whatever the newest version is."""
         self.gc()
         codes = [self.validity(r) for r in pair]
+        if pair[0].K in self.refused and 'ok' in codes:
+            return 'policy'
         if codes == ['ok', 'ok']:
             for r in pair:
                 self.accept(r)
@@ -397,7 +428,7 @@ class Hub:
             if K[0] == kind and (self.rules.tombstones_in_heads or not r.deleted):
                 out[r.h] = header(r)
         if self.rules.evidence_in_heads:
-            for K, pair in self.evidence.items():
+            for K, pair in self.served_evidence().items():
                 if K[0] == kind:
                     out.update({r.h: header(r, evidence=True) for r in pair})
         return list(out.values())
@@ -418,7 +449,7 @@ class Hub:
         self.gc()
         if h in self.dels:
             return (self.dels[h],)
-        for pair in self.evidence.values():
+        for pair in self.served_evidence().values():
             for r in pair:
                 if r.h == h:
                     return pair if self.rules.forward_evidence else (r,)
@@ -473,8 +504,10 @@ class Hub:
 # connection breaks, so a session never sees a frozen neighbour.
 
 def _process(rx, tx, headers):
+    """Request and apply what the headers offer. Returns True if the cursor must stay."""
     ordered = sorted(headers, key=lambda hd: hd.K != ID_KEY)        # identity first
     ids = [hd for hd in ordered if hd.K == ID_KEY]
+    hold = False
     for group in (ids, ordered[len(ids):]):
         waiting = rx.deferred.get(tx.name, {})
         for hd in group:
@@ -489,19 +522,32 @@ def _process(rx, tx, headers):
             code = rx.take(hd, bodies)
             waiting = rx.deferred.setdefault(tx.name, {})
             waiting.pop(hd.h, None)
-            limit = rx.now() + 2 * rx.p.delta
-            if (rx.rules.defer_early and code in TRANSIENT and hd.gen <= limit
-                    and hd.ts <= limit):
+            if code not in TRANSIENT or not rx.rules.defer_early:
+                continue
+            if code == 'policy' and not rx.rules.defer_policy_refusals:
+                continue
+            if max(hd.gen, hd.ts) > rx.now() + 2 * rx.p.delta:
+                hold |= rx.rules.hold_by_header
+            elif rx.rules.bounded_pending and len(waiting) >= PENDING_MAX:
+                hold |= rx.rules.hold_when_full
+            else:
                 waiting[hd.h] = hd
+    return hold
 
 
-def _may_advance(rx, tx_time):
+def _may_advance(rx, tx_time, hold):
     """R1: beyond DELTA the receiver cannot tell what is early, so the cursor stays."""
-    return not rx.rules.defer_early or tx_time - rx.now() <= rx.p.delta
+    if not rx.rules.defer_early or rx.rules.hold_by_header:
+        return not hold
+    return not hold and tx_time - rx.now() <= rx.p.delta
 
 
 def pull(rx, tx):
     """rx reads the change log of tx. Yields the stage reached."""
+    if rx.rules.bounded_pending and rx.rules.pending_first:
+        # Refused headers come first and even if the cursor is held. Otherwise a full list holds
+        # the cursor, and the held cursor keeps the list from being emptied.
+        yield from _process(rx, tx, list(rx.deferred.get(tx.name, {}).values()))
     cursor = rx.cursors.get(tx.name)
     waiting = list(rx.deferred.get(tx.name, {}).values())
     tx_time = tx.now()
@@ -512,13 +558,13 @@ def pull(rx, tx):
         head = tx.serve_head()
         headers = tx.serve_digest()
         yield 'digest received'
-        yield from _process(rx, tx, headers)
+        hold = yield from _process(rx, tx, headers)
         headers, tx_time = tx.serve_heads(), max(tx_time, tx.now())
         yield 'heads received'
-        yield from _process(rx, tx, headers)
+        hold |= yield from _process(rx, tx, headers)
         if not rx.rules.head_before_reconcile:
             head = tx.serve_head()
-        if not _may_advance(rx, tx_time):
+        if rx.rules.hold_after_reset and not _may_advance(rx, tx_time, hold):
             return
         cursor = rx.cursors[tx.name] = head
         if rx.recovering:
@@ -532,8 +578,8 @@ def pull(rx, tx):
         if not rx.rules.cursor_after_batch:
             rx.cursors[tx.name] = (cursor[0], pos)
         yield 'headers received'
-        yield from _process(rx, tx, headers)
-        if not _may_advance(rx, tx_time):
+        hold = yield from _process(rx, tx, headers)
+        if not _may_advance(rx, tx_time, hold):
             return
         done = pos == cursor[1] or len(headers) < PAGE
         cursor = rx.cursors[tx.name] = (cursor[0], pos)
@@ -635,6 +681,8 @@ class History:
         self.cur, self.stolen = None, set()
         self.last = {}                      # key -> last record of the owner
         self.covered = Counter()
+        # A separate source, so that a seed gives the same history with and without refusals.
+        self.policy = random.Random(f'policy {seed}') if rules.temporary_refusals else None
 
     # The hash is random, so neither side of a conflict is systematically the winner.
     def new_hash(self):
@@ -771,6 +819,8 @@ class History:
                 self.adversary()
             elif a < 0.65:
                 self.hub_event()
+            if self.policy and self.policy.random() < 0.15:     # a refusal starts or ends
+                self.policy.choice(self.hubs).refused ^= {self.policy.choice(KEYS)}
             for _ in range(rnd.randint(0, 3)):
                 self.start_session()
             self.step_sessions()
@@ -800,6 +850,7 @@ class History:
         self.sessions.clear()
         for h, offset in zip(self.hubs, self.normal):
             h.offset = offset
+            h.refused.clear()
         hubs, found = self.hubs, set()
 
         if self.liar:                       # it still lies, but a withheld item would be news
@@ -853,6 +904,13 @@ class History:
             sets = [frozenset(r.h for e in h.evidence.values() for r in e if everywhere(r))
                     | frozenset(h.dels if alive and len(h.dels) > 1 else ()) for h in hubs]
             self.covered['G1'] += settled and any(sets)
+            # Evidence that every Hub would refuse, served by some Hubs only, never reconciles.
+            served = [{hd.h for hd in h.serve_digest() if hd.evidence and hd.K != ID_KEY}
+                      for h in hubs]
+            kept = {r.h: r for h in hubs for e in h.evidence.values() for r in e}
+            if any(all(h.validity(kept[x]) != 'ok' for h in hubs)
+                   for x in set().union(*served) - set.intersection(*served)):
+                found.add('G2')
             if settled and len(set(sets)) != 1:
                 found.add('G1')
         return found
@@ -884,6 +942,12 @@ VARIANTS = {
         'request_equal_version', 'identity_by_generation', 'cursor_after_batch',
         'evidence_in_heads', 'compaction_keeps_evidence', 'new_log_id_on_restart',
         'head_before_reconcile', 'tombstones_in_heads', 'monotonic_time')},
+    'adopted': ADOPTED,
+    'adopted, refusals': ADOPTED_REFUSING,
+    **{f'adopted - {name}': broken(name, base=ADOPTED) for name in (
+        'hold_after_reset', 'hold_when_full', 'pending_first', 'serve_valid_evidence_only')},
+    'adopted, refusals - defer_policy_refusals': broken('defer_policy_refusals',
+                                                        base=ADOPTED_REFUSING),
 }
 
 
@@ -916,9 +980,9 @@ def main():
                 covered.update(c)
             failed = found.pop('any', 0)
             detail = ', '.join(f'{k}: {v}' for k, v in sorted(found.items())) or 'none'
-            print(f'{name:38s} histories={args.histories} failed={failed} violations: {detail}',
+            print(f'{name:42s} histories={args.histories} failed={failed} violations: {detail}',
                   flush=True)
-            if name in ('plan', 'proposed'):
+            if name in ('plan', 'proposed', 'adopted', 'adopted, refusals'):
                 print('  checks made: ' + ', '.join(f'{k}: {v}' for k, v in sorted(covered.items())))
 
 
