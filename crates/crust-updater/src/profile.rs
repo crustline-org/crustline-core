@@ -19,7 +19,7 @@ pub(crate) fn is_priority(channel: &str) -> bool {
 ///
 /// TUF counts key identifiers, and one key may appear under several of them. Its
 /// holder could then meet a threshold alone.
-pub(crate) fn check_keys(roles: &[RoleKeys]) -> Result<(), SourceStatus> {
+pub fn check_keys(roles: &[RoleKeys]) -> Result<(), SourceStatus> {
     for RoleKeys { role, keys, .. } in roles {
         if let Some(key) = keys
             .iter()

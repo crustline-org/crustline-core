@@ -49,7 +49,7 @@ uv run crust-release publish $dirs --online-key demo/keys/online-1.pem
 uv run crust-release status $dirs
 ```
 
-`status` shows the release, and `demo/repo` can now be offered by any static file server.
+`status` shows the release, and `demo/repo` can now be offered by any static file server, or sent to Hubs with [`crust-offer`](../crates/crust-mirror/README.md).
 
 ## Commands
 
