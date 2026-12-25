@@ -131,6 +131,8 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
+An installed node also shows new versions there, and the owner [chooses when they are installed](../../docs/installation.md#updates). The panel cannot install them, because the node has no right to replace itself.
+
 A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game, such as the one [for open.mp](../../adapters/open-mp/README.md), listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
 
 ## Another machine

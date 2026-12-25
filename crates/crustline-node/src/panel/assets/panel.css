@@ -484,6 +484,11 @@ input::placeholder {
   margin-top: 20px;
 }
 
+.updates .details {
+  margin-top: 13px;
+  border-top: 1px solid var(--line);
+}
+
 /* Tables */
 
 .search {
