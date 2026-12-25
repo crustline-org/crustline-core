@@ -1,5 +1,7 @@
 //! The HTTP interface of a Hub, from the side of nodes and players.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
@@ -11,8 +13,10 @@ use crustline_net::system_clock;
 /// Bounds the work that a Hub can cause with a catalog that never ends.
 const MAX_PAGES: usize = 2000;
 
+/// Copies share one connection.
+#[derive(Clone)]
 pub struct HubClient {
-    connector: HubConnector,
+    connector: Arc<HubConnector>,
     network: Network,
 }
 
@@ -25,8 +29,12 @@ pub struct Entry {
 
 impl HubClient {
     pub fn new(address: HubAddress, network: Network) -> Self {
+        Self::with_connector(HubConnector::new(address, network), network)
+    }
+
+    pub fn with_connector(connector: HubConnector, network: Network) -> Self {
         Self {
-            connector: HubConnector::new(address, network),
+            connector: Arc::new(connector),
             network,
         }
     }
@@ -36,8 +44,36 @@ impl HubClient {
     }
 
     /// The identity that the Hub has proven, or the one it has to prove.
-    pub async fn id(&self) -> Option<SubjectId> {
-        self.connector.id().await
+    pub fn id(&self) -> Option<SubjectId> {
+        self.connector.id()
+    }
+
+    /// The address with the HubID, after the Hub has proven its identity.
+    pub fn proven_address(&self) -> Option<HubAddress> {
+        let id = self.connector.proven_id()?;
+        Some(self.address().clone().with_id(id))
+    }
+
+    /// The games whose servers the Hub stores, or `None` for all games.
+    pub async fn games(&self) -> Result<Option<Vec<Vec<u8>>>> {
+        let info = self.get("info", &[]).await?;
+        let Value::Map(fields) = info.context(MALFORMED)? else {
+            anyhow::bail!(MALFORMED);
+        };
+        // Older Hubs do not say it, because they store all games.
+        let games = fields.into_iter().find(|(key, _)| *key == Value::Uint(4));
+        match games {
+            None | Some((_, Value::Null)) => Ok(None),
+            Some((_, games)) => byte_strings(games).map(Some),
+        }
+    }
+
+    /// Other Hubs that this one has seen: for each, the records that prove its
+    /// announcement. Not verified.
+    pub async fn hubs(&self) -> Result<Vec<Vec<Vec<u8>>>> {
+        let hubs = self.get("hubs", &[]).await?;
+        let hubs = items(hubs.context("the Hub names no others")?)?;
+        hubs.into_iter().map(byte_strings).collect()
     }
 
     /// Publishes records and returns the result code of each.

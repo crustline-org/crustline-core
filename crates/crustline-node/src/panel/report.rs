@@ -53,6 +53,7 @@ struct AddressView {
 #[derive(Serialize)]
 struct HubView {
     address: String,
+    is_found: bool,
     state: Listing,
     last_success: Option<u64>,
     listed_until: Option<u64>,
@@ -159,6 +160,7 @@ impl HubView {
         let is_listed = hub.listed_until.is_some_and(|until| until > now);
         Self {
             address: hub.address.clone(),
+            is_found: hub.is_found,
             state: match (&hub.failure, is_listed) {
                 (None, true) => Listing::Listed,
                 (Some(_), true) => Listing::Unreachable,
@@ -340,6 +342,7 @@ mod tests {
             last_success: listed_until.map(|_| 1),
             listed_until,
             failure,
+            ..HubState::default()
         };
         HubView::new(&state, 10)
     }

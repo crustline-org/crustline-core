@@ -13,6 +13,18 @@ crustd run --hub 'https://127.0.0.1:8443#<HubID>' --hub 'https://127.0.0.1:8444#
 
 `init` creates the identity and shows its recovery phrase once. The phrase is not stored. The file `server.identity` contains only a working key, so it has to be kept private but does not have to be backed up.
 
+## Finding Hubs
+
+One Hub is enough to begin with. A public server should be shown by five, so the node asks the Hubs it knows for others and announces the server there too. The owner's choice comes first: Hubs named by the owner are never given up, and others are found only if there are fewer than five, or if some have failed for five minutes. A Hub that the node found is replaced after the same time.
+
+- `--publish-to`, or `publish_to` in the settings, changes the number. With a number that is not larger than that of the named Hubs, the node looks for others only while some of those fail. With `--publish-to 0` it uses only the named ones.
+- A Hub has to prove its identity first, and has to store servers of this game. Those in different networks are preferred.
+- The node remembers Hubs in `--hub-list`, which is `data/hubs.txt` on an installed node.
+- Found Hubs at local addresses are refused unless `--allow-network` permits them.
+- Players who sign in can ask the node which Hubs show the server (`GET /crustline/v1/hubs`). They find the server through them after it has moved. A private server names none.
+
+The owner panel marks the Hubs that the node found.
+
 ## Settings of an installed node
 
 `crustd run --home DIRECTORY` reads everything from the directory of an [installed node](src/home.rs). The owner edits `config/crustd.toml`:
@@ -24,6 +36,7 @@ address = "192.0.2.7:27015"
 max_players = 50
 visibility = "public"
 hubs = ["https://192.0.2.1:8443#<HubID>"]
+publish_to = 5  # how many Hubs should show the server
 
 [hub]
 enabled = false

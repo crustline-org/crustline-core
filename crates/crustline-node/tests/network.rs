@@ -25,8 +25,7 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::server::{Limits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
-use crustline_node::hub_state::HubBoard;
-use crustline_node::publisher::{Schedule, run};
+use crustline_node::publisher::{Destinations, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::status::{self, Reports, Status};
 use encoding_rs::WINDOWS_1251;
@@ -168,17 +167,20 @@ impl RunningNode {
             spacing: SPACING,
             retry: Duration::from_millis(50),
             farewell: Duration::from_secs(1),
+            ..Schedule::default()
         };
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
-            let addresses = hubs.iter().map(|hub| hub.address().to_string());
-            let board = Arc::new(HubBoard::new(addresses));
+            let destinations = Destinations {
+                chosen: hubs,
+                search: None,
+                board: Arc::default(),
+            };
             run(
                 &mut identity,
                 &announcement,
                 reports,
-                hubs,
-                &board,
+                destinations,
                 schedule,
                 stopped,
             )
@@ -587,7 +589,7 @@ impl TestHub {
             }
         });
         let address: HubAddress = address.parse().unwrap();
-        let id = self.client.id().await.unwrap();
+        let id = self.client.id().unwrap();
         HubClient::new(address.with_id(id), NET)
     }
 }

@@ -65,8 +65,8 @@ impl Neighbour {
         self.peer.address().to_string()
     }
 
-    pub async fn id(&self) -> Option<SubjectId> {
-        self.peer.id().await
+    pub fn id(&self) -> Option<SubjectId> {
+        self.peer.id()
     }
 
     /// Whether there have been too many failures.
@@ -117,7 +117,7 @@ async fn read(context: &Context, peer: &HttpPeer, is_same_network: &mut bool) ->
     }
     let address = peer.address().to_string();
     pull(&context.hub, &address, peer).await?;
-    if let Some(id) = peer.id().await {
+    if let Some(id) = peer.id() {
         let remember = context
             .hub
             .with_store(move |store, now| store.remember_hub(id, &address, true, now));
