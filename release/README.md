@@ -56,7 +56,9 @@ uv run crust-release status $dirs
 | Command | Purpose |
 |---|---|
 | `test-key` | Generate a P-256 or Ed25519 key pair for tests |
-| `import-key` | Read a public key from a [hardware token](#hardware-keys) |
+| `tpm-key` | Create a key [in the TPM of a Windows computer](#without-hardware-keys) |
+| `file-key` | Create a key in an [encrypted file](#without-hardware-keys), such as on a USB drive |
+| `import-key` | Read a public key from a [hardware token](#hardware-keys) or a TPM |
 | `init` | Stage a new repository from a [profile](profiles/poc.toml) |
 | `add-release` | Stage files for a channel |
 | `change-keys` | Stage the keys and thresholds of a changed profile |
@@ -93,7 +95,43 @@ uv run --extra hsm crust-release sign $dirs --key hsm:2
 
 The number is the PKCS#11 identifier of the key, and slot 9c is number 2. With several tokens connected, add the label of one: `"hsm:2?label=YubiKey+PIV+%23123"`, where `%23` stands for `#`. The tool asks for the PIN once per command and never repeats a wrong one.
 
-The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them.
+The tests use [SoftHSM](https://github.com/softhsm/SoftHSMv2) through the same interface. They need the packages `softhsm2` and `opensc`, and are skipped without them. On Windows, the tests of TPM keys use the software key store of Windows, which has the same interface but no PIN window. A real TPM has not been tried yet.
+
+## Without hardware keys
+
+Until everyone who signs has a hardware token, a closed test can use what a normal Windows computer offers. The profile [`solo.toml`](profiles/solo.toml) is made for one person. Two of these three keys must sign:
+
+| Key | Place | Protected by |
+|---|---|---|
+| `laptop` | The TPM 2.0 of the computer. It cannot be copied | A PIN, which Windows asks for in its own window |
+| `usb-1` | An encrypted file on a USB drive, used for signing | A generated passphrase on paper |
+| `usb-2` | The same on a second drive, kept in another place | Another passphrase on paper |
+
+```powershell
+mkdir solo; copy profiles\solo.toml solo\
+uv run crust-release tpm-key laptop --out solo\keys
+uv run crust-release tpm-key online --out solo\keys --no-pin
+uv run crust-release file-key usb-1 --out solo\keys --private E:\
+uv run crust-release file-key usb-2 --out solo\keys --private F:\
+
+uv run crust-release init --repo solo\repo --staging solo\staging --profile solo\solo.toml
+uv run crust-release sign --repo solo\repo --staging solo\staging --key tpm:laptop
+uv run crust-release sign --repo solo\repo --staging solo\staging --key E:\usb-1.pem
+uv run crust-release publish --repo solo\repo --staging solo\staging --online-key tpm:online
+```
+
+The key `online` signs only the freshness of the metadata. It has no PIN, so that a scheduled task can run `refresh` every day.
+
+| Event | Consequence |
+|---|---|
+| The computer is lost, or its TPM is cleared | The keys `laptop` and `online` are gone. [Replace them](#replacing-keys) with the signatures of both drives. Nodes follow by themselves |
+| One drive or its passphrase is lost | Replace it with the signatures of the other two keys |
+| Two of the three keys are lost | The repository cannot be continued, and every node needs a new RepoID |
+| Malware runs on the computer while two keys sign there | It can have its own files signed. Only signers with separate computers prevent this |
+
+One person is not enough for a public release, because the signers are meant to check each other. Hardware tokens and further people take over the places in the profile later, and nodes do not have to be reinstalled.
+
+The TPM signs with P-256. Make a trial release first, because TPMs differ.
 
 ## Replacing keys
 
