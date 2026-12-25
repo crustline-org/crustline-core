@@ -138,7 +138,12 @@ impl Updater {
             let _ = service.start();
             return Err(Error::Service(reason));
         }
-        installation.activate(to)?;
+        if let Err(error) = installation.activate(to) {
+            // The old version is still the active one, and must not stay stopped.
+            let _ = service.start();
+            installation.close()?;
+            return Err(error);
+        }
         self.start(&mut journal, service)?;
         self.watch(journal, service, watch)
     }
@@ -358,6 +363,7 @@ mod tests {
         process: Option<(Version, Duration)>,
         is_stopped: bool,
         starts: u32,
+        disk_is_full_while_stopped: bool,
     }
 
     fn version(major: u64) -> Version {
@@ -383,6 +389,7 @@ mod tests {
                 process: None,
                 is_stopped: false,
                 starts: 0,
+                disk_is_full_while_stopped: false,
             };
             machine.installation().activate(&version(1)).unwrap();
             machine.start().unwrap();
@@ -427,6 +434,7 @@ mod tests {
             crash::point();
             self.process = None;
             self.is_stopped = true;
+            crash::refuse_writes(self.disk_is_full_while_stopped);
             crash::point();
             Ok(())
         }
@@ -434,6 +442,7 @@ mod tests {
         fn start(&mut self) -> Result<(), String> {
             crash::point();
             self.is_stopped = false;
+            crash::refuse_writes(false);
             if self.process.is_none() {
                 self.starts += 1;
                 self.process = Some((self.active(), self.clock));
@@ -630,6 +639,18 @@ mod tests {
         }
         // Otherwise, the interruptions have not happened.
         assert!(STEPS.with(Cell::get) > 60, "{}", STEPS.with(Cell::get));
+    }
+
+    #[test]
+    fn if_the_switch_fails_the_old_version_starts_again() {
+        let mut machine = Machine::new(New::Works);
+        let updater = machine.updater();
+        machine.disk_is_full_while_stopped = true;
+        let result = updater.replace(&version(2), &mut machine, Watch::UntilItWorks);
+        assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+        assert_eq!(machine.starts, 2);
+        assert_eq!(machine.running(), Some(version(1)));
+        assert_eq!(on_trial(machine.directory.path()).unwrap(), None);
     }
 
     #[test]

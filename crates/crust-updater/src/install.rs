@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::error::Error;
-use crate::files::{persist, read_optional, sync_directory, write_atomically};
+use crate::files::{patiently, persist, read_optional, sync_directory, write_atomically};
 use crate::release::COMPONENT;
 use crate::source::{FetchError, Source};
 use crate::tuf::Target;
@@ -202,9 +202,10 @@ impl Installation<'_> {
         let destination = releases.join(version.to_string());
         if destination.exists() {
             // Left by an earlier installation. It is not the active version.
-            fs::remove_dir_all(&destination)?;
+            patiently(|| std::fs::remove_dir_all(&destination))?;
         }
-        fs::rename(prepared.keep(), &destination)?;
+        let prepared = prepared.keep();
+        patiently(|| std::fs::rename(&prepared, &destination))?;
         sync_directory(&releases)
     }
 

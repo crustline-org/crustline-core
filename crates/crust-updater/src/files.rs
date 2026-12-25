@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use fs_err as fs;
 use tempfile::NamedTempFile;
@@ -14,7 +15,12 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut file = readable_by_all().tempfile_in(directory)?;
     file.write_all(content)?;
     #[cfg(test)]
-    crate::crash::point();
+    {
+        crate::crash::point();
+        if crate::crash::refuses_writes() {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+    }
     persist(file, path)?;
     #[cfg(test)]
     crate::crash::point();
@@ -23,7 +29,7 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
 
 /// Deletes a file for good.
 pub fn remove(path: &Path) -> io::Result<()> {
-    fs::remove_file(path)?;
+    patiently(|| std::fs::remove_file(path))?;
     #[cfg(test)]
     crate::crash::point();
     sync_directory(path.parent().expect("a file path has a parent"))
@@ -45,8 +51,36 @@ fn readable_by_all() -> tempfile::Builder<'static, 'static> {
 /// Flushes a temporary file to disk and moves it to `path`.
 pub fn persist(file: NamedTempFile, path: &Path) -> io::Result<()> {
     file.as_file().sync_all()?;
-    file.persist(path)?;
+    let mut file = Some(file);
+    patiently(|| {
+        let unsaved = file.take().expect("every failure returns the file");
+        unsaved.persist(path).map(drop).map_err(|failure| {
+            file = Some(failure.file);
+            failure.error
+        })
+    })?;
     sync_directory(path.parent().expect("a file path has a parent"))
+}
+
+/// Repeats something that Windows refuses while another program has the file
+/// open, such as `status` or a virus scanner. They are done within moments.
+pub fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    /// `ERROR_SHARING_VIOLATION`
+    const IN_USE: i32 = 32;
+    let start = Instant::now();
+    loop {
+        match action() {
+            Err(error)
+                if cfg!(windows)
+                    && (error.kind() == io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(IN_USE))
+                    && start.elapsed() < Duration::from_secs(5) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Makes renames inside a directory durable. Windows has no equivalent call.
@@ -59,7 +93,7 @@ pub fn sync_directory(directory: &Path) -> io::Result<()> {
 
 /// Reads a file, or returns `None` if it does not exist.
 pub fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+    match patiently(|| std::fs::read(path)) {
         Ok(content) => Ok(Some(content)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
