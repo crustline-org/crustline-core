@@ -29,9 +29,45 @@ pub struct RunningHub {
 }
 
 impl RunningHub {
+    /// A Hub for this machine only, without TLS.
     pub async fn start(
         program: &Path,
         database: &Path,
+        neighbours: &[String],
+        interval: Duration,
+    ) -> Result<Self> {
+        let options = ["--listen", "127.0.0.1:0", "--plain-http"];
+        Self::spawn(program, database, &options, neighbours, interval).await
+    }
+
+    /// A Hub that other machines can reach, with TLS.
+    pub async fn start_public(
+        program: &Path,
+        database: &Path,
+        listen: &str,
+        neighbour: &str,
+        interval: Duration,
+    ) -> Result<Self> {
+        let (_, port) = listen.rsplit_once(':').context("expected HOST:PORT")?;
+        let neighbours = [neighbour.to_owned()];
+        let options = ["--listen", listen];
+        let hub = Self::spawn(program, database, &options, &neighbours, interval).await?;
+        let (_, id) = hub
+            .address
+            .split_once('#')
+            .context("the HubID is missing")?;
+        let address = format!("https://127.0.0.1:{port}#{id}");
+        Ok(Self {
+            peer: HttpPeer::new(address.parse()?, NETWORK),
+            address,
+            ..hub
+        })
+    }
+
+    async fn spawn(
+        program: &Path,
+        database: &Path,
+        options: &[&str],
         neighbours: &[String],
         interval: Duration,
     ) -> Result<Self> {
@@ -43,11 +79,11 @@ impl RunningHub {
         command
             .arg("--database")
             .arg(database)
-            .args(["--listen", "127.0.0.1:0", "--sync-interval"])
+            .arg("--sync-interval")
             .arg(interval.as_secs().to_string())
             .arg("--identity")
             .arg(&identity)
-            .arg("--plain-http")
+            .args(options)
             // Only the chosen links are measured.
             .args(["--neighbours", "0"])
             .stdout(Stdio::piped())
@@ -72,23 +108,7 @@ impl RunningHub {
 
     pub async fn publish(&self, records: &[Record]) -> Result<()> {
         let hub = HubConnector::new(self.address.parse()?, NETWORK);
-        for batch in records.chunks(MAX_BATCH) {
-            let wires = batch
-                .iter()
-                .map(|record| Value::Bytes(record.wire().to_vec()));
-            let body = cbor::encode(&Value::Array(wires.collect()));
-            let answer = hub.post("records", body).await?;
-            let answer = answer.and_then(|answer| cbor::decode(&answer).ok());
-            let Some(Value::Array(results)) = answer else {
-                bail!("the answer of the Hub is malformed");
-            };
-            let good = [Value::text("accepted"), Value::text("equivocated")];
-            ensure!(
-                results.len() == batch.len() && results.iter().all(|result| good.contains(result)),
-                "the Hub refused a record: {results:?}"
-            );
-        }
-        Ok(())
+        publish(&hub, records).await
     }
 
     /// Waits until the Hub has made so many changes.
@@ -100,6 +120,28 @@ impl RunningHub {
         }
         Ok(())
     }
+}
+
+/// Publishes records, which the Hub has to accept.
+pub async fn publish(hub: &HubConnector, records: impl IntoIterator<Item = &Record>) -> Result<()> {
+    let wires = records.into_iter();
+    let wires: Vec<_> = wires.map(|record| record.wire().to_vec()).collect();
+    for batch in wires.chunks(MAX_BATCH) {
+        let batch_values = batch.iter().cloned().map(Value::Bytes);
+        let body = cbor::encode(&Value::Array(batch_values.collect()));
+        let answer = hub.post("records", body).await?;
+        let answer = answer.and_then(|answer| cbor::decode(&answer).ok());
+        let Some(Value::Array(results)) = answer else {
+            bail!("the answer of the Hub is malformed");
+        };
+        // A request can arrive twice after a broken connection.
+        let good = ["accepted", "duplicate", "equivocated"].map(Value::text);
+        ensure!(
+            results.len() == batch.len() && results.iter().all(|result| good.contains(result)),
+            "the Hub refused a record: {results:?}"
+        );
+    }
+    Ok(())
 }
 
 /// All headers of a Hub, in an order that does not depend on the Hub.

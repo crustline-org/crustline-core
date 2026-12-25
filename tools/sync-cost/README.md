@@ -105,11 +105,32 @@ One minute of announcements means 2,000 of them, because each server renews its 
 - **Constant traffic is about 1.2 MB per minute for each neighbour that is read,** or 150 kbit/s, if every announcement comes from that neighbour. Announcements that are already known cost only their header.
 - **A regular comparison would be cheap as well.** Reading the list of all headers every 10 minutes adds about 2 MB to about 12 MB. It is unnecessary rather than too expensive.
 
+## Two machines
+
+`network` measures two Hubs on different machines over a real network and with TLS. One Hub, the simulated servers and the observer run on the first machine. 2,000 servers renew their announcements every 5 minutes for 26 minutes, half of them at each Hub. The second Hub is killed after 14 minutes and comes back 5 minutes later. Meanwhile its servers publish to the first one.
+
+The tool prints the delays in both directions, the traffic of one direction, and how long the second Hub needs to catch up. It fails if a record is lost or if the Hubs end up with different records. All times come from the clock of the first machine.
+
+Both machines need Linux with systemd and an open TCP port 7443. Build static programs, copy them and [`run.sh`](network/run.sh) into one directory on each machine, and start both sides as root within 10 minutes, the second machine first:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --target x86_64-unknown-linux-musl \
+  --package crustline-hub --package crustline-sync-cost
+
+./run.sh there <address of the first machine>   # on the second machine
+./run.sh here <address of the second machine>   # on the first machine
+```
+
+Each side runs in the background with low priority and at most half a processor core and 512 MB of memory. It writes `work/log` and ends by itself after 45 minutes at the latest. `./run.sh stop` ends it at once, and `./run.sh clean` removes its files, the log included.
+
+`crustline-sync-cost <crustline-hub> network 0.0.0.0:17443 127.0.0.1:17444 --quick` tries the same in half a minute with 200 servers. It needs another Hub at that address, which uses the network `73796e632d6b3600`, names the first Hub with `--peer` and synchronizes every second.
+
 ## Limits of the measurements
 
 - The comparison lists all headers. The plan would compare digests of buckets first. That saves little for announcements, because a fifth of them changes every minute.
 - The break and the crash happened once, with three Hubs and clocks that agree. Random histories with wrong clocks and lost writes are covered by the [model](../../model/README.md).
-- TLS is not measured.
+- The measurements on one machine are without TLS.
 - The measurements of single events do not include a network delay. Requests follow one after another, so the distance matters: a minute of announcements takes about 60 round trips, which is 6 seconds at 100 ms each. The first comparison takes about 600 round trips, or a minute.
 - The digests that the plan describes for long-lived records are not implemented. The Hub reads the full list of headers instead, but only when the log cannot be continued.
 - The Hubs were killed as processes. A power failure can also lose data that the operating system has not written yet.
