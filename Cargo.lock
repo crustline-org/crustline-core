@@ -557,8 +557,10 @@ dependencies = [
  "aes",
  "cfb-mode",
  "getrandom 0.4.4",
+ "hex",
  "hmac",
  "rsa",
+ "serde_json",
  "sha2 0.11.3",
 ]
 

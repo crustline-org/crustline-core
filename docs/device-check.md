@@ -66,7 +66,7 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | Part | State |
 |---|---|
 | Wrapping the secret for credential activation | Built. Tested against a software stand-in written from the TPM 2.0 specification |
-| Checking the certification of the login key and the login signature | Built, same tests |
+| Checking the certification of the login key and the login signature | Built. Same tests, and a certification and a signature recorded from a hardware chip |
 | Accepting only keys the chip created and will not export | Built |
 | Step 2, the certificate chain and the list of manufacturer roots | Not built |
 | The client's half and the Windows service | Not built |
@@ -92,7 +92,7 @@ One laptop: Windows 11, a Microsoft Pluton chip in an AMD processor.
 Not measured yet:
 
 - an installed service surviving a restart. The system account was tried through a one-time task, not a real service;
-- this crate's challenge against a real chip, as opposed to the software stand-in;
+- this crate's activation challenge against a real chip. The same parameters passed on the chip from a separate script, and the crate's checks of certification and signature pass on statements recorded from the chip;
 - chips of other manufacturers, other machines, Linux;
 - the certificate chain to the manufacturer root. On the machine measured the root was not in the Windows store.
 
