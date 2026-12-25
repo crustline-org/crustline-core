@@ -11,6 +11,7 @@ player would run. The names in brackets are tests of the architecture plan.
 import json
 import os
 import re
+import select
 import socket
 import ssl
 import subprocess
@@ -63,21 +64,30 @@ class Relay:
         except OSError:
             player.close()
             return
-        for pair in ((player, server), (server, player)):
-            threading.Thread(target=self.copy, args=pair, daemon=True).start()
+        with player, server:
+            self.copy(player, server)
 
-    def copy(self, source, target):
+    def copy(self, player, server):
+        """One thread for both directions: an encrypted socket cannot be read and
+        written at the same time."""
+        other = {player: server, server: player}
         try:
-            while data := source.recv(4096):
-                self.seen += data
-                target.sendall(data)
+            while True:
+                waiting = [one for one in other if isinstance(one, ssl.SSLSocket) and one.pending()]
+                for source in waiting or select.select(list(other), [], [])[0]:
+                    # What has arrived may be for TLS itself, with no data in it.
+                    source.settimeout(0)
+                    try:
+                        data = source.recv(4096)
+                    except (BlockingIOError, ssl.SSLWantReadError):
+                        continue
+                    if not data:
+                        return
+                    self.seen += data
+                    other[source].settimeout(5)
+                    other[source].sendall(data)
         except OSError:
             pass
-        for one in (source, target):
-            try:
-                one.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
 
 
 class Node(rehearse.Server):

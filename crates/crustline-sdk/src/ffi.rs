@@ -381,7 +381,7 @@ mod tests {
             .map(Into::into)
             .collect();
         assert_eq!(source, declared);
-        let version = format!("#define CRUST_ABI_VERSION {ABI_VERSION}\n");
-        assert!(header.contains(&version));
+        let version = format!("#define CRUST_ABI_VERSION {ABI_VERSION}");
+        assert!(header.lines().any(|line| line == version));
     }
 }
