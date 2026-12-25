@@ -140,7 +140,7 @@ async fn offers_nothing_for_an_unsupported_platform() {
     let server = Server::honest("newer").await;
     let node = Node::new();
     let updater = node.updater(&[&server.url]).platform("plan9-mips");
-    assert!(updater.check(now()).await.unwrap().releases.is_empty());
+    assert_eq!(updater.check(now()).await.unwrap().releases, []);
 }
 
 // The root of trust.
