@@ -4,6 +4,7 @@
 //! signatures and the identity of the server have been checked.
 
 pub mod catalog;
+pub mod gather;
 pub mod hub;
 pub mod join;
 pub mod profile;

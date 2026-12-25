@@ -16,7 +16,7 @@ use crate::tls::{Connection, client_config};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest pause within an answer. Some networks let a connection start and
 /// then stall it, which looks like a slow Hub.
-const STALL_TIMEOUT: Duration = Duration::from_secs(5);
+const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// For one request with its whole answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// No honest answer is larger. Bounds the memory that a Hub can occupy.
@@ -161,16 +161,15 @@ impl HubConnector {
     /// Returns `None` if the Hub does not have what was asked for.
     async fn send(&self, request: impl Fn(&Client) -> RequestBuilder) -> Result<Option<Vec<u8>>> {
         let (client, is_new) = self.client().await?;
-        match request(&client).send().await {
-            Ok(response) => read(response).await,
-            Err(error) if is_new => Err(error.into()),
-            Err(_) => {
-                // The Hub may have restarted, with a new certificate. Then it
-                // has to prove its identity again.
+        match exchange(request(&client)).await {
+            // The connection has broken or stalled. A new one may work, and if
+            // the Hub has restarted, it has to prove its new certificate.
+            Err(error) if !is_new && error.is::<reqwest::Error>() => {
                 self.state.lock().await.client = None;
                 let (client, _) = self.client().await?;
-                read(request(&client).send().await?).await
+                exchange(request(&client)).await
             }
+            result => result,
         }
     }
 
@@ -209,7 +208,8 @@ impl HubConnector {
     }
 }
 
-async fn read(mut response: reqwest::Response) -> Result<Option<Vec<u8>>> {
+async fn exchange(request: RequestBuilder) -> Result<Option<Vec<u8>>> {
+    let mut response = request.send().await?;
     let status = response.status();
     if status == StatusCode::NOT_FOUND {
         return Ok(None);

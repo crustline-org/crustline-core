@@ -1,12 +1,13 @@
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::catalog::{Catalog, Server, merge};
-use crustline_client::hub::{Entry, HubClient};
+use crustline_client::gather::{Outcome, Question, gather};
+use crustline_client::hub::HubClient;
 use crustline_client::join::{Joined, Target, join};
 use crustline_client::profile::{Profile, SavedServer};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
@@ -14,7 +15,9 @@ use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
 use crustline_net::{random, system_clock};
-use tokio::task::JoinSet;
+
+/// After this time, the Hubs that have not finished are no longer waited for.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 /// Experimental Crustline client.
 #[derive(Parser)]
@@ -119,12 +122,6 @@ async fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[derive(Clone)]
-enum Question {
-    Servers(Option<String>),
-    Server(SubjectId),
-}
-
 fn create_player(path: &Path, network: Network) -> Result<()> {
     let secret = Entropy::new(random()?);
     let phrase = secret.to_phrase();
@@ -218,33 +215,32 @@ fn short(player: &[u8; 32]) -> String {
 /// Asks all Hubs at once. One that fails does not affect the others. Also
 /// returns the identity records, which are not verified.
 async fn ask(hubs: &Hubs, question: &Question) -> Result<(Catalog, Vec<Vec<u8>>)> {
-    let mut tasks = JoinSet::new();
-    for (index, address) in hubs.addresses.iter().enumerate() {
-        let (hub, question) = (
-            HubClient::new(address.clone(), hubs.network),
-            question.clone(),
-        );
-        tasks.spawn(async move {
-            let answer = match question {
-                Question::Servers(game) => hub.servers(game.as_deref()).await,
-                Question::Server(id) => hub.server(id).await.map(|entry| vec![entry]),
-            };
-            (index, answer)
-        });
-    }
-    let mut answers: Vec<Vec<Entry>> = vec![Vec::new(); hubs.addresses.len()];
+    let clients = hubs
+        .addresses
+        .iter()
+        .map(|address| HubClient::new(address.clone(), hubs.network))
+        .collect();
+    let mut answers = Vec::new();
     let mut failures = 0;
-    while let Some(result) = tasks.join_next().await {
-        let (index, answer) = result?;
-        match answer {
-            Ok(entries) => answers[index] = entries,
-            Err(error) => {
+    for (address, answer) in hubs
+        .addresses
+        .iter()
+        .zip(gather(clients, question, PATIENCE).await)
+    {
+        match answer.outcome {
+            Outcome::Complete => {}
+            Outcome::Failed(error) => {
                 failures += 1;
-                eprintln!("{}: {error:#}", hubs.addresses[index]);
+                eprintln!("{address}: {error:#}");
             }
+            Outcome::Unfinished => eprintln!("{address}: too slow, some servers may be missing"),
         }
+        answers.push(answer.entries);
     }
-    ensure!(failures < answers.len(), "no Hub could be read");
+    ensure!(
+        failures < answers.len() || answers.iter().any(|entries| !entries.is_empty()),
+        "no Hub could be read"
+    );
     let mut catalog = merge(hubs.network, &answers, system_clock());
     for (hub, code) in &catalog.refused {
         eprintln!("{}: refused an announcement: {code}", hubs.addresses[*hub]);

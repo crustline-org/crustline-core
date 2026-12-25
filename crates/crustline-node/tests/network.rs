@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use crustline_client::catalog::{Catalog, merge};
+use crustline_client::gather::{Answer, Outcome, Question, gather};
 use crustline_client::hub::{Entry, HubClient};
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
@@ -24,6 +25,8 @@ use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
 use crustline_node::publisher::{Schedule, run};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -69,7 +72,10 @@ impl TestHub {
     }
 
     async fn servers(&self) -> Vec<Entry> {
-        self.client.servers(None).await.unwrap()
+        let mut servers = Vec::new();
+        let deliver = |page| servers.extend(page);
+        self.client.servers(None, deliver).await.unwrap();
+        servers
     }
 
     /// Waits until the Hub lists exactly these many servers.
@@ -262,4 +268,118 @@ fn an_identity_is_never_overwritten() {
     let path = dir.path().join("server.identity");
     let other = LocalIdentity::create(&path, NET, &Entropy::new([8; 32]), system_clock());
     assert!(other.is_err());
+}
+
+/// More than one page of the catalog.
+const MANY: u8 = 100;
+
+async fn publish_many(hubs: &[&TestHub]) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut records = Vec::new();
+    for number in 0..MANY {
+        let path = dir.path().join(number.to_string());
+        let entropy = Entropy::new([number; 32]);
+        let mut server = LocalIdentity::create(&path, NET, &entropy, system_clock()).unwrap();
+        let announced = server.announce(Some(&announcement("many")), system_clock());
+        records.extend(server.records().map(Clone::clone));
+        records.push(announced.unwrap());
+    }
+    for hub in hubs {
+        for batch in records.chunks(30) {
+            let batch: Vec<_> = batch.iter().collect();
+            hub.client.publish(&batch).await.unwrap();
+        }
+        assert_eq!(hub.servers().await.len(), usize::from(MANY));
+    }
+}
+
+impl TestHub {
+    /// A way to the Hub on which the first `broken` connections pass on so many
+    /// bytes of the answers and then hang without closing.
+    async fn behind_stalls(&self, bytes: u64, broken: usize) -> HubClient {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+        let hub = self.client.address().to_string();
+        let hub = hub.trim_start_matches("https://").to_string();
+        tokio::spawn(async move {
+            for number in 0.. {
+                let (client, _) = listener.accept().await.unwrap();
+                let server = TcpStream::connect(&hub).await.unwrap();
+                let limit = if number < broken { bytes } else { u64::MAX };
+                tokio::spawn(async move {
+                    let (mut requests, mut to_client) = client.into_split();
+                    let (answers, mut to_server) = server.into_split();
+                    let forward = copy(&mut requests, &mut to_server);
+                    let answer = async {
+                        copy(&mut answers.take(limit), &mut to_client).await?;
+                        to_client.flush().await?;
+                        std::future::pending::<std::io::Result<u64>>().await
+                    };
+                    let _ = tokio::join!(forward, answer);
+                });
+            }
+        });
+        let address: HubAddress = address.parse().unwrap();
+        let id = self.client.id().await.unwrap();
+        HubClient::new(address.with_id(id), NET)
+    }
+}
+
+/// The address of a port that nobody listens on.
+async fn closed() -> HubClient {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("https://{}", listener.local_addr().unwrap());
+    HubClient::new(address.parse().unwrap(), NET)
+}
+
+/// Check K-5a of the roadmap: the first list has to be there within 5 seconds.
+async fn list(hubs: Vec<HubClient>) -> Vec<Answer> {
+    let start = Instant::now();
+    let answers = gather(hubs, &Question::Servers(None), Duration::from_secs(4)).await;
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(5), "{time:?}");
+    answers
+}
+
+fn count(answers: &[Answer]) -> usize {
+    let entries: Vec<_> = answers
+        .iter()
+        .map(|answer| answer.entries.clone())
+        .collect();
+    merge(NET, &entries, system_clock()).servers.len()
+}
+
+#[tokio::test]
+async fn hubs_that_stall_or_are_down_do_not_hold_up_the_list() {
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    publish_many(&[&a, &b]).await;
+    let silent = a.behind_stalls(0, usize::MAX).await;
+    let stalled = a.behind_stalls(16 * 1024, usize::MAX).await;
+    let answers = list(vec![silent, stalled, closed().await, b.client()]).await;
+    assert_eq!(count(&answers), usize::from(MANY));
+    assert!(matches!(answers[0].outcome, Outcome::Unfinished));
+    assert!(!matches!(answers[1].outcome, Outcome::Complete));
+    assert!(matches!(answers[2].outcome, Outcome::Failed(_)));
+    assert!(matches!(answers[3].outcome, Outcome::Complete));
+}
+
+#[tokio::test]
+async fn a_part_of_the_list_is_better_than_nothing() {
+    let hub = TestHub::start().await;
+    publish_many(&[&hub]).await;
+    let stalled = hub.behind_stalls(30 * 1024, usize::MAX).await;
+    let answers = list(vec![stalled]).await;
+    assert!((1..usize::from(MANY)).contains(&count(&answers)));
+    assert!(matches!(answers[0].outcome, Outcome::Unfinished));
+}
+
+#[tokio::test]
+async fn a_stalled_answer_is_continued_over_a_new_connection() {
+    let hub = TestHub::start().await;
+    publish_many(&[&hub]).await;
+    // The first connection is only for the proof of identity.
+    let stalled = hub.behind_stalls(30 * 1024, 2).await;
+    let answers = list(vec![stalled]).await;
+    assert_eq!(count(&answers), usize::from(MANY));
+    assert!(matches!(answers[0].outcome, Outcome::Complete));
 }

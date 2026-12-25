@@ -48,9 +48,12 @@ impl HubClient {
         Ok(results)
     }
 
-    /// The whole catalog, or the part that belongs to one game.
-    pub async fn servers(&self, game: Option<&str>) -> Result<Vec<Entry>> {
-        let mut entries = Vec::new();
+    /// Delivers the catalog, or the part that belongs to one game, page by page.
+    pub async fn servers(
+        &self,
+        game: Option<&str>,
+        mut deliver: impl FnMut(Vec<Entry>),
+    ) -> Result<()> {
         let mut after = 0;
         for _ in 0..MAX_PAGES {
             let position = after.to_string();
@@ -58,6 +61,7 @@ impl HubClient {
             query.extend(game.map(|game| ("game", game)));
             let page = self.get("servers", &query).await?;
             let [servers, next] = fields(page.context("the Hub has no catalog")?)?;
+            let mut entries = Vec::new();
             for server in items(servers)? {
                 let mut wires = byte_strings(server)?;
                 let announcement = wires.pop().context(MALFORMED)?;
@@ -66,8 +70,9 @@ impl HubClient {
                     announcements: vec![announcement],
                 });
             }
+            deliver(entries);
             match next {
-                Value::Null => return Ok(entries),
+                Value::Null => return Ok(()),
                 Value::Uint(next) if next > after => after = next,
                 _ => anyhow::bail!("the catalog of the Hub does not advance"),
             }
