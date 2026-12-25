@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from cryptography.hazmat.primitives.serialization import (
     BestAvailableEncryption,
     Encoding,
@@ -45,6 +46,7 @@ OWNER_FIELD = "x-crustline-owner"
 # Letters and digits that are not mistaken for each other when written by hand.
 _PASSPHRASE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 _PASSPHRASE_GROUPS = 5
+_PASSPHRASE_ATTEMPTS = 3
 _PASSPHRASE_GROUP_SIZE = 5
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -120,8 +122,8 @@ def _new_public_key_path(name: str, directory: Path) -> Path:
 
 
 def _normalized_passphrase(text: str) -> bytes:
-    """Case, spaces and dashes do not matter when a passphrase is typed."""
-    return "".join(text.split()).replace("-", "").upper().encode()
+    """Only letters and digits matter when a passphrase is typed, and not their case."""
+    return "".join(filter(str.isalnum, text)).upper().encode()
 
 
 def import_public_key(name: str, directory: Path, address: str) -> Path:
@@ -154,14 +156,25 @@ def load_signer(key: str) -> Signer:
     path = Path(key)
     try:
         content = path.read_bytes()
-        password = None
         if b"BEGIN ENCRYPTED PRIVATE KEY" in content:
-            password = _normalized_passphrase(getpass(f"Passphrase for {path}: "))
-        signer = CryptoSigner(load_pem_private_key(content, password))
+            signer = CryptoSigner(_decrypt(content, path))
+        else:
+            signer = CryptoSigner(load_pem_private_key(content, password=None))
     except (OSError, TypeError, ValueError) as error:
         raise ReleaseError(f"cannot read private key {path}: {error}") from error
     check_key(signer.public_key, str(path))
     return signer
+
+
+def _decrypt(content: bytes, path: Path) -> PrivateKeyTypes:
+    for attempts_left in reversed(range(_PASSPHRASE_ATTEMPTS)):
+        passphrase = terminal.ask_secret(f"Passphrase for {path} (it stays invisible): ")
+        try:
+            return load_pem_private_key(content, _normalized_passphrase(passphrase))
+        except (TypeError, ValueError):  # An empty passphrase is a TypeError.
+            if attempts_left:
+                print("The passphrase does not fit this file. Try again.")
+    raise ReleaseError(f"cannot read private key {path}: the passphrase does not fit")
 
 
 def _load_hardware_signer(address: str) -> HSMSigner:

@@ -15,8 +15,19 @@ from crust_release.errors import ReleaseError
 _ENTER_SCREEN = "\x1b[?1049h\x1b[2J\x1b[H"
 _LEAVE_SCREEN = "\x1b[2J\x1b[H\x1b[?1049l"
 
+# The Windows console types this instead of pasting while the input is hidden.
+_CTRL_V = "\x16"
+
 _STD_OUTPUT_HANDLE = -11
 _ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x4
+
+
+def ask_secret(question: str) -> str:
+    while True:
+        answer = getpass(question)
+        if _CTRL_V not in answer:
+            return answer
+        print("Ctrl+V does not paste here. Paste with a right click, or type the text.")
 
 
 def hand_over(secret: str, is_same: Callable[[str], bool]) -> None:
@@ -25,7 +36,7 @@ def hand_over(secret: str, is_same: Callable[[str], bool]) -> None:
         raise ReleaseError("a passphrase is shown only in a terminal, run this command in one")
     while True:
         _show(secret)
-        if is_same(getpass("Type the passphrase to confirm that you have it: ")):
+        if is_same(ask_secret("Type the passphrase to confirm that you have it: ")):
             return
         print("That is not the passphrase. It is shown again.")
         input("Press Enter to continue. ")

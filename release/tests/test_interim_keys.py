@@ -37,7 +37,7 @@ class Solo:
         self.passphrases = {}
         self.addresses = {}
         self.shown = None
-        monkeypatch.setattr("crust_release.keys.getpass", self._answer)
+        monkeypatch.setattr("crust_release.terminal.getpass", self._answer)
         monkeypatch.setattr("crust_release.terminal.hand_over", self._take)
 
     def _answer(self, prompt):
@@ -138,6 +138,37 @@ def test_the_file_is_useless_without_its_passphrase(solo):
     solo.passphrases[str(path)] = "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA"
     error = solo.team.fails("sign", *solo.team.dirs(), "--key", path, "--yes")
     assert "cannot read private key" in error
+
+
+@pytest.mark.parametrize(
+    ("answers", "hint"),
+    [
+        (["", "AAAAA", "{passphrase}"], "Try again"),
+        (["\x16", "{passphrase}"], "right click"),
+        ([" \x1b{passphrase}\t"], ""),
+    ],
+)
+def test_mistakes_with_a_passphrase_are_forgiven(started, monkeypatch, answers, hint):
+    path = started.addresses["usb-1"]
+    passphrase = started.passphrases[str(path)]
+    typed = [answer.format(passphrase=passphrase) for answer in answers]
+    monkeypatch.setattr("crust_release.terminal.getpass", lambda _: typed.pop(0))
+    started.team.add("stable", "1.0.1")
+    out = started.team.ok("sign", *started.team.dirs(), "--key", path, "--yes")
+    assert hint in out
+    assert "Signed: stable" in out
+    assert not typed
+
+
+@pytest.mark.parametrize(("last", "signed"), [("y", True), ("n", False)])
+def test_pasted_text_is_no_answer_to_the_question(team, monkeypatch, last, signed):
+    team.start()
+    team.add("stable", "1.0.0")
+    typed = ["uv run crust-release publish", "yikes", last]
+    monkeypatch.setattr("builtins.input", lambda _: typed.pop(0))
+    code, _, _ = team.run("sign", *team.dirs(), "--key", team.key("alice"))
+    assert (code == 0) is signed
+    assert not typed
 
 
 def test_a_passphrase_may_be_typed_loosely(started):

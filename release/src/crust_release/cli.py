@@ -179,10 +179,17 @@ def _empty_staging(args: argparse.Namespace) -> Staging:
 
 
 def _confirmed(question: str) -> bool:
-    try:
-        return input(question).strip().lower() == "y"
-    except EOFError:
-        return False
+    """Ask until the answer is clear, because pasted text may land here by accident."""
+    while True:
+        try:
+            answer = input(question).strip().lower()
+        except EOFError:
+            return False
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+        print("Please answer y or n.")
 
 
 def _pair(text: str) -> tuple[str, str]:
