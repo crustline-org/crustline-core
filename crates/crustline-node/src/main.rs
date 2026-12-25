@@ -20,17 +20,22 @@ use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
 use crustline_node::panel::Panel;
-use crustline_node::panel::access;
+use crustline_node::panel::access::{self, Access};
+use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
 use crustline_node::publisher::{Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+    HostPort, HubSettings, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
+    sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use encoding_rs::Encoding;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
+
+/// For requests to the panel that are still open when the node stops.
+const PANEL_FAREWELL: Duration = Duration::from_secs(2);
 
 /// Experimental Crustline node.
 #[derive(Parser)]
@@ -77,9 +82,9 @@ struct RunOptions {
     #[command(flatten)]
     manual: Option<ManualOptions>,
     /// Where to serve the owner panel. Only addresses of this machine are
-    /// possible. By default the port is random.
-    #[arg(long, default_value = "127.0.0.1:0", value_parser = parse_loopback)]
-    panel: SocketAddr,
+    /// possible. By default the settings decide, or the port is random.
+    #[arg(long, value_parser = parse_loopback)]
+    panel: Option<SocketAddr>,
     /// Run without the owner panel.
     #[arg(long, conflicts_with = "panel")]
     no_panel: bool,
@@ -203,13 +208,39 @@ async fn run_node(identity: PathBuf, options: RunOptions) -> Result<()> {
         }
         drop(stopping);
     });
-    let node = match (options.home, options.manual) {
-        (Some(home), None) => Node::installed(&Home::new(home))?,
+    let home = options.home.map(Home::new);
+    let mut node = match (&home, options.manual) {
+        (Some(home), None) => Node::installed(home)?,
         (None, Some(manual)) => Node::manual(identity, manual),
         _ => bail!("either --home or the options of a server are needed"),
     };
-    let panel = (!options.no_panel).then_some(options.panel);
-    node.run(panel, stopped).await
+    // Outlives a restart, so that the owner stays signed in at the same address.
+    let access = Arc::new(Access::new()?);
+    let mut panel_address = options.panel;
+    loop {
+        let panel = &mut node.settings.panel;
+        panel.enabled &= !options.no_panel;
+        panel.listen = panel_address.unwrap_or(panel.listen);
+        match node.run(access.clone(), stopped.clone()).await? {
+            Ending::Stopped => return Ok(()),
+            Ending::NewSettings { panel } => {
+                println!("starting again with new settings");
+                panel_address = panel.or(panel_address);
+            }
+        }
+        let home = home
+            .as_ref()
+            .context("only an installed node has settings")?;
+        node = Node::installed(home)?;
+    }
+}
+
+enum Ending {
+    Stopped,
+    /// The owner has changed the settings in the panel at this address.
+    NewSettings {
+        panel: Option<SocketAddr>,
+    },
 }
 
 /// What `crustd run` runs.
@@ -217,6 +248,8 @@ struct Node {
     identity: PathBuf,
     accounts: PathBuf,
     settings: Settings,
+    /// The settings file of an installed node.
+    file: Option<PathBuf>,
     hub: Option<service::Options>,
 }
 
@@ -239,8 +272,10 @@ impl Node {
                 listen: options.listen,
                 sign_in_address: options.sign_in_address,
                 hub: HubSettings::default(),
+                panel: PanelSettings::default(),
                 unknown: toml::Table::new(),
             },
+            file: None,
             hub: None,
         }
     }
@@ -260,12 +295,28 @@ impl Node {
         Ok(Self {
             identity: home.server_identity(),
             accounts: home.accounts(),
+            file: Some(home.settings()),
             hub,
             settings,
         })
     }
 
-    async fn run(self, panel: Option<SocketAddr>, stopped: watch::Receiver<()>) -> Result<()> {
+    async fn run(self, access: Arc<Access>, stopped: watch::Receiver<()>) -> Result<Ending> {
+        // Ends this run, either for good or to start again.
+        let changed = Arc::new(Notify::new());
+        let (ending, ended) = watch::channel(());
+        let is_restart = tokio::spawn({
+            let changed = changed.clone();
+            async move {
+                let is_restart = tokio::select! {
+                    () = closed(stopped) => false,
+                    () = changed.notified() => true,
+                };
+                drop(ending);
+                is_restart
+            }
+        });
+        let stopped = ended;
         let mut identity = LocalIdentity::open(&self.identity)?;
         let mut settings = self.settings;
         let accounts = Accounts::open(&self.accounts)?;
@@ -299,17 +350,37 @@ impl Node {
         let board = Arc::new(HubBoard::new(addresses));
         let announcement = announcement(&settings);
         let reports = reports(&settings);
-        let panel = match panel {
-            Some(address) => {
-                let server = Server {
-                    id: identity.id(),
-                    announcement: announcement.clone(),
-                };
-                let panel = Panel::new(server, board.clone(), endpoint, system_clock)?;
-                let file = access::file_beside(&self.identity);
-                Some(tokio::spawn(serve_panel(panel, address, file)))
+        let (stopping_panel, panel_stopped) = watch::channel(());
+        let mut panel_address = None;
+        let panel = if settings.panel.enabled {
+            let server = Server {
+                id: identity.id(),
+                announcement: announcement.clone(),
+                visibility: settings.visibility,
+                query: settings.query.as_ref().map(|query| query.address.clone()),
+                reports: reports.clone(),
+            };
+            let mut panel = Panel::new(server, board.clone(), endpoint, access, system_clock);
+            if let Some(file) = self.file {
+                panel = panel.with_config(Config { file, changed });
             }
-            None => None,
+            match listen_for_panel(&panel, settings.panel.listen).await {
+                Ok(listener) => {
+                    panel_address = Some(listener.local_addr()?);
+                    let file = access::file_beside(&self.identity);
+                    let stop = closed(panel_stopped);
+                    Some(tokio::spawn(async move {
+                        Arc::new(panel).serve(listener, &file, stop).await
+                    }))
+                }
+                // The server stays online without its panel.
+                Err(error) => {
+                    eprintln!("the owner panel is not available: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
         };
         let result = match settings.visibility {
             Visibility::Public => {
@@ -331,9 +402,16 @@ impl Node {
                 Ok(())
             }
         };
-        if let Some(panel) = panel {
-            panel.abort();
-            let _ = panel.await; // Removes the access file.
+        drop(stopping_panel);
+        if let Some(mut panel) = panel {
+            // A request that does not end must not keep the node.
+            if tokio::time::timeout(PANEL_FAREWELL, &mut panel)
+                .await
+                .is_err()
+            {
+                panel.abort();
+                let _ = panel.await; // Removes the access file.
+            }
         }
         // Players may finish what they have begun.
         players.await?;
@@ -341,27 +419,32 @@ impl Node {
         if let Some(hub) = hub {
             hub.await??;
         }
-        result
+        result?;
+        Ok(if is_restart.await? {
+            Ending::NewSettings {
+                panel: panel_address,
+            }
+        } else {
+            Ending::Stopped
+        })
     }
 }
 
-/// The server stays online if its panel cannot be served.
-async fn serve_panel(panel: Arc<Panel>, address: SocketAddr, file: PathBuf) {
-    let serve = async {
-        let listener = TcpListener::bind(address)
-            .await
-            .with_context(|| format!("cannot listen on {address}"))?;
-        if stdout().is_terminal() {
-            println!("Owner panel: {}", panel.link(listener.local_addr()?)?);
-        } else {
-            // The link does not belong in a log.
-            println!("Owner panel: run `crustd panel` to get a link");
-        }
-        panel.serve(listener, &file).await
-    };
-    if let Err(error) = serve.await {
-        eprintln!("the owner panel is not available: {error:#}");
+async fn listen_for_panel(panel: &Panel, address: SocketAddr) -> Result<TcpListener> {
+    ensure!(
+        address.ip().is_loopback(),
+        "{address} is not an address within this machine"
+    );
+    let listener = TcpListener::bind(address)
+        .await
+        .with_context(|| format!("cannot listen on {address}"))?;
+    if stdout().is_terminal() {
+        println!("Owner panel: {}", panel.link(listener.local_addr()?)?);
+    } else {
+        // The link does not belong in a log.
+        println!("Owner panel: run `crustd panel` to get a link");
     }
+    Ok(listener)
 }
 
 /// Asks the game if possible. Otherwise the settings are all there is.

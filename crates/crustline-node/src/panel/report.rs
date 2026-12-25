@@ -9,11 +9,17 @@ use serde::Serialize;
 
 use crate::accounts::{Account, Ban, Totals};
 use crate::hub_state::HubState;
+use crate::settings::{HostPort, Visibility};
+use crate::status::{Reports, Status};
 
 /// What does not change while the node runs.
 pub struct Server {
     pub id: SubjectId,
     pub announcement: Announcement,
+    pub visibility: Visibility,
+    /// Where the game is asked for its state, if it can be.
+    pub query: Option<HostPort>,
+    pub reports: Reports,
 }
 
 #[derive(Serialize)]
@@ -22,7 +28,9 @@ pub struct Overview {
     version: &'static str,
     name: String,
     game: String,
-    /// `None` as long as no game reports to the node.
+    visibility: Visibility,
+    game_state: GameState,
+    /// `None` if the game does not answer or cannot be asked.
     players: Option<u64>,
     max_players: u64,
     addresses: Vec<AddressView>,
@@ -50,6 +58,16 @@ struct HubView {
     listed_until: Option<u64>,
     failing_since: Option<u64>,
     reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum GameState {
+    /// The settings do not say where to ask.
+    NotAsked,
+    Answers,
+    /// The Hubs do not show the server until the game answers.
+    Silent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -96,14 +114,36 @@ impl Overview {
             port: endpoint.port,
         });
         let addresses: Vec<_> = addresses.collect();
+        let status = server.reports.borrow().clone();
+        let game_state = match (&server.query, &status) {
+            (None, _) => GameState::NotAsked,
+            (Some(_), Some(_)) => GameState::Answers,
+            (Some(_), None) => GameState::Silent,
+        };
+        let status = status.unwrap_or_else(|| Status {
+            name: announcement.name.clone(),
+            players: 0,
+            max_players: announcement.max_players,
+        });
+        let game = check_game(game_state, server.query.as_ref());
+        let checks = match server.visibility {
+            Visibility::Public => vec![
+                check_hubs(&hubs, game_state),
+                game,
+                check_addresses(&addresses),
+            ],
+            Visibility::Private => vec![private(), game],
+        };
         Self {
             server_id: hex::encode(server.id.0),
             version: env!("CARGO_PKG_VERSION"),
-            name: announcement.name.clone(),
+            name: status.name,
             game: announcement.game.clone(),
-            players: None,
-            max_players: announcement.max_players,
-            checks: vec![check_hubs(&hubs), check_game(), check_addresses(&addresses)],
+            visibility: server.visibility,
+            players: (game_state == GameState::Answers).then_some(status.players),
+            max_players: status.max_players,
+            game_state,
+            checks,
             addresses,
             started,
             now,
@@ -133,11 +173,29 @@ impl HubView {
     }
 }
 
-fn check_hubs(hubs: &[HubView]) -> Check {
+fn private() -> Check {
+    Check {
+        level: Level::Good,
+        title: "Server list",
+        text: "Your server is private. No Hub is told about it.".into(),
+    }
+}
+
+fn check_hubs(hubs: &[HubView], game: GameState) -> Check {
     let count = |state| hubs.iter().filter(|hub| hub.state == state).count();
     let (total, listed) = (hubs.len(), count(Listing::Listed));
     let shown = listed + count(Listing::Unreachable);
-    let (level, text) = if listed == total {
+    let (level, text) = if total == 0 {
+        (
+            Level::Problem,
+            "Your server is public, but has no Hub to publish to.".into(),
+        )
+    } else if game == GameState::Silent {
+        (
+            Level::Notice,
+            "The Hubs show your server again as soon as the game answers.".into(),
+        )
+    } else if listed == total {
         (
             Level::Good,
             format!("{listed} of {total} Hubs show your server."),
@@ -170,11 +228,28 @@ fn check_hubs(hubs: &[HubView]) -> Check {
     }
 }
 
-fn check_game() -> Check {
+fn check_game(state: GameState, query: Option<&HostPort>) -> Check {
+    let address = query.map_or_else(String::new, HostPort::to_string);
+    let (level, text) = match state {
+        GameState::NotAsked => (
+            Level::Notice,
+            "The node does not ask the game, so the number of players is unknown. For open.mp \
+             and SA-MP, enter the query address in the settings."
+                .into(),
+        ),
+        GameState::Answers => (Level::Good, format!("The game answers at {address}.")),
+        GameState::Silent => (
+            Level::Problem,
+            format!(
+                "The game does not answer at {address}. Check that it runs and allows queries. \
+                 Hubs show a public server only while its game answers."
+            ),
+        ),
+    };
     Check {
-        level: Level::Notice,
+        level,
         title: "Game",
-        text: "No game reports to the node, so the number of players is unknown.".into(),
+        text,
     }
 }
 
@@ -278,7 +353,7 @@ mod tests {
 
     #[test]
     fn it_is_a_problem_only_if_no_hub_shows_the_server() {
-        let level = |hubs: &[HubView]| check_hubs(hubs).level;
+        let level = |hubs: &[HubView]| check_hubs(hubs, GameState::NotAsked).level;
         assert_eq!(level(&[hub(Some(11), false)]), Level::Good);
         assert_eq!(
             level(&[hub(Some(11), false), hub(None, true)]),
@@ -287,6 +362,9 @@ mod tests {
         assert_eq!(level(&[hub(Some(11), true)]), Level::Notice);
         assert_eq!(level(&[hub(None, false)]), Level::Notice);
         assert_eq!(level(&[hub(None, true)]), Level::Problem);
+        assert_eq!(level(&[]), Level::Problem);
+        let silent = check_hubs(&[hub(None, true)], GameState::Silent);
+        assert_eq!(silent.level, Level::Notice, "the game is the problem");
     }
 
     #[test]

@@ -12,7 +12,9 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
-use crustline_node::settings::{HostPort, HubSettings, Settings, Visibility, sign_in_listen};
+use crustline_node::settings::{
+    HostPort, HubSettings, PanelSettings, Settings, Visibility, sign_in_listen,
+};
 use fs_err as fs;
 
 use crate::distribution::Distribution;
@@ -106,6 +108,7 @@ pub fn choose_settings(
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
         hub: HubSettings::default(),
+        panel: PanelSettings::default(),
         unknown: toml::Table::new(),
     })
 }
