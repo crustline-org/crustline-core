@@ -338,10 +338,12 @@ impl TestHub {
         let hub = self.client.address().to_string();
         let hub = hub.trim_start_matches("https://").to_string();
         tokio::spawn(async move {
-            for number in 0.. {
+            let mut broken = broken;
+            loop {
                 let (client, _) = listener.accept().await.unwrap();
                 let server = TcpStream::connect(&hub).await.unwrap();
-                let limit = if number < broken { bytes } else { u64::MAX };
+                let limit = if broken > 0 { bytes } else { u64::MAX };
+                broken = broken.saturating_sub(1);
                 tokio::spawn(async move {
                     let (mut requests, mut to_client) = client.into_split();
                     let (answers, mut to_server) = server.into_split();
