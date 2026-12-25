@@ -107,7 +107,9 @@ pub async fn verify(
     expected: Option<SubjectId>,
 ) -> Result<SubjectId> {
     let nonce = random()?;
-    let answer = connection.post(PATH, &[&nonce], MAX_ANSWER).await?;
+    let answer = connection
+        .post(PATH, vec![Value::Bytes(nonce.into())], MAX_ANSWER)
+        .await?;
     let (records, signature) = read(answer).context("the proof is malformed")?;
     let (id, key) = current_key(network, &records, system_clock()).map_err(Impostor::Identity)?;
     if expected.is_some_and(|expected| expected != id) {

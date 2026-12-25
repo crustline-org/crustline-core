@@ -1,6 +1,6 @@
 use std::io::{IsTerminal, stdin, stdout};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,11 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
+use crustline_node::adapters::{self, Adapters, Right};
 use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
+use crustline_node::local_api::LocalApi;
 use crustline_node::panel::Panel;
 use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
@@ -26,16 +28,17 @@ use crustline_node::panel::report::Server;
 use crustline_node::publisher::{Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
-    sign_in_listen,
+    HostPort, HubSettings, LocalApiSettings, PanelSettings, QuerySettings, Settings, Visibility,
+    parse_encoding, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use encoding_rs::Encoding;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot, watch};
 
-/// For requests to the panel that are still open when the node stops.
-const PANEL_FAREWELL: Duration = Duration::from_secs(2);
+/// For requests to the panel and the local API that are still open when the
+/// node stops.
+const FAREWELL: Duration = Duration::from_secs(2);
 
 /// Experimental Crustline node.
 #[derive(Parser)]
@@ -63,8 +66,38 @@ enum Command {
         #[arg(long, value_name = "DIRECTORY")]
         home: Option<PathBuf>,
     },
+    /// Let a game server or a program beside it use the local API.
+    Adapter {
+        /// Directory of an installed node.
+        #[arg(long, value_name = "DIRECTORY", global = true)]
+        home: Option<PathBuf>,
+        #[command(subcommand)]
+        change: AdapterCommand,
+    },
     /// Announce the server until the program is stopped.
     Run(Box<RunOptions>),
+}
+
+#[derive(Subcommand)]
+enum AdapterCommand {
+    /// Add an adapter and print its token once. A running node accepts it
+    /// within a second.
+    Add {
+        /// Name to recognize it by, such as open-mp.
+        name: String,
+        /// What it may do.
+        #[arg(
+            long,
+            value_enum,
+            value_delimiter = ',',
+            default_value = "status,auth,events"
+        )]
+        allow: Vec<Right>,
+    },
+    /// List the adapters.
+    List,
+    /// Remove an adapter. Its token stops working within a second.
+    Remove { name: String },
 }
 
 #[derive(Args)]
@@ -128,6 +161,10 @@ struct ManualOptions {
     /// with the port of --listen.
     #[arg(long, value_name = "HOST:PORT")]
     sign_in_address: Option<HostPort>,
+    /// Where the game server reaches the node after `crustd adapter add`. Only
+    /// addresses of this machine are possible.
+    #[arg(long, default_value_t = LocalApiSettings::default().listen, value_parser = parse_loopback)]
+    local_api: SocketAddr,
     /// Database of the players who have signed in.
     #[arg(long, default_value = "accounts.db")]
     accounts: PathBuf,
@@ -143,7 +180,7 @@ fn parse_loopback(text: &str) -> Result<SocketAddr> {
     let address: SocketAddr = text.parse()?;
     ensure!(
         address.ip().is_loopback(),
-        "the panel is available only within this machine; from elsewhere, use an SSH tunnel"
+        "only addresses of this machine are possible; from elsewhere, use an SSH tunnel"
     );
     Ok(address)
 }
@@ -190,8 +227,38 @@ async fn main() -> Result<()> {
             println!("Open it in a browser on this machine. It works once, within 5 minutes.");
             Ok(())
         }
+        Command::Adapter { home, change } => {
+            let file = home.map_or_else(
+                || adapters::file_beside(&options.identity),
+                |home| Home::new(home).adapters(),
+            );
+            change_adapters(&file, change)
+        }
         Command::Run(run_options) => run_node(options.identity, *run_options).await,
     }
+}
+
+fn change_adapters(file: &Path, change: AdapterCommand) -> Result<()> {
+    let mut adapters = Adapters::load(file)?;
+    match change {
+        AdapterCommand::Add { name, allow } => {
+            let token = adapters.add(&name, allow)?;
+            adapters.save(file)?;
+            println!("{token}");
+            eprintln!("Give this token to {name}. It is not shown again.");
+        }
+        AdapterCommand::List => {
+            for (name, adapter) in adapters.iter() {
+                let rights: Vec<_> = adapter.rights.iter().map(|right| right.name()).collect();
+                println!("{name}  {}", rights.join(","));
+            }
+        }
+        AdapterCommand::Remove { name } => {
+            ensure!(adapters.remove(&name), "there is no adapter {name:?}");
+            adapters.save(file)?;
+        }
+    }
+    Ok(())
 }
 
 async fn run_node(identity: PathBuf, options: RunOptions) -> Result<()> {
@@ -247,6 +314,7 @@ enum Ending {
 struct Node {
     identity: PathBuf,
     accounts: PathBuf,
+    adapters: PathBuf,
     settings: Settings,
     /// The settings file of an installed node.
     file: Option<PathBuf>,
@@ -256,6 +324,7 @@ struct Node {
 impl Node {
     fn manual(identity: PathBuf, options: ManualOptions) -> Self {
         Self {
+            adapters: adapters::file_beside(&identity),
             identity,
             accounts: options.accounts,
             settings: Settings {
@@ -275,6 +344,10 @@ impl Node {
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
                 update: None,
+                local_api: LocalApiSettings {
+                    listen: options.local_api,
+                    unknown: toml::Table::new(),
+                },
                 unknown: toml::Table::new(),
             },
             file: None,
@@ -297,6 +370,7 @@ impl Node {
         Ok(Self {
             identity: home.server_identity(),
             accounts: home.accounts(),
+            adapters: home.adapters(),
             file: Some(home.settings()),
             hub,
             settings,
@@ -351,7 +425,21 @@ impl Node {
         let addresses = hubs.iter().map(|hub| hub.address().to_string());
         let board = Arc::new(HubBoard::new(addresses));
         let announcement = announcement(&settings);
-        let reports = reports(&settings);
+        let (told, told_by_game) = watch::channel(None);
+        let reports = status::prefer(told_by_game, reports(&settings));
+        let local_api = LocalApi {
+            endpoint: endpoint.clone(),
+            game: settings.game.clone(),
+            adapters: adapters::follow(self.adapters),
+            told,
+        };
+        let (listen, stop) = (settings.local_api.listen, closed(stopped.clone()));
+        let mut local_api = tokio::spawn(async move {
+            // Players can still sign in without it.
+            if let Err(error) = local_api.run(listen, stop).await {
+                eprintln!("the local API is not available: {error:#}");
+            }
+        });
         let (stopping_panel, panel_stopped) = watch::channel(());
         let mut panel_address = None;
         let panel = if settings.panel.enabled {
@@ -407,13 +495,16 @@ impl Node {
         drop(stopping_panel);
         if let Some(mut panel) = panel {
             // A request that does not end must not keep the node.
-            if tokio::time::timeout(PANEL_FAREWELL, &mut panel)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout(FAREWELL, &mut panel).await.is_err() {
                 panel.abort();
                 let _ = panel.await; // Removes the access file.
             }
+        }
+        if tokio::time::timeout(FAREWELL, &mut local_api)
+            .await
+            .is_err()
+        {
+            local_api.abort();
         }
         // Players may finish what they have begun.
         players.await?;

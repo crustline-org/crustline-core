@@ -14,6 +14,9 @@
 //! [panel]
 //! enabled = true
 //! listen = "127.0.0.1:0"
+//!
+//! [local_api]
+//! listen = "127.0.0.1:7444"
 //! ```
 //!
 //! `[update]` says when updates are installed, see [`crate::updates`].
@@ -43,6 +46,8 @@ use crate::updates::UpdateSettings;
 
 /// The port for players who sign in.
 pub const SIGN_IN_PORT: u16 = 7443;
+/// The port for the game server on the same machine.
+pub const LOCAL_API_PORT: u16 = 7444;
 /// The port of a Hub.
 pub const HUB_PORT: u16 = 8443;
 
@@ -75,6 +80,8 @@ pub struct Settings {
     pub hub: HubSettings,
     #[serde(default)]
     pub panel: PanelSettings,
+    #[serde(default)]
+    pub local_api: LocalApiSettings,
     /// Not there until the owner has chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateSettings>,
@@ -176,6 +183,27 @@ impl Default for PanelSettings {
     }
 }
 
+/// Where the game server and its adapters reach the node. Nothing listens there
+/// until the owner adds an adapter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalApiSettings {
+    /// Only addresses of this machine are possible.
+    pub listen: SocketAddr,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl Default for LocalApiSettings {
+    fn default() -> Self {
+        Self {
+            listen: (Ipv4Addr::LOCALHOST, LOCAL_API_PORT).into(),
+            unknown: toml::Table::new(),
+        }
+    }
+}
+
 pub fn sign_in_listen() -> SocketAddr {
     (Ipv4Addr::UNSPECIFIED, SIGN_IN_PORT).into()
 }
@@ -213,6 +241,7 @@ impl Settings {
             ("query", self.query.as_ref().map(|query| &query.unknown)),
             ("hub", Some(&self.hub.unknown)),
             ("panel", Some(&self.panel.unknown)),
+            ("local_api", Some(&self.local_api.unknown)),
             ("update", self.update.as_ref().map(|update| &update.unknown)),
         ];
         for (table, unknown) in tables {

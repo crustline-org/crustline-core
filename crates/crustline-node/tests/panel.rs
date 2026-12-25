@@ -170,7 +170,15 @@ impl Node {
         };
         let this_machine = ["127.0.0.0/8".parse().unwrap()];
         let secret = Entropy::new([player; 32]);
-        let joined = join(&target, &[address], &this_machine, &secret, system_clock()).await?;
+        let joined = join(
+            &target,
+            &[address],
+            &this_machine,
+            &secret,
+            system_clock(),
+            Some("Alice"),
+        )
+        .await?;
         Ok(hex::encode(joined.player))
     }
 }
@@ -270,10 +278,13 @@ async fn a_banned_player_cannot_sign_in_until_the_ban_is_lifted() {
     );
     node.join(2).await.unwrap();
     let found = node
-        .read(&session, &format!("/api/players?key={}", &player[..8]))
+        .read(&session, &format!("/api/players?find={}", &player[..8]))
         .await;
     assert_eq!(found["items"].as_array().unwrap().len(), 1);
     assert_eq!(found["items"][0]["ban"]["reason"], "Cheating");
+    assert_eq!(found["items"][0]["nickname"], "Alice");
+    let named = node.read(&session, "/api/players?find=ALI").await;
+    assert_eq!(named["items"].as_array().unwrap().len(), 2);
     let overview = node.read(&session, "/api/overview").await;
     assert_eq!(overview["active_bans"], 1);
     assert_eq!(overview["known_players"], 2);

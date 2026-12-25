@@ -77,7 +77,15 @@ fn this_machine() -> [AddressRange; 1] {
 
 async fn join_at(port: u16, target: &Target<'_>, player: u8) -> anyhow::Result<Joined> {
     let secret = Entropy::new([player; 32]);
-    join(target, &[address(port, 0)], &this_machine(), &secret, NOW).await
+    join(
+        target,
+        &[address(port, 0)],
+        &this_machine(),
+        &secret,
+        NOW,
+        None,
+    )
+    .await
 }
 
 fn impostor(result: anyhow::Result<Joined>) -> Impostor {
@@ -110,7 +118,7 @@ async fn an_intercepted_sign_in_cannot_be_repeated() {
     let started = connection.begin(&node.target(), NOW).await.unwrap();
     let signature = started.attempt.sign_as_player(&key);
     let nonce = started.attempt.server_nonce;
-    let result = connection.finish(&nonce, &player, &signature).await;
+    let result = connection.finish(&nonce, &player, &signature, None).await;
     assert!(result.is_ok());
 
     let mut other = NodeConnection::open(("127.0.0.1", node.port))
@@ -118,7 +126,10 @@ async fn an_intercepted_sign_in_cannot_be_repeated() {
         .unwrap();
     let new_attempt = other.begin(&node.target(), NOW).await.unwrap().attempt;
     for nonce in [nonce, new_attempt.server_nonce] {
-        let error = other.finish(&nonce, &player, &signature).await.unwrap_err();
+        let error = other
+            .finish(&nonce, &player, &signature, None)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("refused"), "{error:#}");
     }
 }
@@ -135,9 +146,9 @@ async fn an_attempt_ends_after_a_wrong_answer_or_too_much_time() {
     let attempt = connection.begin(&node.target(), NOW).await.unwrap().attempt;
     let signature = attempt.sign_as_player(&key);
     let nonce = attempt.server_nonce;
-    let wrong = connection.finish(&nonce, &player, &[0; 64]).await;
+    let wrong = connection.finish(&nonce, &player, &[0; 64], None).await;
     assert!(wrong.is_err());
-    let late = connection.finish(&nonce, &player, &signature).await;
+    let late = connection.finish(&nonce, &player, &signature, None).await;
     assert!(late.is_err());
 
     let attempt = connection.begin(&node.target(), NOW).await.unwrap().attempt;
@@ -146,7 +157,7 @@ async fn an_attempt_ends_after_a_wrong_answer_or_too_much_time() {
     let nonce = attempt.server_nonce;
     assert!(
         connection
-            .finish(&nonce, &player, &signature)
+            .finish(&nonce, &player, &signature, None)
             .await
             .is_err()
     );
@@ -200,9 +211,16 @@ async fn a_player_moves_on_to_the_next_address() {
     let addresses = [address(node.port, 2), address(closed_port, 1)];
     let secret = Entropy::new([1; 32]);
     assert!(
-        join(&node.target(), &addresses, &this_machine(), &secret, NOW)
-            .await
-            .is_ok()
+        join(
+            &node.target(),
+            &addresses,
+            &this_machine(),
+            &secret,
+            NOW,
+            None
+        )
+        .await
+        .is_ok()
     );
     assert!(
         join(
@@ -210,13 +228,14 @@ async fn a_player_moves_on_to_the_next_address() {
             &addresses[1..],
             &this_machine(),
             &secret,
-            NOW
+            NOW,
+            None,
         )
         .await
         .is_err()
     );
     assert!(
-        join(&node.target(), &[], &this_machine(), &secret, NOW)
+        join(&node.target(), &[], &this_machine(), &secret, NOW, None)
             .await
             .is_err()
     );
@@ -238,7 +257,7 @@ async fn a_server_cannot_send_players_to_local_addresses() {
                 host,
                 ..address(port, 0)
             }];
-            let result = join(&node.target(), &addresses, allowed, &secret, NOW).await;
+            let result = join(&node.target(), &addresses, allowed, &secret, NOW, None).await;
             assert!(result.is_err());
         }
     }
