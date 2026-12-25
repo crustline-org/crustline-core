@@ -14,7 +14,7 @@ This document records what was decided, how the check works, what it cannot do a
 | D4 | Servers exchange ban records through a Hub. An administrator sees where a device is banned, why and until when. |
 | D5 | A ban by device and a ban record in a Hub always expire. |
 | D6 | Linking to third-party accounts is not built by the project. An owner who wants it plugs in their own check through the identity mapping interface ([plan, 6.5](plan/06-players.md)). |
-| D7 | On Windows the client installs a small system service once. It performs the one step that Windows reserves for administrators, so the player sees one prompt at installation and none per server. |
+| D7 | On Windows the client installs a small system service once. It performs the step that Windows reserves for administrators and certifies the login key, which the game creates and keeps. The player sees one prompt at installation and none per server. |
 
 These decisions replace two statements of the plan, section 6.7: that device fingerprinting is not part of the core, and that sharing bans between servers is not part of the core.
 
@@ -85,10 +85,13 @@ One laptop: Windows 11, a Microsoft Pluton chip in an AMD processor.
 | Credential activation without administrator rights | **Refused by Windows** |
 | Credential activation with administrator rights | Works, 0.6 seconds. A changed challenge, a challenge for another attestation key and a challenge for a key outside the chip are all refused |
 | Certifying the login key and signing with it without administrator rights | Works, about 0.25 seconds per signature |
+| Credential activation run as the system account, as a service would | Works, 8 runs of 8, 0.2 to 0.7 seconds each |
+| The game creates its login key without administrator rights and the system side certifies it | Works. The game then signs each sign-in itself, about 0.3 seconds |
+| A normal program opening keys that belong to the system side | Refused, access denied |
 
 Not measured yet:
 
-- activation performed by a system service for a key that a normal user then signs in with;
+- an installed service surviving a restart. The system account was tried through a one-time task, not a real service;
 - this crate's challenge against a real chip, as opposed to the software stand-in;
 - chips of other manufacturers, other machines, Linux;
 - the certificate chain to the manufacturer root. On the machine measured the root was not in the Windows store.
@@ -97,7 +100,7 @@ Not measured yet:
 
 | | Question |
 |---|---|
-| O1 | Does activation from a system service work, and how is the key handed to the player's process? |
+| O1 | Answered on one machine: the service binds and certifies, the game owns the login key and signs. Still open: behaviour of an installed service across restarts and on other machines. |
 | O2 | Do all firmware chips of Intel and AMD carry their endorsement certificate locally, or must it be fetched from the manufacturer? |
 | O3 | Access to the chip on Linux without root. |
 | O4 | Whether storing a device hash and passing ban records between projects is lawful under data protection law. A lawyer has to answer. |
