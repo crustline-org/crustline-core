@@ -115,6 +115,11 @@
       "name": "extra whitespace",
       "phrase": "  endless \t\r\n fetch \t\r\n miracle \t\r\n will \t\r\n subject \t\r\n hamster \t\r\n picture \t\r\n symbol \t\r\n oak \t\r\n west \t\r\n retire \t\r\n release \t\r\n eternal \t\r\n manage \t\r\n steel \t\r\n inmate \t\r\n awkward \t\r\n kidney \t\r\n oil \t\r\n corn \t\r\n worry \t\r\n seven \t\r\n orbit \t\r\n mind\n",
       "entropy": "49aaaa35fd9d7ed16916e397df2edfda94d90df54ba210cf4e67183fdd8966fc"
+    },
+    {
+      "name": "form feeds between words",
+      "phrase": "endless\ffetch\fmiracle\fwill\fsubject\fhamster\fpicture\fsymbol\foak\fwest\fretire\frelease\feternal\fmanage\fsteel\finmate\fawkward\fkidney\foil\fcorn\fworry\fseven\forbit\fmind",
+      "entropy": "49aaaa35fd9d7ed16916e397df2edfda94d90df54ba210cf4e67183fdd8966fc"
     }
   ],
   "rejected_input": [
@@ -149,6 +154,14 @@
     {
       "name": "word shortened to four letters",
       "phrase": "aban abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+    },
+    {
+      "name": "separated by vertical tabs",
+      "phrase": "endless\u000bfetch\u000bmiracle\u000bwill\u000bsubject\u000bhamster\u000bpicture\u000bsymbol\u000boak\u000bwest\u000bretire\u000brelease\u000beternal\u000bmanage\u000bsteel\u000binmate\u000bawkward\u000bkidney\u000boil\u000bcorn\u000bworry\u000bseven\u000borbit\u000bmind"
+    },
+    {
+      "name": "separated by no-break spaces",
+      "phrase": "endless fetch miracle will subject hamster picture symbol oak west retire release eternal manage steel inmate awkward kidney oil corn worry seven orbit mind"
     },
     {
       "name": "separated by commas",

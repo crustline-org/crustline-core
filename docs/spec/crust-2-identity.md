@@ -32,7 +32,7 @@ It is shown to the owner as 24 words, using the encoding of [BIP-39](https://git
 
 To decode a phrase:
 
-1. Convert ASCII upper-case letters to lower case. Split at runs of ASCII whitespace, ignoring whitespace at either end.
+1. Convert ASCII upper-case letters to lower case. Split at runs of whitespace, ignoring whitespace at either end. Whitespace means exactly these characters: U+0009 (tab), U+000A (line feed), U+000C (form feed), U+000D (carriage return) and U+0020 (space).
 2. There MUST be exactly 24 words, all from the list.
 3. Decode them to 32 bytes of entropy and an 8-bit checksum. The checksum MUST equal the first byte of `SHA-256(entropy)`.
 
@@ -157,7 +157,7 @@ Steps 1 to 6 are those of CRUST-1, section 7. Step 5(c) covers all the rules abo
 | 9 | (a) `ts ≤ now + DELTA` and `gen × 1000 ≤ now + DELTA` | `future_ts` |
 | | (b) `now ≤ (gen + D_MAX) × 1000` | `expired` |
 | 10 | (a) `gen` is not less than the current generation of the slot | `stale` |
-| | (b) If `gen` equals the current generation, the record hash is already known for that generation | `disputed` |
+| | (b) If `gen` equals the current generation, its record hash is one of those kept for the slot (section 5) | `disputed` |
 
 A delegation past its `not_after` is still accepted until the limit in step 9(b). Its key can no longer sign, but it prevents an older delegation from returning.
 
@@ -173,11 +173,13 @@ The state of an identity depends only on the *set* of accepted identity records,
 
 A dispute means that the owner signed a contradiction or that the root key was stolen. A verifier MUST NOT choose a side, for example the delegation it saw first. A delegation with a greater `gen` ends the dispute.
 
-As evidence of a dispute, a verifier keeps the two delegations with the lowest record hashes, compared bytewise, and MAY discard others of that generation.
+As evidence of a dispute, a verifier MUST keep the two delegations of that generation with the lowest record hashes, compared bytewise, and MUST discard the others. All verifiers that received the same delegations therefore keep the same pair. A discarded delegation that arrives again is reported as `disputed` again and changes nothing.
 
 When a delegation of a greater generation is accepted, records signed under the previous one stop being valid, even if the key is the same.
 
-**Retention.** A verifier MUST keep the current delegation of each slot, including a revoked, expired or disputed one, while `now ≤ (gen + D_MAX) × 1000 + DELTA`. By then every earlier delegation has expired as well. If the current delegation were dropped sooner, a replaced one could be accepted again. The inception is kept for as long as any delegation is.
+**Retention.** A verifier MUST keep the current delegation of each slot, including a revoked, expired or disputed one, while `now ≤ (gen + D_MAX) × 1000 + DELTA`. By then every earlier delegation has expired as well. If the current delegation were dropped sooner, a replaced one could be accepted again. The inception is kept for as long as any delegation is. An inception without a delegation MUST be kept for at least one hour after it was received, so that the delegation can follow separately.
+
+After these periods a verifier MAY forget the slot or the whole identity. One that has forgotten an identity answers `bad_chain` where another still answers `expired`. This difference is permitted: both refuse the record.
 
 **Number of slots.** An owner MUST NOT use more than 16 slots for one identity. A verifier MAY refuse a delegation that would create a 17th with the code `policy`. This is a local limit and not part of validity.
 
