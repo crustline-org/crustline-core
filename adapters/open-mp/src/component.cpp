@@ -50,7 +50,7 @@ std::string toCyrillicCodePage(const std::string& text)
 		}
 		else
 		{
-			line += letter == 0x401 ? char(0xA8) : letter == 0x451 ? char(0xB8) : '?';
+			line += letter == 0x401 ? '\xA8' : letter == 0x451 ? '\xB8' : '?';
 		}
 	}
 	return line;

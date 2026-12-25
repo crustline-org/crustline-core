@@ -64,6 +64,8 @@ endif()
 add_library(crustline MODULE src/component.cpp)
 target_include_directories(crustline SYSTEM PRIVATE
 	${pawn_SOURCE_DIR}/source ${pawn_SOURCE_DIR}/source/linux)
+# Without it, the header of Pawn defines the types of <stdint.h> itself.
+target_compile_definitions(crustline PRIVATE HAVE_STDINT_H=1)
 target_link_libraries(crustline PRIVATE crustline-node OMP-SDK)
 # Without the warnings of the headers.
 foreach(library OMP-SDK glm::glm robin_hood span-lite string-view-lite)
