@@ -86,7 +86,7 @@ fn load_settings(home: &Home) -> Result<Settings> {
 
 /// Begins to sign in, as a player would. The node has opened its database and
 /// its key by then. It is not finished, because that would leave a player.
-async fn check_node(home: &Home) -> Result<()> {
+pub async fn check_node(home: &Home) -> Result<()> {
     let settings = load_settings(home)?;
     let identity = LocalIdentity::open(&home.server_identity())?;
     let target = Target {
