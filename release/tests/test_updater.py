@@ -112,7 +112,7 @@ def test_updates_continue_from_an_independent_mirror(team, node):
 def test_file_changed_by_a_mirror_is_refused(team, node):
     release(team, "1.0.0", b"one", ["alice", "bob"])
     team.publish()
-    (file,) = (team.repo / "targets/stable").iterdir()
+    (file,) = (team.repo / "targets/stable").glob(f"*{PLATFORM}")
     file.write_bytes(b"onE")
     with serve(team.repo) as hub:
         output = node("install", "--source", hub, expect=1)

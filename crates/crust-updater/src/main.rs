@@ -78,7 +78,9 @@ async fn run(arguments: Arguments) -> Result<(), Error> {
         }
         Command::Install { sources, wanted } => {
             let updater = Updater::open(&root, sources)?;
-            match updater.install(wanted.as_ref(), Timestamp::now()).await? {
+            let report = updater.check(Timestamp::now()).await?;
+            print_omissions(&report);
+            match updater.install(&report, wanted.as_ref()).await? {
                 Installed::New(version) => println!("Installed {version}"),
                 Installed::AlreadyCurrent(version) => println!("{version} is already installed"),
             }
@@ -95,13 +97,21 @@ async fn run(arguments: Arguments) -> Result<(), Error> {
     Ok(())
 }
 
+/// Says what was left out, since a newer release may be among it.
+fn print_omissions(report: &Report) {
+    for (channel, reason) in &report.rejected_channels {
+        println!("channel {channel} refused: {reason}");
+    }
+    for (path, reason) in &report.unusable_releases {
+        println!("release {path} not usable: {reason}");
+    }
+}
+
 fn print_report(report: &Report) {
     for (url, status) in &report.sources {
         println!("source {url} {status}");
     }
-    for (channel, reason) in &report.rejected_channels {
-        println!("channel {channel} refused: {reason}");
-    }
+    print_omissions(report);
     for release in &report.releases {
         println!(
             "release {} ({:?}, {} bytes) from {}",

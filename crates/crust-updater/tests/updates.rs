@@ -61,7 +61,9 @@ impl Node {
 
     async fn install(&self, sources: &[&Url], wanted: Option<&str>) -> Result<Installed, Error> {
         let wanted = wanted.map(version);
-        self.updater(sources).install(wanted.as_ref(), now()).await
+        let updater = self.updater(sources);
+        let report = updater.check(now()).await?;
+        updater.install(&report, wanted.as_ref()).await
     }
 
     fn installed(&self) -> Option<Version> {
@@ -139,7 +141,7 @@ async fn ignores_a_file_named_by_the_wrong_role() {
 #[tokio::test]
 async fn takes_the_release_type_from_the_path() {
     let releases = offered("stable-labelled-critical").await;
-    assert!(releases.contains(&regular()), "{releases:?}");
+    assert_eq!(releases[0], ("1.0.2".into(), ReleaseKind::Regular));
 }
 
 #[tokio::test]
@@ -183,11 +185,9 @@ async fn expired_metadata_is_not_used_and_does_not_affect_the_installed_version(
     let node = Node::new();
     node.install(&[&server.url], Some("1.0.0")).await.unwrap();
     let later = now() + (24 * 8).hours();
-    let error = node
-        .updater(&[&server.url])
-        .install(None, later)
-        .await
-        .unwrap_err();
+    let updater = node.updater(&[&server.url]);
+    let error = updater.check(later).await.unwrap_err();
+    drop(updater);
     let Error::NoCurrentSource(sources) = error else {
         panic!("{error}");
     };
@@ -399,4 +399,96 @@ fn only_one_updater_works_on_a_directory() {
     let _first = node.updater(&[]);
     let error = Updater::open(node.directory.path(), vec![]).unwrap_err();
     assert!(matches!(error, Error::Busy(_)), "{error}");
+}
+
+// Release descriptions.
+
+async fn unusable(server: &Server) -> (Vec<String>, Vec<(String, String)>) {
+    let report = Node::new().check(&[&server.url]).await.unwrap();
+    let versions = report.releases.iter();
+    let versions = versions.map(|release| release.version.to_string());
+    (versions.collect(), report.unusable_releases)
+}
+
+#[tokio::test]
+async fn a_release_with_an_unknown_requirement_is_not_offered() {
+    let server = Server::honest("unknown-requirement").await;
+    let (versions, unusable) = unusable(&server).await;
+    assert_eq!(versions, ["1.0.1", "1.0.0"]);
+    assert_eq!(unusable[0].0, "stable/crustd-1.0.2.json");
+    assert!(unusable[0].1.contains("moon_phase"), "{unusable:?}");
+}
+
+#[tokio::test]
+async fn a_description_of_another_release_is_not_used() {
+    let server = Server::honest("wrong-description").await;
+    let (versions, unusable) = unusable(&server).await;
+    assert_eq!(versions, ["1.0.1", "1.0.0"]);
+    assert_eq!(unusable.len(), 1);
+}
+
+#[tokio::test]
+async fn a_description_must_be_listed_and_small() {
+    for (fixture, reason) in [
+        ("no-description", "it has no description"),
+        ("oversized-description", "larger than 4096 bytes"),
+    ] {
+        let server = Server::honest(fixture).await;
+        let (versions, unusable) = unusable(&server).await;
+        assert_eq!(versions, ["1.0.1", "1.0.0"], "{fixture}");
+        assert_eq!(unusable[0].0, "stable/crustd-1.0.2.json");
+        assert!(unusable[0].1.contains(reason), "{unusable:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_release_without_its_description_is_not_unrestricted() {
+    for behaviour in [Behaviour::LacksDescriptions, Behaviour::ChangesDescriptions] {
+        let server = Server::start("newer", behaviour).await;
+        let (versions, unusable) = unusable(&server).await;
+        assert!(versions.is_empty(), "{behaviour:?}: {versions:?}");
+        assert_eq!(unusable.len(), 2, "{behaviour:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_source_without_descriptions_is_replaced_by_another() {
+    for behaviour in [Behaviour::LacksDescriptions, Behaviour::ChangesDescriptions] {
+        let bad = Server::start("newer", behaviour).await;
+        let good = Server::honest("newer").await;
+        let sources = [&bad.url, &good.url];
+        let report = Node::new().check(&sources).await.unwrap();
+        assert_eq!(report.releases.len(), 2, "{behaviour:?}");
+        assert_eq!(report.unusable_releases, []);
+        assert!(matches!(report.sources[0].1, SourceStatus::Incomplete(_)));
+        assert_eq!(report.sources[1].1, SourceStatus::Current);
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_version_declared_insecure() {
+    let server = Server::honest("raises-minimum").await;
+    let node = Node::new();
+    let error = node
+        .install(&[&server.url], Some("1.0.0"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Insecure { .. }), "{error}");
+    node.install(&[&server.url], Some("1.0.1")).await.unwrap();
+}
+
+#[tokio::test]
+async fn remembers_the_minimum_secure_version() {
+    let node = Node::new();
+    let raised = Server::honest("raises-minimum").await;
+    node.check(&[&raised.url]).await.unwrap();
+
+    // The description that set the minimum is withheld from now on.
+    let later = Server::start("raises-minimum", Behaviour::LacksDescriptions).await;
+    let updater = node.updater(&[&later.url]);
+    assert!(updater.check(now()).await.unwrap().releases.is_empty());
+    assert_eq!(
+        updater.min_secure_version().unwrap(),
+        Some(version("1.0.1"))
+    );
 }

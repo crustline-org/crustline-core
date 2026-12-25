@@ -20,7 +20,7 @@ from crust_release import publish, staging
 from crust_release.cli import main
 from crust_release.keys import load_signer
 from crust_release.profile import load_profile
-from crust_release.releases import Release
+from crust_release.releases import Release, describe_file, stored_name
 from crust_release.repository import Repository, serialize
 from crust_release.staging import Staging
 from securesystemslib.signer import CryptoSigner
@@ -34,8 +34,9 @@ PROFILE = HERE.parents[3] / "release/profiles/poc.toml"
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 
 TEAM = ("alice", "bob", "carol")
-REGULAR = Release("stable", "crustd", "1.0.0", "linux-x86_64")
-CRITICAL = Release("stable-priority", "crustd", "1.0.1", "linux-x86_64", type="CRITICAL")
+PLATFORM = "linux-x86_64"
+REGULAR = Release("stable", "crustd", "1.0.0")
+CRITICAL = Release("stable-priority", "crustd", "1.0.1", type="CRITICAL")
 CONTENT = {REGULAR: b"release 1.0.0\n", CRITICAL: b"release 1.0.1\n"}
 
 
@@ -65,7 +66,7 @@ class Generator:
         artifact.write_bytes(CONTENT[release])
         state = self.repository.load()
         self.publish(
-            lambda area: staging.stage_release(area, state, [(release, artifact)], [], NOW)
+            lambda area: staging.stage_release(area, state, release, {PLATFORM: artifact}, [], NOW)
         )
 
     def save(self, name: str) -> None:
@@ -130,18 +131,56 @@ def generate(work: Path) -> None:
     gen.forge("stable-repeated-signature", {"stable": (unchanged, [alice])}, repeat)
     gen.forge("priority-two-signatures", {"stable-priority": (unchanged, [alice, bob])})
 
-    def foreign_path(signed: Targets) -> None:
-        artifact = work / "artifact"
-        release = Release("stable-priority", "crustd", "1.0.2", "linux-x86_64", type="CRITICAL")
-        signed.targets[release.path] = release.to_target(artifact)
+    def add(name: str, path: str, content: bytes) -> Callable[[Targets], None]:
+        """Add a file to the fixture and, when called, to the metadata of a role."""
 
-    gen.forge("stable-names-priority-file", {"stable": (foreign_path, team)})
+        def change(signed: Targets) -> None:
+            file = work / "extra"
+            file.write_bytes(content)
+            target = signed.targets[path] = describe_file(path, file)
+            shutil.copy(file, HERE / name / "targets" / stored_name(target))
 
-    def critical_label(signed: Targets) -> None:
-        (target,) = signed.targets.values()
-        target.custom["release"] = {"type": "CRITICAL", "min_supported_version": "1.0.0"}
+        return change
 
-    gen.forge("stable-labelled-critical", {"stable": (critical_label, team)})
+    def add_release(name: str, path: str, description: bytes) -> Callable[[Targets], None]:
+        def change(signed: Targets) -> None:
+            add(name, f"{path}.json", description)(signed)
+            add(name, f"{path}-{PLATFORM}", b"another release\n")(signed)
+
+        return change
+
+    def forge_release(name: str, path: str, description: dict) -> None:
+        change = add_release(name, path, json.dumps(description).encode())
+        gen.forge(name, {"stable": (change, team)})
+
+    def describe(version: str, kind: str = "REGULAR", **requires: str) -> dict:
+        return {
+            "component": "crustd",
+            "version": version,
+            "release": {"type": kind},
+            "requires": requires,
+        }
+
+    forge_release(
+        "stable-names-priority-file",
+        "stable-priority/crustd-1.0.2",
+        describe("1.0.2", "CRITICAL"),
+    )
+    forge_release("stable-labelled-critical", "stable/crustd-1.0.2", describe("1.0.2", "CRITICAL"))
+    forge_release(
+        "unknown-requirement", "stable/crustd-1.0.2", describe("1.0.2", moon_phase="full")
+    )
+    padded = json.dumps(describe("1.0.2")).encode().ljust(4097)
+    gen.forge(
+        "oversized-description",
+        {"stable": (add_release("oversized-description", "stable/crustd-1.0.2", padded), team)},
+    )
+    file_only = add("no-description", f"stable/crustd-1.0.2-{PLATFORM}", b"another release\n")
+    gen.forge("no-description", {"stable": (file_only, team)})
+    forge_release("wrong-description", "stable/crustd-1.0.2", describe("1.0.3"))
+    forge_release(
+        "raises-minimum", "stable/crustd-1.0.2", describe("1.0.2", min_secure_version="1.0.1")
+    )
 
     def second_identifier(signed: Targets) -> None:
         delegations = signed.delegations
