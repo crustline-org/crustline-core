@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crust_mirror::{Mirror, Offered, offer, router};
-use crust_updater::{Installed, RepoId, Updater};
+use crust_updater::{Address, Error, Installed, RepoId, SourceStatus, Updater};
 use crustline_core::cbor::{self, Value};
 use crustline_core::record::Network;
 use crustline_net::hub::{HubAddress, HubConnector};
@@ -114,15 +114,20 @@ impl Hub {
 
     /// Installs the newest release on a new node that knows only this Hub.
     async fn install(&self) -> Result<Installed, crust_updater::Error> {
-        let node = tempfile::tempdir().unwrap();
-        let root = first_root();
-        Updater::init(node.path(), &root, &RepoId::of(&root)).unwrap();
-        let updater = Updater::open(node.path(), vec![self.address("")])
-            .unwrap()
-            .platform("linux-x86_64");
-        let report = updater.check(now()).await?;
-        updater.install(&report, None).await
+        install_from(vec![self.address("").into()]).await
     }
+}
+
+/// Installs the newest release on a new node.
+async fn install_from(sources: Vec<Address>) -> Result<Installed, Error> {
+    let node = tempfile::tempdir().unwrap();
+    let root = first_root();
+    Updater::init(node.path(), &root, &RepoId::of(&root)).unwrap();
+    let updater = Updater::open(node.path(), sources)
+        .unwrap()
+        .platform("linux-x86_64");
+    let report = updater.check(now()).await?;
+    updater.install(&report, None).await
 }
 
 impl Drop for Hub {
@@ -501,4 +506,59 @@ async fn updates_travel_over_encrypted_connections() {
     let _restarted = serve_encrypted(source, &identity, port).await;
     offer(&fixture("newer"), &connector()).await.unwrap();
     wait_for("1.0.1").await;
+}
+
+fn new_identity(directory: &Path, network: Network) -> LocalIdentity {
+    let entropy = new_entropy().unwrap();
+    let path = directory.join("hub.identity");
+    LocalIdentity::create(&path, network, &entropy, system_clock()).unwrap()
+}
+
+#[tokio::test]
+async fn a_node_updates_from_a_hub_with_a_self_signed_certificate() {
+    let data = data();
+    let network = Network([0; 8]);
+    let identity = new_identity(data.path(), network);
+    let mirror = declared(data.path()).await;
+    let (port, _task) = serve_encrypted(mirror, &identity, 0).await;
+    let anyone: HubAddress = format!("https://127.0.0.1:{port}").parse().unwrap();
+    let address = anyone.clone().with_id(identity.id());
+    let connector = HubConnector::new(address.clone(), network);
+    offer(&fixture("newer"), &connector).await.unwrap();
+
+    for address in [address, anyone] {
+        let source = Address::Hub(address, network);
+        let result = install_from(vec![source]).await;
+        assert_eq!(result.unwrap(), installed("1.0.1"));
+    }
+}
+
+#[tokio::test]
+async fn a_node_does_not_talk_to_another_hub_than_the_named_one() {
+    let (data, other) = (data(), data());
+    let network = Network([0; 8]);
+    let identity = new_identity(data.path(), network);
+    let expected = new_identity(other.path(), network).id();
+    let mirror = declared(data.path()).await;
+    let (port, _task) = serve_encrypted(mirror, &identity, 0).await;
+    let address: HubAddress = format!("https://127.0.0.1:{port}").parse().unwrap();
+    offer(
+        &fixture("newer"),
+        &HubConnector::new(address.clone(), network),
+    )
+    .await
+    .unwrap();
+
+    let wrong_id = Address::Hub(address.clone().with_id(expected), network);
+    let wrong_network = Address::Hub(address, Network([1; 8]));
+    for source in [wrong_id, wrong_network] {
+        let error = install_from(vec![source]).await.unwrap_err();
+        let Error::NoCurrentSource(sources) = error else {
+            panic!("{error}");
+        };
+        assert!(
+            matches!(&sources[0].1, SourceStatus::Rejected(reason) if reason.contains("identity")),
+            "{sources:?}"
+        );
+    }
 }
