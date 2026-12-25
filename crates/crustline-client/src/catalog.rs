@@ -10,17 +10,19 @@ use crustline_core::verifier::Verifier;
 use crate::hub::Entry;
 
 /// A server whose identity and announcement have been verified.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Server {
     pub id: SubjectId,
     pub announcement: Announcement,
+    /// The signed record of the announcement.
+    pub record: Record,
     /// When the server signed the announcement, in Unix milliseconds.
     pub ts: u64,
     /// Hubs that returned this version, by their index in the input.
     pub hubs: BTreeSet<usize>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub struct Catalog {
     /// Ordered by ServerID.
     pub servers: Vec<Server>,
@@ -86,6 +88,7 @@ pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
                 announcement,
                 ts: record.ts(),
                 hubs,
+                record,
             });
         }
     }

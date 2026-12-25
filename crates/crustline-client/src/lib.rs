@@ -5,7 +5,9 @@
 
 pub mod catalog;
 pub mod hub;
+pub mod join;
 pub mod private_file;
+pub mod profile;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

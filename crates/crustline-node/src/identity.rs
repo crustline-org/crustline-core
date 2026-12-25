@@ -17,6 +17,8 @@ use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
 
+use crate::random;
+
 pub(crate) const SLOT: &str = "node";
 
 pub struct ServerIdentity {
@@ -31,12 +33,6 @@ pub struct ServerIdentity {
 /// Creates 32 random bytes for a new recovery phrase.
 pub fn new_entropy() -> Result<Entropy> {
     random().map(Entropy::new)
-}
-
-fn random() -> Result<[u8; 32]> {
-    let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
-    Ok(bytes)
 }
 
 impl ServerIdentity {

@@ -1,15 +1,19 @@
 use std::io::{IsTerminal, stdin, stdout};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::hub::HubClient;
 use crustline_client::system_clock;
-use crustline_core::announcement::{Announcement, Endpoint, Purpose, Transport};
+use crustline_core::announcement::{self, Announcement, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
+use crustline_node::accounts::Accounts;
+use crustline_node::endpoint::Endpoint;
 use crustline_node::identity::{ServerIdentity, new_entropy};
 use crustline_node::publisher::{Schedule, run};
+use tokio::net::TcpListener;
 
 /// Experimental Crustline node.
 #[derive(Parser)]
@@ -57,6 +61,16 @@ struct RunOptions {
     address: (String, u16),
     #[arg(long, default_value_t = 0)]
     max_players: u64,
+    /// Where to listen for players who sign in (TCP).
+    #[arg(long, default_value = "0.0.0.0:7443")]
+    listen: SocketAddr,
+    /// Public address for the sign-in. By default the host of the game server
+    /// with the port of --listen.
+    #[arg(long, value_name = "HOST:PORT", value_parser = parse_address)]
+    sign_in_address: Option<(String, u16)>,
+    /// Database of the players who have signed in.
+    #[arg(long, default_value = "accounts.db")]
+    accounts: PathBuf,
 }
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
@@ -115,17 +129,35 @@ async fn main() -> Result<()> {
                 .iter()
                 .map(|address| HubClient::new(address));
             let hubs = hubs.collect::<Result<_>>()?;
+            let accounts = Accounts::open(&run_options.accounts)?;
+            let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
+            let listener = TcpListener::bind(run_options.listen)
+                .await
+                .with_context(|| format!("cannot listen on {}", run_options.listen))?;
+            let listen_port = listener.local_addr()?.port();
+            tokio::spawn(endpoint.serve(listener));
             let (host, port) = run_options.address;
+            let sign_in = run_options.sign_in_address;
+            let (node_host, node_port) = sign_in.unwrap_or((host.clone(), listen_port));
             let announcement = Announcement {
                 name: run_options.name,
                 game: run_options.game,
-                endpoints: vec![Endpoint {
-                    purpose: Purpose::Game,
-                    transport: Transport::Udp,
-                    host,
-                    port,
-                    priority: 0,
-                }],
+                endpoints: vec![
+                    announcement::Endpoint {
+                        purpose: Purpose::Node,
+                        transport: Transport::Tcp,
+                        host: node_host,
+                        port: node_port,
+                        priority: 0,
+                    },
+                    announcement::Endpoint {
+                        purpose: Purpose::Game,
+                        transport: Transport::Udp,
+                        host,
+                        port,
+                        priority: 0,
+                    },
+                ],
                 players: 0,
                 max_players: run_options.max_players,
             };

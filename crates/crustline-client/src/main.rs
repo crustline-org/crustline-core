@@ -1,12 +1,17 @@
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::catalog::{Catalog, Server, merge};
 use crustline_client::hub::{Entry, HubClient};
+use crustline_client::join::{Joined, Target, join};
+use crustline_client::profile::{Profile, SavedServer};
 use crustline_client::system_clock;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
+use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use tokio::task::JoinSet;
 
@@ -27,6 +32,23 @@ enum Command {
         #[arg(long)]
         game: Option<String>,
     },
+    /// Create a player and show the recovery phrase once.
+    CreatePlayer {
+        #[command(flatten)]
+        player: PlayerFile,
+        #[arg(long, value_parser = parse_network)]
+        network: Network,
+    },
+    /// Sign in to a server. Uses the saved address first and asks the Hubs
+    /// only if the server is not there.
+    Join {
+        #[command(flatten)]
+        player: PlayerFile,
+        #[arg(long = "hub", value_name = "URL")]
+        hubs: Vec<String>,
+        #[arg(value_parser = parse_id)]
+        server: SubjectId,
+    },
     /// Find one server by its ServerID.
     Find {
         #[command(flatten)]
@@ -44,6 +66,13 @@ struct Hubs {
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
+}
+
+#[derive(Args)]
+struct PlayerFile {
+    /// File with the secret of the player and the saved servers.
+    #[arg(long = "player", default_value = "player.profile")]
+    path: PathBuf,
 }
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
@@ -64,12 +93,20 @@ async fn main() -> Result<ExitCode> {
     let (hubs, question) = match options.command {
         Command::Servers { hubs, game } => (hubs, Question::Servers(game)),
         Command::Find { hubs, server } => (hubs, Question::Server(server)),
+        Command::CreatePlayer { player, network } => {
+            create_player(&player.path, network)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Join {
+            player,
+            hubs,
+            server,
+        } => {
+            join_server(&player.path, hubs, server).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
     };
-    let mut catalog = ask(&hubs, &question).await?;
-    if let Question::Server(id) = question {
-        // A Hub may answer with other servers than the one asked for.
-        catalog.servers.retain(|server| server.id == id);
-    }
+    let (catalog, _) = ask(&hubs, &question).await?;
     for server in &catalog.servers {
         println!("{}", describe(server, hubs.addresses.len()));
     }
@@ -86,8 +123,101 @@ enum Question {
     Server(SubjectId),
 }
 
-/// Asks all Hubs at once. One that fails does not affect the others.
-async fn ask(hubs: &Hubs, question: &Question) -> Result<Catalog> {
+fn create_player(path: &Path, network: Network) -> Result<()> {
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).map_err(|error| anyhow::anyhow!("no random numbers: {error}"))?;
+    let secret = Entropy::new(secret);
+    let phrase = secret.to_phrase();
+    Profile::create(path, network, secret)?;
+    println!("Recovery phrase:\n\n{}\n", *phrase);
+    println!(
+        "Whoever has it can sign in as this player. The file {} contains",
+        path.display()
+    );
+    println!("the same secret without a password, so keep both private.");
+    Ok(())
+}
+
+async fn join_server(path: &Path, addresses: Vec<String>, id: SubjectId) -> Result<()> {
+    let mut profile = Profile::open(path)?;
+    let network = profile.network();
+    let saved = profile.server(id).cloned();
+    if let Some(saved) = &saved {
+        let target = Target {
+            network,
+            server: id,
+            identity: &saved.identity,
+        };
+        let start = Instant::now();
+        match join(
+            &target,
+            &saved.endpoints(),
+            profile.secret(),
+            system_clock(),
+        )
+        .await
+        {
+            Ok(joined) => {
+                report(&joined, start);
+                let server = SavedServer {
+                    identity: joined.identity,
+                    announcement: saved.announcement.clone(),
+                };
+                return profile.remember(id, server);
+            }
+            Err(error) => eprintln!("not at the saved address: {error:#}"),
+        }
+    }
+    ensure!(
+        !addresses.is_empty(),
+        "no saved address works; name a Hub with --hub"
+    );
+    let start = Instant::now();
+    let hubs = Hubs { addresses, network };
+    let (catalog, mut identity) = ask(&hubs, &Question::Server(id)).await?;
+    let server = catalog
+        .servers
+        .first()
+        .context("no Hub knows this server")?;
+    identity.extend(saved.into_iter().flat_map(|saved| saved.identity));
+    let target = Target {
+        network,
+        server: id,
+        identity: &identity,
+    };
+    let endpoints = &server.announcement.endpoints;
+    let joined = join(&target, endpoints, profile.secret(), system_clock()).await?;
+    report(&joined, start);
+    let server = SavedServer {
+        identity: joined.identity,
+        announcement: server.record.wire().to_vec(),
+    };
+    profile.remember(id, server)
+}
+
+fn report(joined: &Joined, start: Instant) {
+    let greeting = if joined.is_new {
+        "Welcome"
+    } else {
+        "Welcome back"
+    };
+    println!(
+        "{greeting}, player {} (signed in within {} ms)",
+        short(&joined.player),
+        start.elapsed().as_millis()
+    );
+    for player in &joined.present {
+        println!("  in the room: {}", short(player));
+    }
+}
+
+fn short(player: &[u8; 32]) -> String {
+    hex::encode(&player[..8])
+}
+
+/// Asks all Hubs at once. One that fails does not affect the others. Also
+/// returns the identity records, which are not verified.
+async fn ask(hubs: &Hubs, question: &Question) -> Result<(Catalog, Vec<Vec<u8>>)> {
     let mut tasks = JoinSet::new();
     for (index, address) in hubs.addresses.iter().enumerate() {
         let (hub, question) = (HubClient::new(address)?, question.clone());
@@ -112,11 +242,16 @@ async fn ask(hubs: &Hubs, question: &Question) -> Result<Catalog> {
         }
     }
     ensure!(failures < answers.len(), "no Hub could be read");
-    let catalog = merge(hubs.network, &answers, system_clock());
+    let mut catalog = merge(hubs.network, &answers, system_clock());
     for (hub, code) in &catalog.refused {
         eprintln!("{}: refused an announcement: {code}", hubs.addresses[*hub]);
     }
-    Ok(catalog)
+    if let Question::Server(id) = question {
+        // A Hub may answer with other servers than the one asked for.
+        catalog.servers.retain(|server| server.id == *id);
+    }
+    let identity = answers.into_iter().flatten();
+    Ok((catalog, identity.flat_map(|entry| entry.identity).collect()))
 }
 
 fn describe(server: &Server, asked: usize) -> String {
