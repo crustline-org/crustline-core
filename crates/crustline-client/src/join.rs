@@ -13,8 +13,10 @@ use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
 use crustline_net::identity::SLOT;
+use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
 use crustline_net::tls::Connection;
+use tokio::net::ToSocketAddrs;
 
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,10 +42,12 @@ pub struct Joined {
     pub identity: Vec<Vec<u8>>,
 }
 
-/// Tries the addresses of a server in the order it prefers.
+/// Tries the addresses of a server in the order it prefers. The server chose
+/// them, so apart from public ones only those in `allowed` are contacted.
 pub async fn join(
     target: &Target<'_>,
     endpoints: &[Endpoint],
+    allowed: &[AddressRange],
     secret: &Entropy,
     now: u64,
 ) -> Result<Joined> {
@@ -56,7 +60,7 @@ pub async fn join(
     endpoints.sort_by_key(|endpoint| endpoint.priority);
     let mut last = None;
     for Endpoint { host, port, .. } in endpoints {
-        let attempt = join_at(target, host, *port, secret, now);
+        let attempt = join_at(target, host, *port, allowed, secret, now);
         match tokio::time::timeout(TIMEOUT, attempt).await {
             Ok(Ok(joined)) => return Ok(joined),
             Ok(Err(error)) => last = Some(error),
@@ -70,10 +74,12 @@ async fn join_at(
     target: &Target<'_>,
     host: &str,
     port: u16,
+    allowed: &[AddressRange],
     secret: &Entropy,
     now: u64,
 ) -> Result<Joined> {
-    let mut connection = NodeConnection::open(host, port).await?;
+    let addresses = resolve(host, port, allowed).await?;
+    let mut connection = NodeConnection::open(addresses.as_slice()).await?;
     let started = connection.begin(target, now).await?;
     let key = player_key(secret, target.server);
     let player = key.verifying_key().to_bytes();
@@ -120,8 +126,8 @@ impl fmt::Display for Impostor {
 impl std::error::Error for Impostor {}
 
 impl NodeConnection {
-    pub async fn open(host: &str, port: u16) -> Result<Self> {
-        Ok(Self(Connection::open(host, port).await?))
+    pub async fn open(address: impl ToSocketAddrs) -> Result<Self> {
+        Ok(Self(Connection::open(address).await?))
     }
 
     /// Verifies that the connection ends at the expected server.

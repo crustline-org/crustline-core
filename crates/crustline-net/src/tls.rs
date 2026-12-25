@@ -22,7 +22,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::server::ParsedCertificate;
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use sha2::{Digest, Sha256};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, ToSocketAddrs};
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, server};
@@ -68,10 +68,11 @@ impl Certificate {
     }
 }
 
-/// Connects without knowing who is at the other end.
-pub async fn connect(host: &str, port: u16) -> Result<(TlsStream<TcpStream>, Channel)> {
+/// Connects without knowing who is at the other end. For an address that a
+/// stranger chose, pass what [`crate::outgoing::resolve`] returned.
+pub async fn connect(address: impl ToSocketAddrs) -> Result<(TlsStream<TcpStream>, Channel)> {
     let connect = async {
-        let stream = TcpStream::connect((host, port)).await?;
+        let stream = TcpStream::connect(address).await?;
         stream.set_nodelay(true)?;
         // The certificate has no useful name, and the server ignores this one.
         let name = ServerName::try_from("crustline.invalid")?;
@@ -97,8 +98,8 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub async fn open(host: &str, port: u16) -> Result<Self> {
-        let (stream, channel) = connect(host, port).await?;
+    pub async fn open(address: impl ToSocketAddrs) -> Result<Self> {
+        let (stream, channel) = connect(address).await?;
         let (requests, connection) =
             http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
         let task = tokio::spawn(async move { drop(connection.await) });

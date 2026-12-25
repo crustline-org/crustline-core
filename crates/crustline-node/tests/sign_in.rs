@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
@@ -10,6 +11,7 @@ use crustline_core::join::player_key;
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::identity::LocalIdentity;
+use crustline_net::outgoing::AddressRange;
 use crustline_net::tls::{Certificate, connect};
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
@@ -69,9 +71,13 @@ fn address(port: u16, priority: u64) -> Address {
     }
 }
 
+fn this_machine() -> [AddressRange; 1] {
+    ["127.0.0.0/8".parse().unwrap()]
+}
+
 async fn join_at(port: u16, target: &Target<'_>, player: u8) -> anyhow::Result<Joined> {
     let secret = Entropy::new([player; 32]);
-    join(target, &[address(port, 0)], &secret, NOW).await
+    join(target, &[address(port, 0)], &this_machine(), &secret, NOW).await
 }
 
 fn impostor(result: anyhow::Result<Joined>) -> Impostor {
@@ -98,14 +104,18 @@ async fn an_intercepted_sign_in_cannot_be_repeated() {
     let node = Node::start(1, NOW).await;
     let key = player_key(&Entropy::new([1; 32]), node.id);
     let player = key.verifying_key().to_bytes();
-    let mut connection = NodeConnection::open("127.0.0.1", node.port).await.unwrap();
+    let mut connection = NodeConnection::open(("127.0.0.1", node.port))
+        .await
+        .unwrap();
     let started = connection.begin(&node.target(), NOW).await.unwrap();
     let signature = started.attempt.sign_as_player(&key);
     let nonce = started.attempt.server_nonce;
     let result = connection.finish(&nonce, &player, &signature).await;
     assert!(result.is_ok());
 
-    let mut other = NodeConnection::open("127.0.0.1", node.port).await.unwrap();
+    let mut other = NodeConnection::open(("127.0.0.1", node.port))
+        .await
+        .unwrap();
     let new_attempt = other.begin(&node.target(), NOW).await.unwrap().attempt;
     for nonce in [nonce, new_attempt.server_nonce] {
         let error = other.finish(&nonce, &player, &signature).await.unwrap_err();
@@ -118,7 +128,9 @@ async fn an_attempt_ends_after_a_wrong_answer_or_too_much_time() {
     let node = Node::start(1, NOW).await;
     let key = player_key(&Entropy::new([1; 32]), node.id);
     let player = key.verifying_key().to_bytes();
-    let mut connection = NodeConnection::open("127.0.0.1", node.port).await.unwrap();
+    let mut connection = NodeConnection::open(("127.0.0.1", node.port))
+        .await
+        .unwrap();
 
     let attempt = connection.begin(&node.target(), NOW).await.unwrap().attempt;
     let signature = attempt.sign_as_player(&key);
@@ -152,7 +164,7 @@ async fn an_intermediary_is_noticed() {
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut victim = certificate.accept(stream).await.unwrap();
-        let (mut server, _) = connect("127.0.0.1", node_port).await.unwrap();
+        let (mut server, _) = connect(("127.0.0.1", node_port)).await.unwrap();
         let _ = tokio::io::copy_bidirectional(&mut victim, &mut server).await;
     });
     let result = join_at(port, &node.target(), 1).await;
@@ -187,11 +199,49 @@ async fn a_player_moves_on_to_the_next_address() {
     drop(closed);
     let addresses = [address(node.port, 2), address(closed_port, 1)];
     let secret = Entropy::new([1; 32]);
-    assert!(join(&node.target(), &addresses, &secret, NOW).await.is_ok());
     assert!(
-        join(&node.target(), &addresses[1..], &secret, NOW)
+        join(&node.target(), &addresses, &this_machine(), &secret, NOW)
+            .await
+            .is_ok()
+    );
+    assert!(
+        join(
+            &node.target(),
+            &addresses[1..],
+            &this_machine(),
+            &secret,
+            NOW
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        join(&node.target(), &[], &this_machine(), &secret, NOW)
             .await
             .is_err()
     );
-    assert!(join(&node.target(), &[], &secret, NOW).await.is_err());
+}
+
+/// Otherwise a server could make its players send requests into their own
+/// networks.
+#[tokio::test]
+async fn a_server_cannot_send_players_to_local_addresses() {
+    let node = Node::start(1, NOW).await;
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = local.local_addr().unwrap().port();
+    let secret = Entropy::new([1; 32]);
+    let other_network = ["192.168.1.0/24".parse().unwrap()];
+    for allowed in [&[][..], &other_network] {
+        for host in ["127.0.0.1", "::ffff:127.0.0.1", "localhost"] {
+            let host = host.into();
+            let addresses = [Address {
+                host,
+                ..address(port, 0)
+            }];
+            let result = join(&node.target(), &addresses, allowed, &secret, NOW).await;
+            assert!(result.is_err());
+        }
+    }
+    let visitor = tokio::time::timeout(Duration::from_millis(200), local.accept()).await;
+    assert!(visitor.is_err(), "somebody has connected");
 }
