@@ -8,20 +8,21 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use crust_mirror::Mirror;
 use crust_updater::RepoId;
-use crustline_core::record::Network;
 use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::identity::LocalIdentity;
+use crustline_net::outgoing::AddressRange;
 use crustline_net::server::{Limits, serve};
 use crustline_net::tls::Certificate;
 use crustline_net::{hello, system_clock};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
+use tokio::sync::watch;
+use tokio::task::{JoinHandle, JoinSet};
 
-use crate::client::HttpPeer;
+use crate::announcer::Announcer;
+use crate::discovery::Discovery;
 use crate::http::{Hub, router};
+use crate::neighbour::{Context as NeighbourContext, Introduction, Neighbour};
 use crate::store::{Scope, Store};
-use crate::sync::pull;
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -36,6 +37,14 @@ pub struct Options {
     pub plain_http: bool,
     /// Hubs to synchronize with.
     pub peers: Vec<HubAddress>,
+    /// Find other Hubs until there are this many neighbours, with those in
+    /// `peers`. With 0, only those are used.
+    pub neighbours: usize,
+    /// Where others reach this Hub. It is announced to everybody. Without it,
+    /// other Hubs do not find this one.
+    pub public_address: Option<HubAddress>,
+    /// Networks that are not public, in which found Hubs may be.
+    pub allowed_networks: Vec<AddressRange>,
     /// Store only servers of these games. Empty for all games.
     pub games: Vec<String>,
     /// Between two synchronizations with the same Hub.
@@ -58,9 +67,14 @@ pub async fn start(
         !options.plain_http || options.listen.ip().is_loopback(),
         "serving without encryption is allowed only on a loopback address"
     );
+    ensure!(
+        !options.plain_http || options.public_address.is_none(),
+        "without encryption the Hub cannot prove its identity, so it cannot be announced"
+    );
     let network = identity.network();
+    let scope = Scope::new(options.games.iter().cloned());
     let mut store = Store::open(&options.database, network)?;
-    store.set_scope(Scope::new(options.games))?;
+    store.set_scope(scope.clone())?;
     let hub = Arc::new(Hub::new(store, system_clock));
     let mut mirror = Mirror::new(&options.mirror_data);
     for (root, id) in &options.mirrors {
@@ -73,33 +87,48 @@ pub async fn start(
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
     let address = listener.local_addr()?;
+    let app = router(hub.clone()).merge(crust_mirror::router(mirror.clone()));
+    let certificate = Certificate::generate()?;
+    let hello = hello::router(&identity, certificate.channel());
+    let id = identity.id();
 
-    tokio::spawn(purge_regularly(hub.clone()));
-    let interval = options.sync_interval;
-    for address in options.peers {
-        let name = address.to_string();
-        let (follower, hub_address) = (mirror.clone(), HubConnector::new(address.clone(), network));
-        tokio::spawn(async move { follower.follow(&hub_address, interval).await });
-        let peer = HttpPeer::new(address, network);
-        tokio::spawn(pull_regularly(hub.clone(), name, peer, network, interval));
+    // They end with the server.
+    let mut tasks = JoinSet::new();
+    tasks.spawn(purge_regularly(hub.clone()));
+    let (sender, introduction) = watch::channel(Introduction::default());
+    if let Some(address) = options.public_address {
+        let announcer = Announcer::new(hub.clone(), identity, address, &options.games)?;
+        tasks.spawn(announcer.run(sender));
     }
-    let app = router(hub.clone()).merge(crust_mirror::router(mirror));
+    let context = NeighbourContext {
+        hub: hub.clone(),
+        mirror,
+        network,
+        scope,
+        interval: options.sync_interval,
+        introduction,
+    };
+    let configured = options.peers.into_iter().map(|address| {
+        let connect = || HubConnector::new(address.clone(), network);
+        Neighbour::start(&context, connect, None)
+    });
+    let configured = configured.collect();
+    let (wanted, allowed) = (options.neighbours, options.allowed_networks);
+    tasks.spawn(Discovery::new(context, id, wanted, allowed, configured).run());
     if options.plain_http {
         println!("listening on http://{address}");
         return Ok(tokio::spawn(async move {
             let server = axum::serve(listener, app);
             server.with_graceful_shutdown(stop).await?;
+            tasks.shutdown().await;
             hub.close().await
         }));
     }
-    println!(
-        "listening on https://{address}#{}",
-        hex::encode(identity.id().0)
-    );
-    let certificate = Certificate::generate()?;
-    let app = app.merge(hello::router(&identity, certificate.channel()));
+    println!("listening on https://{address}#{}", hex::encode(id.0));
+    let app = app.merge(hello);
     Ok(tokio::spawn(async move {
         serve(listener, certificate, app, Limits::default(), stop).await;
+        tasks.shutdown().await;
         hub.close().await
     }))
 }
@@ -110,34 +139,6 @@ async fn purge_regularly(hub: Arc<Hub>) {
         interval.tick().await;
         if let Err(error) = hub.with_store(|store, now| store.purge(now)).await {
             eprintln!("cannot delete old records: {error:#}");
-        }
-    }
-}
-
-async fn pull_regularly(
-    hub: Arc<Hub>,
-    address: String,
-    peer: HttpPeer,
-    network: Network,
-    interval: Duration,
-) {
-    let mut interval = tokio::time::interval(interval);
-    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut is_same_network = false;
-    loop {
-        interval.tick().await;
-        let result = async {
-            if !is_same_network {
-                ensure!(
-                    peer.network().await? == network,
-                    "it belongs to another network"
-                );
-                is_same_network = true;
-            }
-            pull(&hub, &address, &peer).await
-        };
-        if let Err(error) = result.await {
-            eprintln!("cannot synchronize with {address}: {error:#}");
         }
     }
 }

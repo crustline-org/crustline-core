@@ -18,7 +18,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::{MAX_WIRE_SIZE, SubjectId};
 use serde::Deserialize;
 
-use crate::store::{Outcome, Position, Store};
+use crate::store::{ListedServer, Outcome, Position, Scope, Store};
 use crate::wire::{self, Info, byte_strings, map};
 
 /// Most records in one `POST /crustline/v1/records`.
@@ -81,6 +81,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/records/{type}/{subject}", get(records))
         .route("/crustline/v1/id/{id}", get(identity))
         .route("/crustline/v1/servers", get(servers))
+        .route("/crustline/v1/hubs", get(hubs))
         .route("/crustline/v1/sync/log", get(sync_log))
         .route("/crustline/v1/sync/heads", get(sync_heads))
         .route("/crustline/v1/sync/fetch", post(sync_fetch))
@@ -219,23 +220,40 @@ async fn servers(
     let page = hub
         .with_store(move |store, now| store.servers(query.game.as_deref(), query.after, now))
         .await?;
-    let servers = page.servers.into_iter().map(|server| {
-        byte_strings(vec![
-            server.inception,
-            server.delegation,
-            server.announcement,
-        ])
-    });
     Ok(Cbor(map([
-        Value::Array(servers.collect()),
+        write_listed(page.servers),
         page.next.map_or(Value::Null, Value::Uint),
     ])))
+}
+
+/// For each entry, what is needed to verify it.
+fn write_listed(entries: Vec<ListedServer>) -> Value {
+    wire::write_answers(
+        entries
+            .into_iter()
+            .map(|entry| vec![entry.inception, entry.delegation, entry.announcement])
+            .collect(),
+    )
+}
+
+async fn hubs(State(hub): State<Arc<Hub>>) -> Result<Cbor, Failure> {
+    let hubs = hub.with_store(|store, now| store.hub_sample(now)).await?;
+    Ok(Cbor(write_listed(hubs)))
 }
 
 #[derive(Deserialize)]
 struct LogQuery {
     /// `log_id:pos`, with the first part in hexadecimal.
     since: Option<String>,
+    games: Option<String>,
+}
+
+/// Reads which games are asked for: a list in hexadecimal, separated by commas.
+/// Without a list, everything is.
+fn read_games(games: Option<String>) -> Result<Scope, Failure> {
+    games.map_or(Ok(Scope::default()), |games| {
+        wire::read_games(&games).ok_or(Failure::BadRequest("`games` is not a list of games"))
+    })
 }
 
 async fn sync_log(
@@ -246,8 +264,9 @@ async fn sync_log(
         .since
         .map(|text| read_position(&text).ok_or(Failure::BadRequest("`since` is not a position")))
         .transpose()?;
+    let scope = read_games(query.games)?;
     let page = hub
-        .with_store(move |store, now| store.log_page(since, now))
+        .with_store(move |store, now| store.log_page(since, &scope, now))
         .await?;
     Ok(Cbor(wire::write_log(&page)))
 }
@@ -266,6 +285,7 @@ fn read_position(text: &str) -> Option<Position> {
 struct HeadsQuery {
     /// The value of `next` in the previous page, joined by a colon.
     after: Option<String>,
+    games: Option<String>,
 }
 
 async fn sync_heads(
@@ -280,8 +300,9 @@ async fn sync_heads(
         .after
         .map(|text| read(&text).ok_or(Failure::BadRequest("`after` is not a place in the list")))
         .transpose()?;
+    let scope = read_games(query.games)?;
     let page = hub
-        .with_store(move |store, now| store.heads_page(after, now))
+        .with_store(move |store, now| store.heads_page(after, &scope, now))
         .await?;
     Ok(Cbor(wire::write_heads(&page)))
 }

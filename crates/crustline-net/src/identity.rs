@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crustline_core::DELTA_MS;
 use crustline_core::announcement::{self, Announcement};
 use crustline_core::cbor::{self, Value};
+use crustline_core::hub_announcement::{self, HubAnnouncement};
 use crustline_core::identity::{ANNOUNCE, D_MAX, ENDPOINT, Identity, NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
@@ -141,15 +142,32 @@ impl LocalIdentity {
     }
 
     pub fn announce(&mut self, announcement: &Announcement, now: u64) -> Result<Record> {
-        self.sign(&announcement.game, Some(announcement.to_body()), now)
+        self.sign_for_game(&announcement.game, Some(announcement.to_body()), now)
     }
 
     /// Signs the deletion of all earlier announcements for the game.
     pub fn withdraw(&mut self, game: &str, now: u64) -> Result<Record> {
-        self.sign(game, None, now)
+        self.sign_for_game(game, None, now)
     }
 
-    fn sign(&mut self, game: &str, body: Option<Value>, now: u64) -> Result<Record> {
+    /// For the identity of a Hub.
+    pub fn announce_hub(&mut self, announcement: &HubAnnouncement, now: u64) -> Result<Record> {
+        let kind = (hub_announcement::KIND, hub_announcement::LIFETIME_MS);
+        self.sign(kind, None, Some(announcement.to_body()), now)
+    }
+
+    fn sign_for_game(&mut self, game: &str, body: Option<Value>, now: u64) -> Result<Record> {
+        let kind = (announcement::KIND, announcement::LIFETIME_MS);
+        self.sign(kind, Some(game), body, now)
+    }
+
+    fn sign(
+        &mut self,
+        (kind, lifetime): (&str, u64),
+        game: Option<&str>,
+        body: Option<Value>,
+        now: u64,
+    ) -> Result<Record> {
         // With a clock that went back, the record would seem older than the
         // previous one, or expire at once.
         ensure!(
@@ -159,11 +177,11 @@ impl LocalIdentity {
         let ts = now.max(self.last_ts + 1);
         let draft = Draft {
             network: self.network(),
-            kind: announcement::KIND.into(),
+            kind: kind.into(),
             subject: self.id(),
-            tag: game.into(),
+            tag: game.unwrap_or_default().into(),
             ts,
-            expires: ts + announcement::LIFETIME_MS,
+            expires: ts + lifetime,
             deleted: body.is_none(),
             signer: Signer::Slot {
                 slot: SLOT.into(),
@@ -177,7 +195,10 @@ impl LocalIdentity {
             .map_err(|code| anyhow::anyhow!("the announcement is not valid: {code}"))?;
         // Saved first, so that the same time is never signed twice.
         let last_ts = std::mem::replace(&mut self.last_ts, ts);
-        let last_game = self.last_game.replace(game.into());
+        let last_game = self.last_game.clone();
+        if let Some(game) = game {
+            self.last_game = Some(game.into());
+        }
         if let Err(error) = self.save() {
             (self.last_ts, self.last_game) = (last_ts, last_game);
             return Err(error);
