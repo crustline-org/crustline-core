@@ -1,0 +1,513 @@
+[
+  {
+    "name": "ordinary signature",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369b71eb04946829cc07785c9c20ccf64307cdf1eeb5e1e38ded0d1228ea4104301",
+    "valid": true
+  },
+  {
+    "name": "other message",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d3021",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369b71eb04946829cc07785c9c20ccf64307cdf1eeb5e1e38ded0d1228ea4104301",
+    "valid": false
+  },
+  {
+    "name": "empty message, RFC 8032 test 1",
+    "public_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "message": "",
+    "signature": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    "valid": true
+  },
+  {
+    "name": "S + L",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369a4f2a5a660e5ae184e22c165ebc843457cdf1eeb5e1e38ded0d1228ea4104311",
+    "valid": false
+  },
+  {
+    "name": "S = L",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010",
+    "valid": false
+  },
+  {
+    "name": "all bits of S set",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "valid": false
+  },
+  {
+    "name": "mixed-order key, equation holds without cofactor",
+    "public_key": "a863d28ec285b79829e15fa685f22ae318d388e90408d30d1d360b66b3c9ed2c",
+    "message": "6d33",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb62369c02083eda739aa78127b5b9bfd5aefb6dd35195a76f000971a2096b596293f02",
+    "valid": true
+  },
+  {
+    "name": "mixed-order key, equation holds only with cofactor",
+    "public_key": "a863d28ec285b79829e15fa685f22ae318d388e90408d30d1d360b66b3c9ed2c",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690232a742feb137fa25aee4c6986f1e2eae92cb12e475549d7fbd371f1910b506",
+    "valid": false
+  },
+  {
+    "name": "mixed-order R, equation holds only with cofactor",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "14ee0cdf30a53ffb354b5de45449af9934302b1033fd9aefedc277d6692ae0552e76b8d8836f0bb408172aa4343c99ff14e3e60f447498dbad7d668687d4e408",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+    "message": "6d33",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000002d1864a4cbc3ec77dd5a9e360881e5bfd2c6db9f5803ab5720d692721b701b05",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+    "message": "6d31",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "0000000000000000000000000000000000000000000000000000000000000080",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "0000000000000000000000000000000000000000000000000000000000000080e5a9970000b7eeccb74a78f3a659ed28e494e58de5f24304e0e78f8cde8ed401",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 4, canonical, 0000000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "0000000000000000000000000000000000000000000000000000000000000080",
+    "message": "6d3136",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 1, canonical, 0100000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+    "message": "6d38",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 1, canonical, 0100000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "010000000000000000000000000000000000000000000000000000000000000053c5c829e34cd5f1192dd77e33ec2cce07e94d36ae988b8999feed36282d840f",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 1, canonical, 0100000000000000000000000000000000000000000000000000000000000000",
+    "public_key": "0100000000000000000000000000000000000000000000000000000000000000",
+    "message": "6d35",
+    "signature": "01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 1, non-canonical, 0100000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 1, non-canonical, 0100000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "01000000000000000000000000000000000000000000000000000000000000808985ca811e03554953dbf41fe53fced67bfd97a087697b1e4f25c9d27ced7e01",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 1, non-canonical, 0100000000000000000000000000000000000000000000000000000000000080",
+    "public_key": "0100000000000000000000000000000000000000000000000000000000000080",
+    "message": "6d31",
+    "signature": "01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "message": "6d3330",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc0558650d75ccb5a0509a9529df4f474dc5bf6b4db4e8e9d2c3dbd05cf728d44f0d",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "message": "6d30",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc050000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "message": "6d30",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc855afefd72e4b55cdae75e98496ed12d26d11057dbbc5ecbd6ad9330b6206e1909",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 8, canonical, 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "public_key": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "message": "6d31",
+    "signature": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc850000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "message": "6d32",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a62422e23b110e89232e1a4c25ff03de544353b24cac3a745f6cbc0262b790606",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "message": "6d33",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "message": "6d3132",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa3de7faf81eda9795f96439bb5861adb47114d195f42e9bd89a97fd24c7d0eb01",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 8, canonical, c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "public_key": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "message": "6d35",
+    "signature": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 2, canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d32",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 2, canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f753c3856f4769a584025e9ef8e86fef0ded1745ed786ee77963a29feff706108",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 2, canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d36",
+    "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 2, non-canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d33",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 2, non-canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff611a5185e062cee489d3ed841de738be9a116710846d4124d8d546e77510d90b",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 2, non-canonical, ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d3134",
+    "signature": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d32",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0bd6d5289a4fc5acdbb3208b93857487973220b948b1b03fab757c3575d4f308",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d30",
+    "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d36",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff299a4c87517bd72c96b1067c99c2e3d339f052b0f87f70180937131992ec5609",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 4, non-canonical, edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d39",
+    "signature": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d3130",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fcbf40fb0e4da26457c2343170b6d88dc6e0faff071df5d957f6e7befa686850e",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d34",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "small-order key: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d32",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623695b73b7d7d29844bcd763d254112acb6abf065172bd0785039bf9a921a2abff04",
+    "valid": false
+  },
+  {
+    "name": "small-order R: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d30",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed20eb4df6d8aab2d418fc3eafd464dc825289da884362e64754ea36f9faa000",
+    "valid": false
+  },
+  {
+    "name": "small-order key and R, S = 0: order 1, non-canonical, eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "public_key": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "message": "6d38",
+    "signature": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 3",
+    "public_key": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 3",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 4",
+    "public_key": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 4",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 5",
+    "public_key": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 5",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 6",
+    "public_key": "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 6",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 9",
+    "public_key": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 9",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 10",
+    "public_key": "f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 10",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 14",
+    "public_key": "fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 14",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 15",
+    "public_key": "fcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 15",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "fcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 16",
+    "public_key": "fdffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 16",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "fdffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical key of large order, y = p + 18",
+    "public_key": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "non-canonical R of large order, y = p + 18",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "key is not on the curve",
+    "public_key": "0200000000000000000000000000000000000000000000000000000000000000",
+    "message": "6d",
+    "signature": "1cd1720d1bf2d7c491f7bf8b143b64567813961c49eedd1d6a2ba78afcb623690000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  },
+  {
+    "name": "R is not on the curve",
+    "public_key": "8e9b607d0d2f7ba171df5fc399d065c2a7922041ef5a05880ea2bd75b1760b5f",
+    "message": "6d",
+    "signature": "02000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "valid": false
+  }
+]
