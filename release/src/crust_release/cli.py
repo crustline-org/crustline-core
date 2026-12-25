@@ -13,6 +13,7 @@ from crust_release.keys import (
     create_file_key,
     create_test_key,
     create_tpm_key,
+    delete_tpm_key,
     import_public_key,
     load_signer,
 )
@@ -45,12 +46,21 @@ def _tpm_key(args: argparse.Namespace) -> None:
     print(f"Public key written to {path}")
 
 
+def _delete_tpm_key(args: argparse.Namespace) -> None:
+    print("The key cannot be restored. If a published repository relies on it, replace it first.")
+    try:
+        answer = input(f"Type {args.name} to delete the key tpm:{args.name}: ")
+    except EOFError:
+        answer = ""
+    if answer.strip() != args.name:
+        raise ReleaseError("not deleted")
+    delete_tpm_key(args.name)
+    print(f"Deleted: tpm:{args.name}")
+
+
 def _file_key(args: argparse.Namespace) -> None:
-    path, passphrase = create_file_key(args.name, args.out, args.private)
+    path = create_file_key(args.name, args.out, args.private)
     print(f"Encrypted private key written to {path}")
-    print(f"\n    Passphrase: {passphrase}\n")
-    print("Write the passphrase on paper now and keep it apart from the file.")
-    print("It is not stored anywhere, and the key is useless without it.")
 
 
 def _import_key(args: argparse.Namespace) -> None:
@@ -182,10 +192,17 @@ def _empty_staging(args: argparse.Namespace) -> Staging:
 
 
 def _confirmed(question: str) -> bool:
-    try:
-        return input(question).strip().lower() == "y"
-    except EOFError:
-        return False
+    """Ask until the answer is clear, because pasted text may land here by accident."""
+    while True:
+        try:
+            answer = input(question).strip().lower()
+        except EOFError:
+            return False
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("", "n", "no"):
+            return False
+        print("Please answer y or n.")
 
 
 def _pair(text: str) -> tuple[str, str]:
@@ -206,9 +223,9 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(required=True, metavar="COMMAND")
 
     repo = argparse.ArgumentParser(add_help=False)
-    repo.add_argument("--repo", type=Path, required=True, help="published repository")
+    repo.add_argument("--repo", type=Path, default="repo", help="published repository")
     both = argparse.ArgumentParser(add_help=False, parents=[repo])
-    both.add_argument("--staging", type=Path, required=True, help="work in progress")
+    both.add_argument("--staging", type=Path, default="staging", help="work in progress")
 
     token_help = (
         "hsm:KEY_NUMBER?label=TOKEN_LABEL, such as hsm:2 for the only token, "
@@ -223,20 +240,23 @@ def _parser() -> argparse.ArgumentParser:
 
     sub = command("test-key", _test_key, "Generate a key pair for tests.")
     sub.add_argument("name", help="name of the key owner")
-    sub.add_argument("--out", type=Path, required=True, help="directory for the key files")
+    sub.add_argument("--out", type=Path, default="keys", help="directory for the key files")
     sub.add_argument("--algorithm", choices=ALGORITHMS, default="p256")
 
     sub = command("tpm-key", _tpm_key, "Create a key in the TPM of this Windows computer.")
     sub.add_argument("name", help="name of the key")
-    sub.add_argument("--out", type=Path, required=True, help="directory for the public key")
+    sub.add_argument("--out", type=Path, default="keys", help="directory for the public key")
     sub.add_argument(
         "--no-pin", action="store_true",
         help="sign without asking, for an online key that a scheduled task uses",
     )  # fmt: skip
 
+    sub = command("delete-tpm-key", _delete_tpm_key, "Delete a key from the TPM, after a trial.")
+    sub.add_argument("name", help="name of the key")
+
     sub = command("file-key", _file_key, "Create a key in an encrypted file.")
     sub.add_argument("name", help="name of the key")
-    sub.add_argument("--out", type=Path, required=True, help="directory for the public key")
+    sub.add_argument("--out", type=Path, default="keys", help="directory for the public key")
     sub.add_argument(
         "--private", type=Path, required=True, metavar="DIR",
         help="directory for the encrypted private key, such as a USB drive",
@@ -244,7 +264,7 @@ def _parser() -> argparse.ArgumentParser:
 
     sub = command("import-key", _import_key, "Read a public key from a hardware token or a TPM.")
     sub.add_argument("name", help="name of the key owner")
-    sub.add_argument("--out", type=Path, required=True, help="directory for the key file")
+    sub.add_argument("--out", type=Path, default="keys", help="directory for the key file")
     sub.add_argument("--key", required=True, metavar="ADDRESS", help=token_help)
 
     sub = command("init", _init, "Stage a new repository from a profile.", [both])
