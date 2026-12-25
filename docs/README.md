@@ -9,6 +9,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Architecture](architecture.md) | How the network is designed, who trusts whom, and what the design cannot do |
 | [Architecture plan](plan/README.md) | Every design decision with its reasons, tests and open questions |
 | [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
+| [Measurements](measurements.md) | What was measured on real servers and on one machine, and under which conditions |
 | [Install a node](installation.md) | How a server owner will install and run a node, for now only in tests |
 | [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
 | [Crustline for open.mp](../adapters/open-mp/README.md) | How players enter an open.mp server with their identity |
@@ -35,6 +36,8 @@ docs/
 ├── technology.md     technology choices and their reasons
 ├── roadmap.md        stages and what each one proves
 ├── installation.md   guide for owners of game servers
+├── measurements.md   results and their conditions
+├── images/           pictures of the README
 ├── local-api.md      guide for game servers and adapters
 ├── glossary.md       terms
 ├── plan/             the full architecture plan, one file per section

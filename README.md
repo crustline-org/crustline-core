@@ -1,104 +1,161 @@
-<div align="center">
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="docs/images/hero-light-phone.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/hero-dark-phone.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.svg">
+  <img src="docs/images/hero-dark.svg" width="100%" alt="Crustline. Switch off our Hub. Your server stays on the list. Animation: a game server tells three independent Hubs about itself. Hub A is switched off, and players still see the server through Hubs B and C.">
+</picture>
+</p>
 
-# Crustline
+You run a game server. The list where players find it, the accounts, the bans and the updates often belong to somebody else.
 
-**Decentralized multiplayer infrastructure for game servers, launchers and engines.**
+**Crustline moves them to your side.** It is a small program that runs beside your game server. It puts the server on several independent lists, lets players in without a password, and keeps bans on your machine. There is no account to create and nobody to ask for permission.
 
-An open protocol and a reference implementation for server discovery, player sign-in and software updates, designed so that no single operator is required, including its original developers.
-
-[Architecture](docs/architecture.md) · [Full plan](docs/plan/README.md) · [Technology](docs/technology.md) · [Roadmap](docs/roadmap.md) · [Specification](docs/spec/README.md) · [Glossary](docs/glossary.md)
-
-</div>
+You do not have to believe any of this. Every promise below ends with a way to check it.
 
 > [!IMPORTANT]
-> **Crustline is at the design stage.** No node, Hub or client has been released, and there is nothing to install yet. Performance and resource figures are targets, not measurements.
+> **Crustline is not ready for your live server yet.** There is no public release. What you can do today is [run the whole network on your own computer](#break-it-yourself) and try to break it. See also [what is missing](#what-is-missing).
 
-## Why Crustline
+## 49 seconds without us
 
-Multiplayer games usually depend on a master server that somebody has to keep running. When it goes away, the server list goes with it, and often sign-in and updates too.
+On 25 December 2026, we switched off our first Hub for good. A Hub is a server list that anybody can run. One was left, on another continent. The servers and players were ours too. This is what happened next:
 
-Crustline is designed to remove that dependency. Servers sign their own records, anyone can run a directory, and clients verify what they receive instead of trusting whoever sent it. The project's measure of success is a network that independent server owners keep running after the original team's infrastructure has been switched off.
-
-## What it is designed to do
-
-| Area | Design goal |
+| UTC | |
 |---|---|
-| **Server identity** | A server is identified by a key its owner holds, not by an address or a directory account. It can change its IP address or host and keep its identity. |
-| **Discovery** | Servers publish the same signed record to several independent directories, called Hubs. Clients query several Hubs and merge the results. |
-| **Direct connection** | A player who has an invitation or a saved server can connect without any Hub. |
-| **Player sign-in** | Players prove possession of a key. Each server sees a different key, so servers cannot match players by it. |
-| **Updates** | Releases need signatures from several people. Any Hub or mirror can distribute them, and the server owner decides when to install. |
-| **Engine support** | A separate process runs beside the game server and offers a local HTTP API, so most engines can integrate without native code. |
+| **16:26:34** | Our first Hub is switched off. |
+| **16:26:40** | A player opens the server list. It is there. |
+| **16:26:42** | A player joins a server they know, **without asking any Hub**. Signed in after 0.93 s. |
+| **16:26:43** | A test update of Crustline is published and installed, through the Hub that is left. |
+| **16:27:19** | Somebody starts a new server. It is on the list after 2.7 s. |
+| **16:27:23** | A new player joins it. Signed in after 1.69 s. |
 
-Crustline does not handle game state replication, game logic, anti-cheat, matchmaking, voice chat, or game and mod downloads. Those stay with the game.
+**Check it:** [conditions and all measurements](docs/measurements.md#without-the-first-hub), including what went wrong.
 
-## How it fits together
+## Six bad evenings
 
-```mermaid
-flowchart LR
-    subgraph player["Player's device"]
-        client["Launcher or game<br/>with Crustline client"]
-    end
+### 1. The server list goes down
 
-    subgraph hubs["Independent Hubs"]
-        hubA["Hub A"]
-        hubB["Hub B"]
-        hubA <-->|sync| hubB
-    end
+Your node announces the server to up to five Hubs, and to each of them directly. If one fails, the others do not notice. If it stays away, your node looks for a replacement by itself. Players who have joined before do not need a list at all, because their program remembers your address.
 
-    subgraph host["Game server machine"]
-        node["Crustline node<br/>(crustd)"]
-        game["Game server<br/>(any engine)"]
-        node <-->|local API| game
-    end
+This is the panel of a server that has just lost a Hub:
 
-    node -->|"1. publish signed records"| hubs
-    client -->|"2. browse servers"| hubs
-    client -->|"3. verify and sign in"| node
-    client <-->|"4. game traffic"| game
+<p>
+<img src="docs/images/panel-overview.png" width="100%" alt="Owner panel of the example server Driftline Roleplay: 37 of 200 players online, 2 of 3 Hubs show the server. The Hub hub.northwind.example does not answer, the other two list the server.">
+</p>
+
+**Check it:** [`a_server_moves_to_other_hubs_when_some_disappear`](crates/crustline-node/tests/finding.rs) and [`a_player_who_knew_one_hub_does_not_need_it_any_more`](crates/crustline-node/tests/finding.rs)
+
+### 2. Your host closes your account
+
+Your server is not an address. It is a key, and 24 words on paper bring it back on any machine. Type them in at a new host, and it is the same server for your players, with a new address. We moved one from Amsterdam to Brazil like this while every Hub was off.
+
+The words do not contain your player list. That is one file, `accounts.db`, so back it up.
+
+**Check it:** [`the_phrase_moves_a_server_to_another_machine`](crates/crustline-node/tests/network.rs) and [the move between continents](docs/measurements.md#announce-sign-in-move)
+
+### 3. Somebody ruins the game for everyone
+
+Click **Ban**. The player sees your reason and is out of the running game. In our automatic checks with an open.mp server, that took less than half a second.
+
+<p>
+<img src="docs/images/panel-ban.png" width="100%" alt="Dialog in the owner panel: Ban this player, reason Speed hack, length 7 days, buttons Cancel and Ban player.">
+</p>
+
+A new nickname does not help them, because you ban a key and not a name. A new identity does: no system without real names can prevent that, and we do not claim to.
+
+**Check it:** [`check.py`](adapters/open-mp/tests/check.py) bans a player on an official open.mp server, on Linux and Windows
+
+### 4. Somebody pretends to be you, or your admin
+
+A Hub cannot change your server's name or address, because your node signs them. A copy at another address cannot pass as your server, because players check its key before they sign in. And whoever takes your admin's nickname still has another key, which is how your server recognizes people. No password can leak from your server, because it never gets one. Every server sees a different key, so servers cannot compare their player lists either.
+
+**Check it:** [`a_hub_cannot_change_a_record`](crates/crustline-node/tests/network.rs), [`another_server_at_the_address_is_noticed`](crates/crustline-node/tests/sign_in.rs) and [`an_intercepted_sign_in_cannot_be_repeated`](crates/crustline-node/tests/sign_in.rs)
+
+### 5. An update breaks everything
+
+You choose when updates are installed: by themselves at night, only urgent ones, or only by you. A new version is on trial for 10 minutes. If players cannot sign in, the version before returns by itself in about two minutes. Your game server keeps running all the time.
+
+**Check it:** [`check.py`](packaging/tests/check.py) publishes a broken version, an interrupted one and a working one, on Linux and Windows
+
+### 6. We disappear
+
+Then your server, your players and your bans are still yours, and the other Hubs go on. Nothing that runs asks us for permission. Anybody can run a Hub, also you, beside your game server:
+
+```sh
+sudo crustline-setup hub on
 ```
 
-Hubs take part only in steps 1 and 2. Sign-in and game traffic go directly between the player and the server.
+What would end with us are the updates that we sign. The code is under [Apache-2.0](LICENSE), so others can go on and sign their own. A [specification](docs/spec/README.md) for independent programs is being written.
 
-The [architecture overview](docs/architecture.md) explains each part, what it is trusted with, and the limits of the design. The [architecture plan](docs/plan/README.md) has every decision in detail.
+**Check it:** the next section switches off every Hub
 
-## Planned technology
+## Break it yourself
 
-| Area | Choice |
+This starts two Hubs, game servers and players as separate programs on your computer. Then it switches the Hubs off, moves a server and restores an old backup. You need Linux, Git, [Rust](https://rustup.rs), a C compiler and Python 3.10.
+
+```sh
+git clone https://github.com/crustline-org/crustline-core
+cd crustline-core
+cargo build --workspace
+python3 tools/experiments/rehearse.py target/debug
+```
+
+Building took a minute on 4 processor cores. The rest takes about 6 seconds:
+
+```text
+E1, E2  passed: both Hubs list the server after 0.4 s
+E3      passed: the player signs in with a key
+E4      passed: same ServerID on a new machine from the phrase alone, all Hubs off
+E5      passed: signed in at the new address 0.3 s after the move
+E6      passed: a server published only at Hub A is listed by Hub B after 0.1 s
+E6      passed: Hub B is complete 0.2 s after an old copy was restored, and A follows it
+E9      passed: Hub A is switched off, and Hub B still lists every server
+E10     passed: saved address without Hubs, and a new server and a new player with Hub B alone
+```
+
+Then open [the script](tools/experiments/rehearse.py) and make it worse. If you find a way to break the network, [tell us](https://github.com/crustline-org/crustline-core/issues).
+
+## What it asks of you
+
+| | |
 |---|---|
-| Node, Hub and client library | Rust, with a C interface for the library |
-| Game integration | Separate `crustd` process with a local HTTP and JSON API |
-| Network | HTTPS over TLS 1.3 with HTTP/2; HTTP/3 as an optional second path, subject to field tests |
-| Records | Deterministic CBOR, signed with Ed25519 |
-| Storage | SQLite |
-| Updates | The Update Framework (TUF) with threshold signatures |
+| **Your game** | Stays as it is, with its mods. Only sign-in needs an addition to the game server |
+| **Memory** | 7 to 14 MB for each program, [measured](docs/measurements.md#announce-sign-in-move) on the first network |
+| **Network** | One open port, TCP 7443, for players who sign in |
+| **System** | 64-bit Linux, 64-bit Windows or Docker |
 
-The reasons, and what still has to be proven, are in [Technology](docs/technology.md).
+How much you get depends on your game:
 
-## Project status
+| Your server | Shown on the Hubs | Sign-in and bans in the game |
+|---|---|---|
+| **open.mp** | Name and players are read from the game, nothing to install in it | With a [ready component](adapters/open-mp/README.md) |
+| **SA-MP** | The same way, but not yet tried with an original server | No |
+| **Any other** | With the name you give it | Through a [local web API](docs/local-api.md), from any language |
 
-| Stage | Status |
+## What is missing
+
+You should know this before you plan with Crustline.
+
+- **A release.** The keys that will sign it are still being made. The [installers](docs/installation.md) exist and are tested, but only with test keys.
+- **A real San Andreas.** Sign-in works with official open.mp servers and programs that speak the game's network protocol. Nobody has entered with the real game yet.
+- **Strangers.** Our two Hubs on the internet belong to one person. The network proves itself only when others run Hubs too.
+- **A server browser with windows and buttons.** The player's program in this repository runs in a terminal.
+- **Invitations.** A private server is not listed anywhere, and players cannot join it yet.
+
+And two things that Crustline does not do. It does not hide the address of a public server, and it does not stop attacks that flood your connection. Your host is still the one to protect you there.
+
+**Do you want to be told when it is ready?** Choose **Watch → Custom → Releases** at the top of this page.
+
+## Look inside
+
+| You want to | Read |
 |---|---|
-| Architecture | [Revision 2.2](docs/plan/README.md) |
-| Protocol specification | Early drafts in progress |
-| Proof of concept | In progress, no results yet |
-| MVP | Not started |
+| See what an installation will look like | [Install a node](docs/installation.md) |
+| Connect your own game | [Local API](docs/local-api.md) |
+| Run a Hub | [Crustline Hub](crates/crustline-hub/README.md) |
+| Know how it works and whom you trust with what | [Architecture](docs/architecture.md) |
+| Write your own implementation | [Specification](docs/spec/README.md) |
+| See every decision and its reason | [Architecture plan](docs/plan/README.md) |
+| Know what comes next | [Roadmap](docs/roadmap.md) |
 
-The next milestone is a small proof of concept on real machines, meant to test the riskiest decisions before the main work begins. See the [roadmap](docs/roadmap.md).
-
-## Documentation
-
-| Document | What it covers |
-|---|---|
-| [Architecture](docs/architecture.md) | Components, identity, synchronization, sign-in, updates and known limits |
-| [Architecture plan](docs/plan/README.md) | The full plan: decisions, reasons, tests, gates and open questions |
-| [Technology](docs/technology.md) | Technology choices, reasons, risks and open checks |
-| [Roadmap](docs/roadmap.md) | Proof of concept, MVP slices and later stages |
-| [Specification](docs/spec/README.md) | Planned protocol documents, CRUST-1 to CRUST-10 |
-| [Glossary](docs/glossary.md) | Terms used across the project |
-
-The [documentation index](docs/README.md) lists what is still to come.
-
-## License
-
-The node and Hub are licensed under the [Apache License 2.0](LICENSE). The SDK will be available under MIT or Apache-2.0, the protocol specification is under CC BY 4.0, and everything else in this repository is under Apache-2.0. See [Licensing](LICENSING.md) for details.
+[All documentation](docs/README.md) · [Licenses](LICENSING.md) · [crustline.online](https://crustline.online)
