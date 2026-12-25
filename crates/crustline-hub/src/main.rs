@@ -24,7 +24,7 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Experimental Crustline Hub.
 ///
-/// Has no limits per sender yet, so do not expose it to the internet for long.
+/// The message formats will change.
 #[derive(Parser)]
 #[command(args_conflicts_with_subcommands = true)]
 struct Options {
@@ -92,11 +92,6 @@ fn parse_mirror(text: &str) -> Result<(PathBuf, RepoId)> {
         .context("expected ROOT_FILE=REPO_ID")?;
     Ok((root.into(), id.parse().context("invalid RepoID")?))
 }
-
-const LIMITS: Limits = Limits {
-    connections: 1024,
-    lifetime: Duration::from_secs(5 * 60),
-};
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     let mut network = [0; 8];
@@ -168,7 +163,14 @@ async fn run(options: RunOptions) -> Result<()> {
         );
         let certificate = Certificate::generate()?;
         let app = app.merge(hello::router(&identity, certificate.channel()));
-        serve(listener, certificate, app, LIMITS, shutdown_requested()).await;
+        serve(
+            listener,
+            certificate,
+            app,
+            Limits::default(),
+            shutdown_requested(),
+        )
+        .await;
     }
     hub.close().await
 }

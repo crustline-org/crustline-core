@@ -3,7 +3,7 @@
 Accepts signed records, stores them in SQLite, serves them over HTTP and synchronizes with other Hubs. A Hub is an untrusted cache: clients verify every record themselves.
 
 > [!WARNING]
-> This is an experiment. It has no limits per sender, so do not leave it open to the internet. The message formats will change.
+> This is an experiment. There are no quotas for storage yet, so do not leave it open to the internet for long. The message formats will change.
 
 ## Two Hubs on one machine
 
@@ -35,6 +35,12 @@ With `--plain-http`, a Hub serves HTTP on a loopback address, for a server on th
 ## Signed updates
 
 With `--mirror 1.root.json=REPO_ID` a Hub also carries the signed updates of that repository. Anyone may offer a release, and Hubs named with `--peer` pass them on. See [`crust-mirror`](../crust-mirror/README.md).
+
+## Limits
+
+Each sender, which is one IPv4 address or one IPv6 /64 network, may have 32 connections and make 1000 requests at once and 50 per second in the long run. A request with a large body counts as several. After that the Hub answers 429 with `rate_limited`, and other Hubs and clients wait before they continue. Addresses are kept in memory only, and only while they matter for these limits.
+
+With `--plain-http` there are no such limits, because the server in front hides the addresses. It has to set its own.
 
 ## Interface
 

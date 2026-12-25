@@ -11,7 +11,7 @@ use crustline_core::record::Network;
 use crustline_net::hello::{self, Impostor};
 use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::identity::LocalIdentity;
-use crustline_net::server::{Limits, serve};
+use crustline_net::server::{Limits, SenderLimits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::{Certificate, connect};
 use tokio::net::TcpListener;
@@ -36,6 +36,15 @@ struct TestHub {
 impl TestHub {
     /// With port 0, the system chooses one.
     async fn start(identity: &LocalIdentity, port: u16, lifetime: Duration) -> Self {
+        Self::with_limits(identity, port, lifetime, SenderLimits::default()).await
+    }
+
+    async fn with_limits(
+        identity: &LocalIdentity,
+        port: u16,
+        lifetime: Duration,
+        sender: SenderLimits,
+    ) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let certificate = Certificate::generate().unwrap();
@@ -46,6 +55,7 @@ impl TestHub {
         let limits = Limits {
             connections: 10,
             lifetime,
+            sender,
         };
         let (stop, stopped) = oneshot::channel::<()>();
         let stopped = async { drop(stopped.await) };
@@ -156,6 +166,28 @@ async fn the_end_of_a_connection_does_not_disturb_requests() {
         assert!(connector.get("greeting", &[]).await.unwrap().is_some());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// The client waits instead of giving up in the middle of a long catalog.
+#[tokio::test]
+async fn a_hub_with_little_time_is_not_overrun() {
+    let limits = SenderLimits {
+        connections: 2,
+        burst: 10,
+        rate: 10,
+    };
+    let lifetime = Duration::from_secs(60);
+    let hub = TestHub::with_limits(&identity(1, NET), 0, lifetime, limits).await;
+    let connector = hub.connector();
+    let start = std::time::Instant::now();
+    for _ in 0..25 {
+        assert!(connector.get("greeting", &[]).await.unwrap().is_some());
+    }
+    assert!(start.elapsed() > Duration::from_secs(1));
+
+    // One place is taken by the connector, so one of these gets no answer.
+    let _first = connect("127.0.0.1", hub.port).await.unwrap();
+    assert!(connect("127.0.0.1", hub.port).await.is_err());
 }
 
 #[test]

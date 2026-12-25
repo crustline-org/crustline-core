@@ -54,7 +54,7 @@ impl TestHub {
         let router = router.merge(hello::router(&identity, certificate.channel()));
         let limits = Limits {
             connections: 100,
-            lifetime: Duration::from_secs(60),
+            ..Limits::default()
         };
         let stop = std::future::pending();
         tokio::spawn(serve(listener, certificate, router, limits, stop));
