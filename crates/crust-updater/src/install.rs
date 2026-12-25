@@ -132,13 +132,11 @@ fn make_readable(directory: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-#[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
 fn make_executable(_: &NamedTempFile) -> io::Result<()> {
     Ok(())
 }
 
 #[cfg(not(unix))]
-#[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
 fn make_readable(_: &Path) -> io::Result<()> {
     Ok(())
 }

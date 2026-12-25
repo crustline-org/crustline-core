@@ -31,6 +31,6 @@ One minute of announcements means 2,000 of them, because each server renews its 
 
 ## Limits of the measurement
 
-- The delay does not include a real network. Requests follow one after another, so the distance matters: a minute of announcements takes about 52 round trips, which is 5 seconds at 100 ms each. The first comparison takes about 510 round trips, or 51 seconds.
+- The delay does not include a real network. Requests follow one after another, so the distance matters: a minute of announcements takes about 60 round trips, which is 6 seconds at 100 ms each. The first comparison takes about 600 round trips, or a minute.
 - The digests that the plan describes for long-lived records are not implemented. The Hub reads the full list of headers instead, but only when the log cannot be continued.
 - The second Hub was killed as a process. A power failure can also lose data that the operating system has not written yet.
