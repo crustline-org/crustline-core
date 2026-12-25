@@ -8,7 +8,14 @@ from pathlib import Path
 
 from crust_release import publish, staging
 from crust_release.errors import ReleaseError
-from crust_release.keys import ALGORITHMS, create_test_key, import_public_key, load_signer
+from crust_release.keys import (
+    ALGORITHMS,
+    create_file_key,
+    create_test_key,
+    create_tpm_key,
+    import_public_key,
+    load_signer,
+)
 from crust_release.profile import load_profile
 from crust_release.releases import REGULAR, RELEASE_TYPES, Release
 from crust_release.repository import Repository
@@ -32,9 +39,23 @@ def _test_key(args: argparse.Namespace) -> None:
     print(f"Test key written to {path}. Do not use it for real releases.")
 
 
+def _tpm_key(args: argparse.Namespace) -> None:
+    path = create_tpm_key(args.name, args.out, pin=not args.no_pin)
+    print(f"Key created in the TPM. Sign with --key tpm:{args.name}")
+    print(f"Public key written to {path}")
+
+
+def _file_key(args: argparse.Namespace) -> None:
+    path, passphrase = create_file_key(args.name, args.out, args.private)
+    print(f"Encrypted private key written to {path}")
+    print(f"\n    Passphrase: {passphrase}\n")
+    print("Write the passphrase on paper now and keep it apart from the file.")
+    print("It is not stored anywhere, and the key is useless without it.")
+
+
 def _import_key(args: argparse.Namespace) -> None:
     path = import_public_key(args.name, args.out, args.key)
-    print(f"Public key written to {path}. The private key stays on the token.")
+    print(f"Public key written to {path}. The private key stays where it is.")
 
 
 def _init(args: argparse.Namespace) -> None:
@@ -189,7 +210,10 @@ def _parser() -> argparse.ArgumentParser:
     both = argparse.ArgumentParser(add_help=False, parents=[repo])
     both.add_argument("--staging", type=Path, required=True, help="work in progress")
 
-    token_help = "hsm:KEY_NUMBER?label=TOKEN_LABEL, such as hsm:2 for the only token"
+    token_help = (
+        "hsm:KEY_NUMBER?label=TOKEN_LABEL, such as hsm:2 for the only token, "
+        "or tpm:NAME for a key in the TPM of this computer"
+    )
     key_help = f"private key file, or {token_help}"
 
     def command(name, function, help, parents=()):
@@ -202,7 +226,23 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--out", type=Path, required=True, help="directory for the key files")
     sub.add_argument("--algorithm", choices=ALGORITHMS, default="p256")
 
-    sub = command("import-key", _import_key, "Read a public key from a hardware token.")
+    sub = command("tpm-key", _tpm_key, "Create a key in the TPM of this Windows computer.")
+    sub.add_argument("name", help="name of the key")
+    sub.add_argument("--out", type=Path, required=True, help="directory for the public key")
+    sub.add_argument(
+        "--no-pin", action="store_true",
+        help="sign without asking, for an online key that a scheduled task uses",
+    )  # fmt: skip
+
+    sub = command("file-key", _file_key, "Create a key in an encrypted file.")
+    sub.add_argument("name", help="name of the key")
+    sub.add_argument("--out", type=Path, required=True, help="directory for the public key")
+    sub.add_argument(
+        "--private", type=Path, required=True, metavar="DIR",
+        help="directory for the encrypted private key, such as a USB drive",
+    )  # fmt: skip
+
+    sub = command("import-key", _import_key, "Read a public key from a hardware token or a TPM.")
     sub.add_argument("name", help="name of the key owner")
     sub.add_argument("--out", type=Path, required=True, help="directory for the key file")
     sub.add_argument("--key", required=True, metavar="ADDRESS", help=token_help)

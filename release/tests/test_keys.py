@@ -1,5 +1,8 @@
 import json
 import stat
+import sys
+
+import pytest
 
 
 def test_generates_p256_key_by_default(team):
@@ -13,6 +16,7 @@ def test_generates_ed25519_key_on_request(team):
     assert public["key"]["scheme"] == "ed25519"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permission bits")
 def test_private_key_is_readable_only_by_its_owner(team):
     assert stat.S_IMODE(team.key("alice").stat().st_mode) == 0o600
 

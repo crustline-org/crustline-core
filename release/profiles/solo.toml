@@ -1,0 +1,40 @@
+# Interim profile for one person who has no hardware tokens yet. Closed tests only.
+# Two of three keys must sign, so a lost or stolen one is replaced with the others.
+# It does not protect from the person or the computer that uses two of them at once.
+# Key files are looked up relative to this file.
+
+[keys]
+laptop = "keys/laptop.pub.json"
+usb-1 = "keys/usb-1.pub.json"
+usb-2 = "keys/usb-2.pub.json"
+online = "keys/online.pub.json"
+
+[roles.root]
+keys = ["laptop", "usb-1", "usb-2"]
+threshold = 2
+expires_days = 365
+
+[roles.targets]
+keys = ["laptop", "usb-1", "usb-2"]
+threshold = 2
+expires_days = 180
+
+[roles.snapshot]
+keys = ["online"]
+threshold = 1
+expires_days = 90
+
+[roles.timestamp]
+keys = ["online"]
+threshold = 1
+expires_days = 7
+
+[channels.stable]
+keys = ["laptop", "usb-1", "usb-2"]
+threshold = 2
+expires_days = 180
+
+[channels.stable-priority]
+keys = ["laptop", "usb-1", "usb-2"]
+threshold = 2
+expires_days = 180
