@@ -1,7 +1,8 @@
 //! A node, two independent Hubs and a client, connected over HTTP.
 
-use std::sync::Arc;
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
@@ -37,13 +38,26 @@ const PATIENCE: Duration = Duration::from_secs(10);
 struct TestHub {
     client: HubClient,
     is_on: Arc<AtomicBool>,
+    late: Arc<Late>,
+}
+
+/// Records that arrive right after the next question about an identity.
+struct Late {
+    hub: Arc<Hub>,
+    records: Mutex<Vec<Vec<u8>>>,
 }
 
 impl TestHub {
     async fn start() -> Self {
-        let hub = Hub::new(Store::in_memory(NET).unwrap(), system_clock);
+        let hub = Arc::new(Hub::new(Store::in_memory(NET).unwrap(), system_clock));
         let is_on = Arc::new(AtomicBool::new(true));
-        let router = router(Arc::new(hub)).layer(from_fn_with_state(is_on.clone(), switch));
+        let late = Arc::new(Late {
+            hub: hub.clone(),
+            records: Mutex::default(),
+        });
+        let router = router(hub)
+            .layer(from_fn_with_state(is_on.clone(), switch))
+            .layer(from_fn_with_state(late.clone(), publish_late));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("https://{}", listener.local_addr().unwrap());
         let dir = tempfile::tempdir().unwrap();
@@ -60,7 +74,11 @@ impl TestHub {
         tokio::spawn(serve(listener, certificate, router, limits, stop));
         let address: HubAddress = address.parse().unwrap();
         let client = HubClient::new(address.with_id(identity.id()), NET);
-        Self { client, is_on }
+        Self {
+            client,
+            is_on,
+            late,
+        }
     }
 
     fn client(&self) -> HubClient {
@@ -95,6 +113,20 @@ async fn switch(State(is_on): State<Arc<AtomicBool>>, request: Request, next: Ne
     } else {
         StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
+}
+
+async fn publish_late(State(late): State<Arc<Late>>, request: Request, next: Next) -> Response {
+    let is_identity = request.uri().path().starts_with("/crustline/v1/id/");
+    let response = next.run(request).await;
+    if is_identity {
+        let records = mem::take(&mut *late.records.lock().unwrap());
+        let publish = move |store: &mut Store, now| {
+            let wires: Vec<_> = records.iter().map(Vec::as_slice).collect();
+            store.publish(&wires, now)
+        };
+        late.hub.with_store(publish).await.unwrap();
+    }
+    response
 }
 
 struct RunningNode {
@@ -252,6 +284,29 @@ async fn the_phrase_moves_a_server_to_another_machine() {
     let catalog = merge(NET, &[before, a.servers().await], system_clock());
     assert_eq!(names(&catalog), ["new"]);
     assert_eq!(catalog.refused, [(0, Code::BadChain)]);
+}
+
+/// A client reads the identity and the announcement one after the other.
+#[tokio::test]
+async fn a_key_may_be_replaced_while_a_client_reads() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let hub = TestHub::start().await;
+    let create = |dir: &TempDir, now| {
+        let path = dir.path().join("server.identity");
+        LocalIdentity::create(&path, NET, &entropy(), now).unwrap()
+    };
+    let now = system_clock();
+    let first = create(&old, now - 3_600_000);
+    let _old_node = RunningNode::start(first, "old", &[&hub]);
+    hub.wait_for(1).await;
+    let mut second = create(&new, now);
+    let announced = second.announce(&announcement("new"), now + 1000).unwrap();
+    let records = second.records().into_iter().chain([&announced]);
+    *hub.late.records.lock().unwrap() = records.map(|record| record.wire().to_vec()).collect();
+
+    let found = hub.client.server(second.id()).await.unwrap();
+    let catalog = merge(NET, &[vec![found]], system_clock());
+    assert_eq!(names(&catalog), ["new"]);
 }
 
 /// Even if the node had no chance to say goodbye before.

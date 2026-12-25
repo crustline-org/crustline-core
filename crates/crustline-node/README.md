@@ -22,3 +22,5 @@ Players connect to the port given with `--listen` (TCP 7443 by default) over TLS
 ## Another machine
 
 To move the server to another machine, run `crustd restore` there and enter the phrase. The ServerID stays the same, and the key on the old machine stops working as soon as the Hubs hear of the new one.
+
+The phrase does not bring back the players. The server knows them from `accounts.db`, so stop it and copy that file as well. Without it, players can sign in, but the server treats them as new.

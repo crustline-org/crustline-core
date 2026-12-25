@@ -1,14 +1,20 @@
 //! The HTTP interface of a Hub, from the side of nodes and players.
 
 use anyhow::{Context, Result, ensure};
+use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
 use crustline_core::record::{Network, Record, SubjectId};
+use crustline_core::verifier::Verifier;
 use crustline_net::hub::{HubAddress, HubConnector};
+use crustline_net::system_clock;
 
 /// Bounds the work that a Hub can cause with a catalog that never ends.
 const MAX_PAGES: usize = 2000;
 
-pub struct HubClient(HubConnector);
+pub struct HubClient {
+    connector: HubConnector,
+    network: Network,
+}
 
 /// The records of one server, as returned by a Hub and not verified yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,16 +25,19 @@ pub struct Entry {
 
 impl HubClient {
     pub fn new(address: HubAddress, network: Network) -> Self {
-        Self(HubConnector::new(address, network))
+        Self {
+            connector: HubConnector::new(address, network),
+            network,
+        }
     }
 
     pub fn address(&self) -> &HubAddress {
-        self.0.address()
+        self.connector.address()
     }
 
     /// The identity that the Hub has proven, or the one it has to prove.
     pub async fn id(&self) -> Option<SubjectId> {
-        self.0.id().await
+        self.connector.id().await
     }
 
     /// Publishes records and returns the result code of each.
@@ -37,7 +46,7 @@ impl HubClient {
             .iter()
             .map(|record| Value::Bytes(record.wire().to_vec()));
         let body = cbor::encode(&Value::Array(wires.collect()));
-        let answer = self.0.post("records", body).await?;
+        let answer = self.connector.post("records", body).await?;
         let results = decode(&answer.context("the path is unknown")?)?;
         let results = items(results)?.into_iter().map(|result| match result {
             Value::Text(code) => Ok(code),
@@ -82,6 +91,26 @@ impl HubClient {
 
     /// What the Hub knows about one server. Empty if it knows nothing.
     pub async fn server(&self, id: SubjectId) -> Result<Entry> {
+        let entry = self.read_server(id).await?;
+        if self.is_consistent(&entry) {
+            return Ok(entry);
+        }
+        self.read_server(id).await
+    }
+
+    /// Reads the identity first and the announcements after it. If the server
+    /// replaces its key in between, the new key is missing from the result.
+    fn is_consistent(&self, entry: &Entry) -> bool {
+        let mut verifier = Verifier::new(self.network);
+        let now = system_clock();
+        for wire in &entry.identity {
+            let _ = verifier.process(wire, now);
+        }
+        let mut announcements = entry.announcements.iter();
+        announcements.all(|wire| !matches!(verifier.process(wire, now), Err(Code::BadChain)))
+    }
+
+    async fn read_server(&self, id: SubjectId) -> Result<Entry> {
         let id = hex::encode(id.0);
         let Some(identity) = self.get(&format!("id/{id}"), &[]).await? else {
             return Ok(Entry::default());
@@ -104,7 +133,7 @@ impl HubClient {
 
     /// `None` if the Hub answers that it does not have it.
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
-        let answer = self.0.get(path, query).await?;
+        let answer = self.connector.get(path, query).await?;
         answer.as_deref().map(decode).transpose()
     }
 }
