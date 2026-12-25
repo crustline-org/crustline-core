@@ -43,7 +43,7 @@ Each set is a chain of three Hubs, A - B - C, in which neighbours read each othe
 
 ### Results
 
-One run on 2026-12-25 on one Linux machine with 4 processors. 76,180 records were published to each set of Hubs.
+One run on 2026-12-25 on one Linux machine with 4 processors. 76,180 records were published to each set of Hubs. The Hubs were built from commit `abf94c5`, before storage scopes were added. The quick variant was repeated with scopes in place and found no losses either.
 
 | Steady state | Log only | Log and comparison |
 |---|---:|---:|
