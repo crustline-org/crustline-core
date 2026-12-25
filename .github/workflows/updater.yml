@@ -1,3 +1,4 @@
+# Formatting, lints and Rust tests run in ci.yml with the rest of the workspace.
 name: Updater
 
 on:
@@ -5,12 +6,14 @@ on:
     paths:
       - crates/crust-updater/**
       - release/**
+      - Cargo.lock
       - .github/workflows/updater.yml
   push:
     branches: [main]
     paths:
       - crates/crust-updater/**
       - release/**
+      - Cargo.lock
       - .github/workflows/updater.yml
 
 permissions:
@@ -21,26 +24,6 @@ env:
   RUSTUP_TOOLCHAIN: "1.100.0"
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: crates/crust-updater
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
-        shell: bash
-        working-directory: .
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-
   with-release-tool:
     runs-on: ubuntu-latest
     steps:
@@ -49,11 +32,11 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-      - run: cargo build --locked --manifest-path crates/crust-updater/Cargo.toml
+      - run: cargo build --locked --package crust-updater
       - run: uv run --locked pytest tests/test_updater.py
         working-directory: release
         env:
-          CRUST_UPDATER: ${{ github.workspace }}/crates/crust-updater/target/debug/crust-updater
+          CRUST_UPDATER: ${{ github.workspace }}/target/debug/crust-updater
 
   conformance:
     runs-on: ubuntu-latest
@@ -63,10 +46,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Build the client under test
-        working-directory: crates/crust-updater
         run: |
-          cargo build --locked --example conformance
-          cp tests/conformance.xfails target/debug/examples/conformance.xfails
+          cargo build --locked --package crust-updater --example conformance
+          cp crates/crust-updater/tests/conformance.xfails target/debug/examples/conformance.xfails
       - uses: theupdateframework/tuf-conformance@aaf31821bdf5f2e42f82c995275ebd31240bcf51 # v2.5.0
         with:
-          entrypoint: ${{ github.workspace }}/crates/crust-updater/target/debug/examples/conformance
+          entrypoint: ${{ github.workspace }}/target/debug/examples/conformance

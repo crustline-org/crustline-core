@@ -2,8 +2,8 @@
 
 These tests need the updater, which is a separate program in another language:
 
-    cargo build --manifest-path ../crates/crust-updater/Cargo.toml
-    CRUST_UPDATER=../crates/crust-updater/target/debug/crust-updater uv run pytest
+    cargo build --package crust-updater
+    CRUST_UPDATER=../target/debug/crust-updater uv run pytest
 """
 
 import functools
