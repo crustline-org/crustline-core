@@ -17,6 +17,7 @@ Only signatures. The operator chooses a repository once, by its RepoID, and ever
 | A source lacks a description | Marks the source as incomplete and asks the next one |
 | A source serves older metadata | Marks the source as behind and uses a fresher one |
 | All metadata has expired | Installs nothing. The installed version keeps working |
+| Another Hub answers than the one named by its HubID | Does not use it |
 | A file is changed, endless or stalls | Tries the next source |
 | No source delivers the file | Reports that the release exists but could not be downloaded |
 | The requested version is older than the installed one | Refuses |
@@ -26,12 +27,18 @@ Only signatures. The operator chooses a repository once, by its RepoID, and ever
 
 ```sh
 crust-updater --root /opt/crustline init --trusted-root 1.root.json --repo-id REPO_ID
-crust-updater --root /opt/crustline check --source https://hub.example/
-crust-updater --root /opt/crustline install --source https://hub-a.example/ --source https://hub-b.example/
+crust-updater --root /opt/crustline check --network 0011223344556677 --hub 'https://192.0.2.1:8443#HUBID'
+crust-updater --root /opt/crustline install --network 0011223344556677 \
+    --hub 'https://192.0.2.1:8443#HUBID' --source https://updates.example/
 crust-updater --root /opt/crustline status
 ```
 
-A source is the address of a directory that contains `metadata/` and `targets/`. Obtain the RepoID independently of the root file, because nothing else protects the first installation.
+There are two kinds of sources, and both options can be repeated:
+
+- `--hub` names a [Hub that carries the repository](../crust-mirror/README.md). It needs neither a domain nor a certificate from an authority, because it proves its HubID itself. Without `#HUBID`, whoever answers is accepted. Updates are verified all the same.
+- `--source` names any file server with a directory that contains `metadata/` and `targets/`.
+
+Hubs are asked first. Obtain the RepoID independently of the root file, because nothing else protects the first installation.
 
 ```text
 /opt/crustline/

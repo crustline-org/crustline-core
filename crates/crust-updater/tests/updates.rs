@@ -48,7 +48,7 @@ impl Node {
     }
 
     fn updater(&self, sources: &[&Url]) -> Updater {
-        let sources = sources.iter().map(|&url| url.clone()).collect();
+        let sources = sources.iter().map(|&url| url.clone().into()).collect();
         Updater::open(self.directory.path(), sources)
             .unwrap()
             .platform("linux-x86_64")
@@ -203,13 +203,13 @@ async fn a_source_that_lags_is_behind_not_malicious() {
     for order in [[&old.url, &new.url], [&new.url, &old.url]] {
         let report = Node::new().check(&order).await.unwrap();
         assert_eq!(report.releases[0].version, version("1.0.1"));
-        for (url, status) in &report.sources {
-            let expected = if *url == new.url {
+        for (address, status) in &report.sources {
+            let expected = if *address == new.url.clone().into() {
                 SourceStatus::Current
             } else {
                 SourceStatus::Behind
             };
-            assert_eq!(*status, expected, "{url}");
+            assert_eq!(*status, expected, "{address}");
         }
     }
 }
