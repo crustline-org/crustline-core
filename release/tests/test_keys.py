@@ -1,5 +1,8 @@
 import json
 import stat
+import sys
+
+import pytest
 
 
 def test_generates_p256_key_by_default(team):
