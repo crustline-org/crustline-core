@@ -333,8 +333,8 @@ struct Node {
     /// Networks that are not public, but may have Hubs.
     allowed: Vec<AddressRange>,
     settings: Settings,
-    /// The settings file of an installed node.
-    file: Option<PathBuf>,
+    /// The directory of an installed node.
+    home: Option<Home>,
     hub: Option<service::Options>,
     /// The public address of that Hub, if it has one.
     own_hub: Option<HubAddress>,
@@ -372,7 +372,7 @@ impl Node {
                 },
                 unknown: toml::Table::new(),
             },
-            file: None,
+            home: None,
             hub: None,
             own_hub: None,
         }
@@ -400,7 +400,7 @@ impl Node {
             adapters: home.adapters(),
             hub_list: home.hub_list(),
             allowed: Vec::new(),
-            file: Some(home.settings()),
+            home: Some(home.clone()),
             hub,
             own_hub,
             settings,
@@ -492,8 +492,8 @@ impl Node {
                 reports: reports.clone(),
             };
             let mut panel = Panel::new(server, board.clone(), endpoint, access, system_clock);
-            if let Some(file) = self.file {
-                panel = panel.with_config(Config { file, changed });
+            if let Some(home) = self.home {
+                panel = panel.with_config(Config { home, changed });
             }
             match listen_for_panel(&panel, settings.panel.listen).await {
                 Ok(listener) => {

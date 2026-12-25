@@ -83,22 +83,30 @@ enum Listing {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct Check {
-    level: Level,
-    title: &'static str,
-    text: String,
+pub struct Check {
+    pub level: Level,
+    pub title: &'static str,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Level {
+pub enum Level {
     Good,
     Notice,
     Problem,
 }
 
 impl Overview {
-    pub fn new(server: &Server, hubs: &[HubState], totals: Totals, started: u64, now: u64) -> Self {
+    /// `updates` is missing if the installer does not manage the versions.
+    pub fn new(
+        server: &Server,
+        hubs: &[HubState],
+        totals: Totals,
+        updates: Option<Check>,
+        started: u64,
+        now: u64,
+    ) -> Self {
         let announcement = &server.announcement;
         let hubs: Vec<_> = hubs.iter().map(|hub| HubView::new(hub, now)).collect();
         let addresses = announcement.endpoints.iter().map(|endpoint| AddressView {
@@ -128,7 +136,7 @@ impl Overview {
             ..Status::default()
         });
         let game = check_game(game_state, server.query.as_ref());
-        let checks = match server.visibility {
+        let mut checks = match server.visibility {
             Visibility::Public => vec![
                 check_hubs(&hubs, game_state),
                 game,
@@ -136,6 +144,7 @@ impl Overview {
             ],
             Visibility::Private => vec![private(), game],
         };
+        checks.extend(updates);
         Self {
             server_id: hex::encode(server.id.0),
             version: env!("CARGO_PKG_VERSION"),

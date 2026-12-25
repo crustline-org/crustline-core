@@ -14,6 +14,7 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
+use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
 use crustline_node::panel::Panel;
 use crustline_node::panel::access::{Access, file_beside, request_link};
@@ -23,6 +24,7 @@ use crustline_node::settings::{Settings, Visibility};
 use crustline_node::status::Status;
 use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot, watch};
@@ -42,7 +44,7 @@ struct Node {
     sign_in_port: u16,
     panel: SocketAddr,
     file: PathBuf,
-    settings: PathBuf,
+    home: Home,
     game: watch::Sender<Option<Status>>,
     changed: Arc<Notify>,
     stop: oneshot::Sender<()>,
@@ -81,11 +83,12 @@ impl Node {
         let hubs = Arc::new(HubBoard::default());
         hubs.add("https://hub.example".into(), false);
         let access = Arc::new(Access::new().unwrap());
-        let settings = dir.path().join("crustd.toml");
-        fs::write(&settings, SETTINGS).unwrap();
+        let home = Home::new(dir.path());
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::write(home.settings(), SETTINGS).unwrap();
         let changed = Arc::new(Notify::new());
         let config = Config {
-            file: settings.clone(),
+            home: home.clone(),
             changed: changed.clone(),
         };
         let panel = Panel::new(server, hubs, endpoint, access, system_clock).with_config(config);
@@ -107,7 +110,7 @@ impl Node {
             sign_in_port,
             panel: address,
             file,
-            settings,
+            home,
             game,
             changed,
             stop,
@@ -219,6 +222,8 @@ async fn nothing_is_shown_or_changed_without_a_session() {
         (Method::GET, "/api/bans"),
         (Method::GET, "/api/settings"),
         (Method::PUT, "/api/settings"),
+        (Method::GET, "/api/updates"),
+        (Method::PUT, "/api/updates"),
         (Method::POST, "/api/bans"),
         (Method::DELETE, ban.as_str()),
         (Method::POST, "/api/code"),
@@ -403,7 +408,7 @@ async fn new_settings_are_saved_and_restart_the_node() {
     new["name"] = json!("New name");
     assert_eq!(save(&new).await, StatusCode::NO_CONTENT);
     node.changed.notified().await;
-    let saved = Settings::load(&node.settings).unwrap();
+    let saved = Settings::load(&node.home.settings()).unwrap();
     assert_eq!(saved.name.as_deref(), Some("New name"));
     // Another tab still shows the old settings.
     assert_eq!(save(&old).await, StatusCode::CONFLICT);
@@ -427,4 +432,72 @@ async fn the_name_and_the_players_come_from_the_game() {
     assert_eq!(overview["name"], "From the game");
     assert_eq!(overview["players"], 7);
     assert_eq!(overview["max_players"], 200);
+}
+
+/// Records an installed version as the updater does.
+fn install(home: &Home, version: &str) {
+    let checksum = hex::encode(Sha256::digest(format!("1 {version}")));
+    let record = json!({ "number": 1, "version": version, "checksum": checksum });
+    fs::create_dir(home.path().join("state")).unwrap();
+    fs::write(home.path().join("state/active.0"), record.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_sees_new_versions_and_chooses_when_to_install_them() {
+    let node = Node::start().await;
+    let session = node.session().await;
+    let read = || async { node.read(&session, "/api/overview").await };
+    let titles = |overview: &Value| {
+        let checks = overview["checks"].as_array().unwrap().clone();
+        let titles = checks.iter().map(|check| check["title"].clone());
+        titles.collect::<Vec<_>>()
+    };
+    // In a container, nothing is installed that could be updated.
+    let request = node.request(Method::GET, "/api/updates");
+    let missing = status(request.bearer_auth(&session)).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    assert!(!titles(&read().await).contains(&json!("Updates")));
+
+    install(&node.home, "1.2.3");
+    let report = json!({
+        "checked": "2027-01-01T12:00:00Z",
+        "available": { "version": "1.3.0", "kind": "critical", "wait": { "for": "owner" } },
+    });
+    fs::write(node.home.update_report(), report.to_string()).unwrap();
+    assert!(titles(&read().await).contains(&json!("Updates")));
+    let old = node.read(&session, "/api/updates").await;
+    assert_eq!(old["installed"], "1.2.3");
+    assert_eq!(old["available"]["version"], "1.3.0");
+    assert_eq!(old["choice"], Value::Null);
+
+    let choose = |choice: Value| {
+        let body = json!({ "revision": old["revision"], "choice": choice });
+        let request = node.request(Method::PUT, "/api/updates");
+        let request = request.header(header::CONTENT_TYPE, "application/json");
+        status(request.bearer_auth(&session).body(body.to_string()))
+    };
+    let choice = json!({
+        "mode": "auto-security",
+        "delay_days": 3,
+        "window": "23:00-04:30",
+        "with_players": "below:5",
+        "mandatory": "window",
+        "critical": "auto",
+    });
+    for (name, value) in [
+        ("critical", Value::Null),
+        ("window", json!("at night")),
+        ("with_players", json!("below:0")),
+    ] {
+        let mut wrong = choice.clone();
+        wrong[name] = value;
+        assert_eq!(choose(wrong).await, StatusCode::BAD_REQUEST, "{name}");
+    }
+    assert_eq!(choose(choice.clone()).await, StatusCode::NO_CONTENT);
+    let new = node.read(&session, "/api/updates").await;
+    assert_eq!(new["choice"], choice);
+    // Another tab still shows the old settings.
+    assert_eq!(choose(choice).await, StatusCode::CONFLICT);
+    let restart = tokio::time::timeout(Duration::from_millis(50), node.changed.notified());
+    assert!(restart.await.is_err(), "the updater reads the file itself");
 }
