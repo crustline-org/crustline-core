@@ -1,9 +1,10 @@
 use std::io::{IsTerminal, stdin, stdout};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use crust_updater::RepoId;
 use crustline_client::hub::HubClient;
@@ -17,6 +18,10 @@ use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
+use crustline_node::hub_state::HubBoard;
+use crustline_node::panel::Panel;
+use crustline_node::panel::access;
+use crustline_node::panel::report::Server;
 use crustline_node::publisher::{Schedule, run};
 use crustline_node::settings::{HostPort, HubSettings, Settings, Visibility, sign_in_listen};
 use tokio::net::TcpListener;
@@ -42,6 +47,12 @@ enum Command {
     Restore(NetworkOption),
     /// Show the ServerID.
     Id,
+    /// Print a one-time link to the owner panel of the running node.
+    Panel {
+        /// Directory of an installed node.
+        #[arg(long, value_name = "DIRECTORY")]
+        home: Option<PathBuf>,
+    },
     /// Announce the server until the program is stopped.
     Run(Box<RunOptions>),
 }
@@ -60,6 +71,13 @@ struct RunOptions {
     home: Option<PathBuf>,
     #[command(flatten)]
     manual: Option<ManualOptions>,
+    /// Where to serve the owner panel. Only addresses of this machine are
+    /// possible. By default the port is random.
+    #[arg(long, default_value = "127.0.0.1:0", value_parser = parse_loopback)]
+    panel: SocketAddr,
+    /// Run without the owner panel.
+    #[arg(long, conflicts_with = "panel")]
+    no_panel: bool,
     /// Stop when the standard input is closed. For the program that started
     /// this one, where it cannot send a signal.
     #[arg(long)]
@@ -102,6 +120,15 @@ fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     Ok(Network(network))
 }
 
+fn parse_loopback(text: &str) -> Result<SocketAddr> {
+    let address: SocketAddr = text.parse()?;
+    ensure!(
+        address.ip().is_loopback(),
+        "the panel is available only within this machine; from elsewhere, use an SSH tunnel"
+    );
+    Ok(address)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let options = Options::parse();
@@ -137,6 +164,13 @@ async fn main() -> Result<()> {
             println!("{}", hex::encode(identity.id().0));
             Ok(())
         }
+        Command::Panel { home } => {
+            let identity = home.map_or(options.identity, |home| Home::new(home).server_identity());
+            let link = access::request_link(&access::file_beside(&identity)).await?;
+            println!("{link}\n");
+            println!("Open it in a browser on this machine. It works once, within 5 minutes.");
+            Ok(())
+        }
         Command::Run(run_options) => run_node(options.identity, *run_options).await,
     }
 }
@@ -160,7 +194,8 @@ async fn run_node(identity: PathBuf, options: RunOptions) -> Result<()> {
         (None, Some(manual)) => Node::manual(identity, manual),
         _ => bail!("either --home or the options of a server are needed"),
     };
-    node.run(stopped).await
+    let panel = (!options.no_panel).then_some(options.panel);
+    node.run(panel, stopped).await
 }
 
 /// What `crustd run` runs.
@@ -212,16 +247,19 @@ impl Node {
         })
     }
 
-    async fn run(self, stopped: watch::Receiver<()>) -> Result<()> {
+    async fn run(self, panel: Option<SocketAddr>, stopped: watch::Receiver<()>) -> Result<()> {
         let mut identity = LocalIdentity::open(&self.identity)?;
-        let settings = self.settings;
+        let mut settings = self.settings;
         let accounts = Accounts::open(&self.accounts)?;
         let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
         let listener = TcpListener::bind(settings.listen)
             .await
             .with_context(|| format!("cannot listen on {}", settings.listen))?;
+        // Port 0 means any free port.
+        settings.listen = listener.local_addr()?;
         println!("ServerID: {}", hex::encode(identity.id().0));
-        let players = tokio::spawn(endpoint.serve(listener, closed(stopped.clone())));
+        let players = endpoint.clone().serve(listener, closed(stopped.clone()));
+        let players = tokio::spawn(players);
         // Runs longer than the rest, so that it hears the farewell of the server.
         let (stopping_hub, hub_stopped) = watch::channel(());
         let hub = match self.hub {
@@ -231,21 +269,33 @@ impl Node {
                 .ok(),
             None => None,
         };
+
+        let hubs = match settings.visibility {
+            Visibility::Public => std::mem::take(&mut settings.hubs),
+            Visibility::Private => Vec::new(),
+        };
+        let network = identity.network();
+        let hubs = hubs.into_iter().map(|hub| HubClient::new(hub, network));
+        let hubs: Vec<_> = hubs.collect();
+        let addresses = hubs.iter().map(|hub| hub.address().to_string());
+        let board = Arc::new(HubBoard::new(addresses));
+        let announcement = announcement(&settings);
+        let panel = match panel {
+            Some(address) => {
+                let server = Server {
+                    id: identity.id(),
+                    announcement: announcement.clone(),
+                };
+                let panel = Panel::new(server, board.clone(), endpoint, system_clock)?;
+                let file = access::file_beside(&self.identity);
+                Some(tokio::spawn(serve_panel(panel, address, file)))
+            }
+            None => None,
+        };
         let result = match settings.visibility {
             Visibility::Public => {
-                let network = identity.network();
-                let hubs = settings.hubs.iter().cloned();
-                let hubs = hubs.map(|hub| HubClient::new(hub, network)).collect();
-                let announcement = announcement(&settings);
-                let schedule = Schedule::default();
-                run(
-                    &mut identity,
-                    &announcement,
-                    hubs,
-                    schedule,
-                    closed(stopped),
-                )
-                .await
+                let (schedule, stop) = (Schedule::default(), closed(stopped));
+                run(&mut identity, &announcement, hubs, &board, schedule, stop).await
             }
             Visibility::Private => {
                 println!("private: no Hub is told about this server");
@@ -253,6 +303,10 @@ impl Node {
                 Ok(())
             }
         };
+        if let Some(panel) = panel {
+            panel.abort();
+            let _ = panel.await; // Removes the access file.
+        }
         // Players may finish what they have begun.
         players.await?;
         drop(stopping_hub);
@@ -260,6 +314,25 @@ impl Node {
             hub.await??;
         }
         result
+    }
+}
+
+/// The server stays online if its panel cannot be served.
+async fn serve_panel(panel: Arc<Panel>, address: SocketAddr, file: PathBuf) {
+    let serve = async {
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("cannot listen on {address}"))?;
+        if stdout().is_terminal() {
+            println!("Owner panel: {}", panel.link(listener.local_addr()?)?);
+        } else {
+            // The link does not belong in a log.
+            println!("Owner panel: run `crustd panel` to get a link");
+        }
+        panel.serve(listener, &file).await
+    };
+    if let Err(error) = serve.await {
+        eprintln!("the owner panel is not available: {error:#}");
     }
 }
 

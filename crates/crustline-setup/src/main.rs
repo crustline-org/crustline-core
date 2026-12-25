@@ -48,6 +48,8 @@ enum Command {
     Configure(Box<Answers>),
     /// Show the state of the node and which Hubs list the server
     Status,
+    /// Show a one-time link to the panel of the server
+    Panel,
     /// Install the newest version
     Update {
         /// Only show whether there is one
@@ -143,6 +145,7 @@ fn run(options: Options) -> Result<()> {
         ),
         Command::Configure(answers) => node.configure(distribution, &answers, prompt),
         Command::Status => node.status(),
+        Command::Panel => launch::show_panel_link(&node.home, node.fixed.as_deref()),
         Command::Update { check: true, .. } => node.check(),
         Command::Update { version, .. } => node.update(version.as_ref()),
         Command::Hub { state, phrase_to } => {

@@ -209,6 +209,8 @@ def main():
         first_id = server_id()
         check_permissions()
 
+        check("http://127.0.0.1:" in setup("panel"), "the owner gets a link to the panel")
+
         has_restarted = crash()
         wait_for(has_restarted, "the node starts again after a crash")
 

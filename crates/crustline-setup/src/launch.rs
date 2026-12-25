@@ -15,6 +15,28 @@ pub fn program_in(home: &Home) -> PathBuf {
     home.path().join("boot").join(name)
 }
 
+fn program(home: &Home, fixed: Option<&Path>) -> Result<PathBuf> {
+    if let Some(program) = fixed {
+        return Ok(program.to_owned());
+    }
+    let active = crust_updater::active_program(home.path())?;
+    Ok(active.context("no version of the node is installed")?.1)
+}
+
+/// Lets the running node make a link to its panel, and shows it.
+pub fn show_panel_link(home: &Home, fixed: Option<&Path>) -> Result<()> {
+    let mut command = Command::new(program(home, fixed)?);
+    let status = command
+        .args(["panel", "--home"])
+        .arg(home.path())
+        .status()?;
+    ensure!(
+        status.success(),
+        "there is no link to the panel; is the node running?"
+    );
+    Ok(())
+}
+
 fn node(home: &Home, fixed: Option<&Path>) -> Result<Command> {
     ensure!(
         home.settings().exists(),
@@ -26,14 +48,7 @@ fn node(home: &Home, fixed: Option<&Path>) -> Result<Command> {
             "install"
         }
     );
-    let program = match fixed {
-        Some(program) => program.to_owned(),
-        None => {
-            let active = crust_updater::active_program(home.path())?;
-            active.context("no version of the node is installed")?.1
-        }
-    };
-    let mut command = Command::new(program);
+    let mut command = Command::new(program(home, fixed)?);
     command.args(["run", "--home"]).arg(home.path());
     Ok(command)
 }

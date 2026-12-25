@@ -387,6 +387,7 @@ impl Installation {
             }
         }
         println!("\nState at any time:  crustline-setup status");
+        println!("Open the panel:     crustline-setup panel");
         println!("Install an update:  crustline-setup update");
         Ok(())
     }

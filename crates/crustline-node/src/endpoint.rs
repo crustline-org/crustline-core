@@ -25,7 +25,7 @@ use crustline_net::tls::Certificate;
 use ed25519_dalek::SigningKey;
 use tokio::net::TcpListener;
 
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, Ban, SignIn};
 
 /// How long a player has to answer, in milliseconds.
 const ATTEMPT_LIFETIME: u64 = 30_000;
@@ -129,14 +129,18 @@ impl Endpoint {
         let attempt = lock(&self.attempts).remove(&server_nonce);
         let attempt = attempt
             .filter(|attempt| attempt.expires > now)
-            .ok_or(Failure::Refused("this attempt is unknown, used or too old"))?;
+            .ok_or_else(|| Failure::refused("this attempt is unknown, used or too old"))?;
         if !attempt.is_signed_by_player(&player, signature) {
-            return Err(Failure::Refused("the signature is wrong"));
+            return Err(Failure::refused("the signature is wrong"));
         }
-        let is_new = lock(&self.accounts)
-            .sign_in(&player, now)
-            .map_err(Failure::Internal)?;
+        // The room is locked first, so that a ban cannot come in between.
         let mut room = lock(&self.room);
+        let is_new = match lock(&self.accounts).sign_in(&player, now) {
+            Ok(SignIn::New) => true,
+            Ok(SignIn::Known) => false,
+            Ok(SignIn::Banned(ban)) => return Err(Failure::Refused(refusal(&ban, now))),
+            Err(error) => return Err(Failure::Internal(error)),
+        };
         room.retain(|known| *known != player);
         if room.len() >= MAX_LISTED {
             room.remove(0);
@@ -148,6 +152,44 @@ impl Endpoint {
             (Value::Uint(1), Value::Array(present.collect())),
         ]))
     }
+
+    /// Reads or changes the accounts. Waits for the disk.
+    pub fn with_accounts<T>(&self, action: impl FnOnce(&mut Accounts) -> T) -> T {
+        action(&mut lock(&self.accounts))
+    }
+
+    /// Bans a player and shows them out. Returns whether the player is known.
+    pub fn ban(
+        &self,
+        player: &[u8; 32],
+        reason: &str,
+        expires: Option<u64>,
+        now: u64,
+    ) -> Result<bool> {
+        let mut room = lock(&self.room);
+        let is_known = lock(&self.accounts).ban(player, reason, expires, now)?;
+        room.retain(|present| present != player);
+        Ok(is_known)
+    }
+}
+
+/// What a banned player is told.
+fn refusal(ban: &Ban, now: u64) -> String {
+    let mut text = String::from("you are banned from this server");
+    if let Some(expires) = ban.expires {
+        let minutes = expires.saturating_sub(now).div_ceil(60_000);
+        let (count, unit) = match minutes {
+            0..120 => (minutes, "min"),
+            120..2880 => (minutes.div_ceil(60), "h"),
+            _ => (minutes.div_ceil(1440), "days"),
+        };
+        text.push_str(&format!(" for another {count} {unit}"));
+    }
+    if !ban.reason.is_empty() {
+        text.push_str(": ");
+        text.push_str(&ban.reason);
+    }
+    text
 }
 
 /// Every change under these locks is a single step, so a panic elsewhere
@@ -158,9 +200,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Failure {
     Malformed,
-    Refused(&'static str),
+    Refused(String),
     Busy,
     Internal(anyhow::Error),
+}
+
+impl Failure {
+    fn refused(reason: &str) -> Self {
+        Self::Refused(reason.into())
+    }
 }
 
 impl IntoResponse for Failure {

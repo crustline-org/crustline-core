@@ -56,6 +56,8 @@ The volume holds the identity, settings and data, and has to be on a local disk.
 docker load --input crustline.tar
 ```
 
+The [panel](../crates/crustline-node/README.md#owner-panel) can be opened only if the container shares the network of the machine, with `--network host` in place of `-p`.
+
 A container never updates itself. Replace the image and start a new container with the same volume.
 
 ## Everyday use
@@ -65,6 +67,7 @@ On Linux and Windows, run these as administrator. On Windows, the program is in 
 | Command | What it does |
 |---|---|
 | `crustline-setup status` | Shows the version, the ServerID and which Hubs list the server |
+| `crustline-setup panel` | Shows a one-time link to the panel of your server, for a browser on the same machine |
 | `crustline-setup update --check` | Shows whether there is a newer version |
 | `crustline-setup update` | Installs it and restarts the node |
 | `crustline-setup hub on` | Also runs a [Hub of your own](#your-own-hub) |
