@@ -1,0 +1,2 @@
+mnemonic==0.21
+PyNaCl==1.6.2
