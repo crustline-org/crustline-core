@@ -46,11 +46,8 @@ def _tpm_key(args: argparse.Namespace) -> None:
 
 
 def _file_key(args: argparse.Namespace) -> None:
-    path, passphrase = create_file_key(args.name, args.out, args.private)
+    path = create_file_key(args.name, args.out, args.private)
     print(f"Encrypted private key written to {path}")
-    print(f"\n    Passphrase: {passphrase}\n")
-    print("Write the passphrase on paper now and keep it apart from the file.")
-    print("It is not stored anywhere, and the key is useless without it.")
 
 
 def _import_key(args: argparse.Namespace) -> None:

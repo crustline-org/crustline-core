@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.serialization import (
 from securesystemslib.exceptions import UnsupportedLibraryError
 from securesystemslib.signer import CryptoSigner, HSMSigner, Key, Signer, SSlibKey
 
-from crust_release import tpm
+from crust_release import terminal, tpm
 from crust_release.errors import ReleaseError
 
 ALGORITHMS = {
@@ -66,28 +66,32 @@ def create_test_key(name: str, directory: Path, algorithm: str) -> Path:
     return private_path
 
 
-def create_file_key(name: str, directory: Path, private_directory: Path) -> tuple[Path, str]:
-    """Write an encrypted private key, and return its path and passphrase.
+def create_file_key(name: str, directory: Path, private_directory: Path) -> Path:
+    """Hand over a passphrase, then write the encrypted key and return its path.
 
     The passphrase is generated, not chosen: whoever finds the file can try as many
     as they like, so it has to be beyond guessing.
     """
     check_owner_name(name)
     public_path = _new_public_key_path(name, directory)
+    private_path = private_directory / f"{name}.pem"
+    if private_path.exists():
+        raise ReleaseError(f"{private_path} already exists")
     signer = CryptoSigner.generate_ecdsa()
     passphrase = "-".join(
         "".join(secrets.choice(_PASSPHRASE_ALPHABET) for _ in range(_PASSPHRASE_GROUP_SIZE))
         for _ in range(_PASSPHRASE_GROUPS)
     )
+    normalized = _normalized_passphrase(passphrase)
+    terminal.hand_over(passphrase, lambda typed: _normalized_passphrase(typed) == normalized)
     encrypted = load_pem_private_key(signer.private_bytes, password=None).private_bytes(
         Encoding.PEM,
         PrivateFormat.PKCS8,
-        BestAvailableEncryption(_normalized_passphrase(passphrase)),
+        BestAvailableEncryption(normalized),
     )
-    private_path = private_directory / f"{name}.pem"
     _write_private_key(private_path, encrypted)
     _write_public_key(public_path, signer.public_key)
-    return private_path, passphrase
+    return private_path
 
 
 def create_tpm_key(name: str, directory: Path, *, pin: bool) -> Path:

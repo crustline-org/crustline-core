@@ -120,6 +120,8 @@ uv run crust-release sign --repo solo\repo --staging solo\staging --key E:\usb-1
 uv run crust-release publish --repo solo\repo --staging solo\staging --online-key tpm:online
 ```
 
+Run the `file-key` commands one at a time. Each shows a passphrase on a screen of its own, which disappears afterwards so that it cannot be copied along with the output, and asks you to type it once.
+
 The key `online` signs only the freshness of the metadata. It has no PIN, so that a scheduled task can run `refresh` every day.
 
 | Event | Consequence |

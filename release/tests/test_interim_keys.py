@@ -4,8 +4,10 @@ On Windows, the software key store stands in for the TPM. It is used through the
 same interface, but shows no PIN window. Elsewhere, an encrypted file stands in.
 """
 
+import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,15 +36,22 @@ class Solo:
         self.keys = team.base / "solo-keys"
         self.passphrases = {}
         self.addresses = {}
+        self.shown = None
         monkeypatch.setattr("crust_release.keys.getpass", self._answer)
+        monkeypatch.setattr("crust_release.terminal.hand_over", self._take)
 
     def _answer(self, prompt):
         return next(text for path, text in self.passphrases.items() if path in prompt)
 
+    def _take(self, passphrase, is_same):
+        assert is_same(passphrase)
+        self.shown = passphrase
+
     def file_key(self, name):
         path = self.team.base / f"drive-{name}" / f"{name}.pem"
         out = self.team.ok("file-key", name, "--out", self.keys, "--private", path.parent)
-        self.passphrases[str(path)] = re.search(r"Passphrase: (\S+)", out)[1]
+        assert self.shown not in out
+        self.passphrases[str(path)] = self.shown
         self.addresses[name] = path
 
     def tpm_key(self, name, *options):
@@ -148,6 +157,70 @@ def test_a_file_key_is_never_replaced(solo):
     error = solo.team.fails("file-key", "usb-1", "--out", solo.keys, "--private", drive)
     assert "already exists" in error
     assert solo.addresses["usb-1"].read_bytes() == before
+
+
+def test_a_passphrase_is_shown_only_in_a_terminal(team):
+    error = team.fails("file-key", "usb-1", "--out", team.base, "--private", team.base / "drive")
+    assert "only in a terminal" in error
+    assert not (team.base / "drive").exists()
+
+
+@pytest.mark.skipif(WINDOWS, reason="needs a pseudo-terminal")
+def test_a_passphrase_leaves_the_screen_and_is_confirmed(tmp_path):
+    import pty
+
+    pid, terminal = pty.fork()
+    if pid == 0:
+        command = [
+            "file-key",
+            "usb-1",
+            "--out",
+            str(tmp_path),
+            "--private",
+            str(tmp_path / "drive"),
+        ]
+        os.execv(sys.executable, [sys.executable, "-m", "crust_release.cli", *command])
+
+    output = ""
+
+    def read_until(text):
+        nonlocal output
+        start = len(output)
+        while text not in output[start:]:
+            output += os.read(terminal, 4096).decode()
+        return output[start:]
+
+    page = read_until("Press Enter when you have it")
+    passphrase = re.search(r"(?:[2-9A-Z]{5}-){4}[2-9A-Z]{5}", page)[0]
+    os.write(terminal, b"\n")
+    read_until("confirm that you have it")
+    os.write(terminal, b"WRONG\n")
+    read_until("Press Enter to continue")
+    assert not (tmp_path / "drive").exists()
+    os.write(terminal, b"\n")
+    read_until("Press Enter when you have it")
+    os.write(terminal, b"\n")
+    read_until("confirm that you have it")
+    os.write(terminal, passphrase.lower().encode() + b"\n")
+    read_until("Encrypted private key written")
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    os.close(terminal)
+
+    # Only the alternate screen ever held the passphrase.
+    lasting = re.sub(r"\x1b\[\?1049h.*?\x1b\[\?1049l", "", output, flags=re.DOTALL)
+    assert output.count(passphrase) == 2
+    assert passphrase not in lasting
+    assert passphrase.lower() not in lasting
+
+
+@pytest.mark.skipif(not WINDOWS, reason="needs a Windows console")
+def test_a_windows_console_can_hide_the_passphrase():
+    check = "from crust_release.terminal import _understands_escapes as f; import sys; "
+    check += "sys.exit(0 if sys.stdout.isatty() and f() else 3)"
+    result = subprocess.run(
+        [sys.executable, "-c", check], creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=60
+    )
+    assert result.returncode == 0
 
 
 def test_a_tpm_key_is_never_replaced(solo, store):
