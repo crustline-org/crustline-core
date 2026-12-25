@@ -24,6 +24,7 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::server::{Limits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
+use crustline_node::hub_state::HubBoard;
 use crustline_node::publisher::{Schedule, run};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
@@ -145,7 +146,7 @@ impl RunningNode {
         hubs: &[&TestHub],
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let hubs = hubs.iter().map(|hub| hub.client()).collect();
+        let hubs: Vec<_> = hubs.iter().map(|hub| hub.client()).collect();
         let schedule = Schedule {
             renewal: Duration::from_secs(300),
             retry: Duration::from_millis(50),
@@ -153,9 +154,18 @@ impl RunningNode {
         };
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
-            run(&mut identity, &announcement, hubs, schedule, stopped)
-                .await
-                .unwrap();
+            let addresses = hubs.iter().map(|hub| hub.address().to_string());
+            let board = Arc::new(HubBoard::new(addresses));
+            run(
+                &mut identity,
+                &announcement,
+                hubs,
+                &board,
+                schedule,
+                stopped,
+            )
+            .await
+            .unwrap();
             identity
         });
         Self { stop, task }

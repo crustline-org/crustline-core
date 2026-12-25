@@ -19,8 +19,25 @@ Players connect to the port given with `--listen` (TCP 7443 by default) over TLS
 
 `--sign-in-address` sets the public address if it differs from the host of the game server.
 
+## Owner panel
+
+The node serves a web page for the owner: which Hubs show the server, checks that explain problems, the players who have signed in, and bans.
+
+```sh
+crustd panel
+```
+
+prints a link to the panel of the running node. The link works once, within 5 minutes, and the page stays open for up to 12 hours. Run the command as the same user as the node and with the same `--identity`.
+
+- **Only this machine.** The panel listens on a loopback address with a random port and refuses others. To open it from elsewhere, choose a port with `--panel 127.0.0.1:7480` and use an SSH tunnel: `ssh -L 7480:127.0.0.1:7480 your-server`.
+- **No secrets.** The panel never shows or asks for the recovery phrase or a key.
+- **Way in.** While the node runs, `server.panel` beside the identity lets `crustd panel` ask for links. Only the user of the node can read it. On Windows, the permissions of the directory decide.
+- `--no-panel` turns the panel off.
+
+A ban applies to the key by which this server knows the player. It takes effect at the next sign-in and does not remove anybody from a running game yet. Someone who creates a new Crustline identity is a new player to the server.
+
 ## Another machine
 
 To move the server to another machine, run `crustd restore` there and enter the phrase. The ServerID stays the same, and the key on the old machine stops working as soon as the Hubs hear of the new one.
 
-The phrase does not bring back the players. The server knows them from `accounts.db`, so stop it and copy that file as well. Without it, players can sign in, but the server treats them as new.
+The phrase does not bring back the players. The server knows them and their bans from `accounts.db`, so stop it and copy that file as well. Without it, players can sign in, but the server treats them as new.

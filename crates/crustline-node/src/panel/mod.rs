@@ -1,0 +1,392 @@
+//! The owner panel: a web page for the owner of the server.
+//!
+//! It is served only within the machine. The owner opens it with a one-time
+//! link that `crustd panel` prints. It never shows or accepts secret keys.
+//!
+//! - [`access`] decides who is the owner.
+//! - [`report`] describes the state of the node.
+
+pub mod access;
+mod assets;
+pub mod report;
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Result, ensure};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+
+use crate::accounts::Accounts;
+use crate::endpoint::Endpoint;
+use crate::hub_state::HubBoard;
+use access::{Access, AccessFile};
+use report::{BanView, Overview, PlayerView, Server};
+
+const MAX_BODY: usize = 4096;
+const PAGE: usize = 50;
+const MAX_REASON: usize = 200;
+const DAY: u64 = 24 * 60 * 60_000;
+/// Longest ban with an end. Longer ones may as well have none.
+const MAX_DAYS: u64 = 3650;
+
+type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
+
+pub struct Panel {
+    server: Server,
+    hubs: Arc<HubBoard>,
+    endpoint: Arc<Endpoint>,
+    access: Access,
+    clock: Clock,
+    started: u64,
+}
+
+impl Panel {
+    pub fn new(
+        server: Server,
+        hubs: Arc<HubBoard>,
+        endpoint: Arc<Endpoint>,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            server,
+            hubs,
+            endpoint,
+            access: Access::new()?,
+            started: clock(),
+            clock: Box::new(clock),
+        }))
+    }
+
+    /// A new one-time link for the owner.
+    pub fn link(&self, address: SocketAddr) -> Result<String> {
+        let code = self.access.new_code((self.clock)())?;
+        Ok(access::link(address, &code))
+    }
+
+    /// Serves the panel until the returned future is dropped. As long as
+    /// `file` exists, `crustd panel` can ask for links.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener, file: &Path) -> Result<()> {
+        let address = listener.local_addr()?;
+        ensure!(
+            address.ip().is_loopback(),
+            "the panel is available only within this machine"
+        );
+        let _file = AccessFile::create(file, address, self.access.secret())?;
+        axum::serve(listener, self.router()).await?;
+        Ok(())
+    }
+
+    pub fn router(self: Arc<Self>) -> Router {
+        let owner_only = Router::new()
+            .route("/api/overview", get(overview))
+            .route("/api/players", get(players))
+            .route("/api/bans", get(bans).post(ban))
+            .route("/api/bans/{player}", delete(lift_ban))
+            .route("/api/session", delete(sign_out))
+            .route_layer(from_fn_with_state(self.clone(), require_session));
+        Router::new()
+            .route("/api/code", post(new_code))
+            .route("/api/session", post(sign_in))
+            .merge(owner_only)
+            .merge(assets::router())
+            .layer(DefaultBodyLimit::max(MAX_BODY))
+            .layer(from_fn(only_this_page))
+            .with_state(self)
+    }
+
+    /// Runs a query without holding up other requests.
+    async fn with_accounts<T: Send + 'static>(
+        self: Arc<Self>,
+        action: impl FnOnce(&mut Accounts, u64) -> Result<T> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let now = (self.clock)();
+        let task = move || {
+            self.endpoint
+                .with_accounts(|accounts| action(accounts, now))
+        };
+        blocking(task).await
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let result = tokio::task::spawn_blocking(task).await;
+    result
+        .map_err(|error| Failure::Internal(error.into()))?
+        .map_err(Failure::Internal)
+}
+
+enum Failure {
+    SignedOut,
+    Invalid(&'static str),
+    Unknown(&'static str),
+    Internal(anyhow::Error),
+}
+
+#[derive(Serialize)]
+struct Explanation {
+    error: &'static str,
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let (status, error) = match self {
+            Self::SignedOut => (StatusCode::UNAUTHORIZED, "sign in with a new link"),
+            Self::Invalid(error) => (StatusCode::BAD_REQUEST, error),
+            Self::Unknown(error) => (StatusCode::NOT_FOUND, error),
+            Self::Internal(error) => {
+                eprintln!("the panel failed: {error:#}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the node failed; its log says why",
+                )
+            }
+        };
+        (status, Json(Explanation { error })).into_response()
+    }
+}
+
+impl From<JsonRejection> for Failure {
+    fn from(_: JsonRejection) -> Self {
+        Self::Invalid("the request is malformed")
+    }
+}
+
+/// Refuses requests that another website could cause, also one whose name
+/// was made to point to this machine. The port may differ from the one the
+/// panel listens on, because an SSH tunnel can end at another.
+async fn only_this_page(request: Request, next: Next) -> Response {
+    let mut response = if is_from_this_page(request.headers()) {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "this address is not allowed").into_response()
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+             font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn is_from_this_page(headers: &HeaderMap) -> bool {
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+    else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let name = authority.host().trim_matches(['[', ']']);
+    let is_local = name.eq_ignore_ascii_case("localhost")
+        || name.parse().is_ok_and(|ip: IpAddr| ip.is_loopback());
+    let origin = headers.get(header::ORIGIN);
+    is_local && origin.is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
+}
+
+/// What follows `Bearer` in the request.
+///
+/// The page keeps its session in this header and not in a cookie, because
+/// browsers send the cookies of this machine to every local port.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
+async fn require_session(
+    State(panel): State<Arc<Panel>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let now = (panel.clock)();
+    let session = bearer(request.headers()).ok_or(Failure::SignedOut)?;
+    if !panel.access.is_session(session, now) {
+        return Err(Failure::SignedOut);
+    }
+    Ok(next.run(request).await)
+}
+
+/// For `crustd panel`, which proves that it can read the access file.
+async fn new_code(
+    State(panel): State<Arc<Panel>>,
+    headers: HeaderMap,
+) -> Result<Json<access::Code>, Failure> {
+    let secret = bearer(&headers).ok_or(Failure::SignedOut)?;
+    if !panel.access.is_secret(secret) {
+        return Err(Failure::SignedOut);
+    }
+    let code = panel.access.new_code((panel.clock)());
+    code.map(|code| Json(access::Code { code }))
+        .map_err(Failure::Internal)
+}
+
+#[derive(Serialize)]
+struct Session {
+    session: String,
+}
+
+async fn sign_in(
+    State(panel): State<Arc<Panel>>,
+    body: Result<Json<access::Code>, JsonRejection>,
+) -> Result<Json<Session>, Failure> {
+    let Json(access::Code { code }) = body?;
+    let session = panel.access.redeem(&code, (panel.clock)());
+    match session.map_err(Failure::Internal)? {
+        Some(session) => Ok(Json(Session { session })),
+        None => Err(Failure::SignedOut),
+    }
+}
+
+async fn sign_out(State(panel): State<Arc<Panel>>, headers: HeaderMap) -> StatusCode {
+    if let Some(session) = bearer(&headers) {
+        panel.access.end(session);
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn overview(State(panel): State<Arc<Panel>>) -> Result<Json<Overview>, Failure> {
+    let totals = panel
+        .clone()
+        .with_accounts(|accounts, now| accounts.totals(now));
+    let totals = totals.await?;
+    let now = (panel.clock)();
+    let hubs = panel.hubs.hubs();
+    Ok(Json(Overview::new(
+        &panel.server,
+        &hubs,
+        totals,
+        panel.started,
+        now,
+    )))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Listing {
+    /// First digits of the key of a player.
+    key: String,
+    page: usize,
+}
+
+#[derive(Serialize)]
+struct Page<T> {
+    items: Vec<T>,
+    has_more: bool,
+}
+
+/// Takes one more item than a page has, to see whether there are others.
+fn page<T, V>(mut items: Vec<T>, view: impl FnMut(T) -> V) -> Page<V> {
+    let has_more = items.len() > PAGE;
+    items.truncate(PAGE);
+    Page {
+        items: items.into_iter().map(view).collect(),
+        has_more,
+    }
+}
+
+async fn players(
+    State(panel): State<Arc<Panel>>,
+    Query(listing): Query<Listing>,
+) -> Result<Json<Page<PlayerView>>, Failure> {
+    let query = move |accounts: &mut Accounts, now| {
+        let offset = listing.page.saturating_mul(PAGE);
+        let mut found = Vec::new();
+        for account in accounts.players(&listing.key, PAGE + 1, offset)? {
+            let ban = accounts.active_ban(&account.player, now)?;
+            found.push((account, ban));
+        }
+        Ok(page(found, |(account, ban)| {
+            PlayerView::new(&account, ban.as_ref(), now)
+        }))
+    };
+    panel.with_accounts(query).await.map(Json)
+}
+
+async fn bans(
+    State(panel): State<Arc<Panel>>,
+    Query(listing): Query<Listing>,
+) -> Result<Json<Page<BanView>>, Failure> {
+    let query = move |accounts: &mut Accounts, now| {
+        let found = accounts.bans(PAGE + 1, listing.page.saturating_mul(PAGE))?;
+        Ok(page(found, |ban| BanView::new(&ban, now)))
+    };
+    panel.with_accounts(query).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct NewBan {
+    player: String,
+    reason: String,
+    /// `None` for a ban without an end.
+    days: Option<u64>,
+}
+
+async fn ban(
+    State(panel): State<Arc<Panel>>,
+    body: Result<Json<NewBan>, JsonRejection>,
+) -> Result<StatusCode, Failure> {
+    let Json(NewBan {
+        player,
+        reason,
+        days,
+    }) = body?;
+    let player = parse_player(&player)?;
+    let reason = reason.trim().to_owned();
+    if reason.chars().count() > MAX_REASON || reason.chars().any(char::is_control) {
+        return Err(Failure::Invalid(
+            "the reason must be one line of at most 200 characters",
+        ));
+    }
+    if days.is_some_and(|days| !(1..=MAX_DAYS).contains(&days)) {
+        return Err(Failure::Invalid("a ban lasts between 1 and 3650 days"));
+    }
+    let now = (panel.clock)();
+    let expires = days.map(|days| now + days * DAY);
+    let task = move || panel.endpoint.ban(&player, &reason, expires, now);
+    if blocking(task).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Failure::Unknown("this player has never signed in here"))
+    }
+}
+
+async fn lift_ban(
+    State(panel): State<Arc<Panel>>,
+    axum::extract::Path(player): axum::extract::Path<String>,
+) -> Result<StatusCode, Failure> {
+    let player = parse_player(&player)?;
+    let lift = move |accounts: &mut Accounts, now| accounts.lift_ban(&player, now);
+    if panel.with_accounts(lift).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Failure::Unknown("this player is not banned"))
+    }
+}
+
+fn parse_player(text: &str) -> Result<[u8; 32], Failure> {
+    let mut player = [0; 32];
+    hex::decode_to_slice(text, &mut player)
+        .map_err(|_| Failure::Invalid("this is not the key of a player"))?;
+    Ok(player)
+}
