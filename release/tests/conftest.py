@@ -71,11 +71,24 @@ class Team:
     def add(self, channel: str, version: str, content: bytes = b"program", *extra: object) -> None:
         self.ok(*self.add_args(channel, version, content, *extra))
 
-    def publish_args(self) -> list[object]:
-        return ["publish", *self.dirs(), "--online-key", self.key("online-1")]
+    def publish_args(self, online_key: str = "online-1") -> list[object]:
+        return ["publish", *self.dirs(), "--online-key", self.key(online_key)]
 
-    def publish(self) -> str:
-        return self.ok(*self.publish_args())
+    def publish(self, online_key: str = "online-1") -> str:
+        return self.ok(*self.publish_args(online_key))
+
+    def replace_key(self, old: str, new: str) -> None:
+        """Give all places of one key in the profile to another."""
+        path = self.base / "profile.toml"
+        text = path.read_text()
+        for before, after in (
+            (f'"{old}"', f'"{new}"'),
+            (f"{old} = ", f"{new} = "),
+            (f"keys/{old}.", f"keys/{new}."),
+        ):
+            assert before in text
+            text = text.replace(before, after)
+        path.write_text(text)
 
     def start(self) -> None:
         """Create the repository and publish its first, empty state."""

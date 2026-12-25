@@ -29,7 +29,7 @@ pub enum Error {
     #[error("no source has current update metadata{}", list(.0))]
     NoCurrentSource(Vec<(Url, SourceStatus)>),
 
-    #[error("no release {} is offered for this platform", .0.as_ref().map_or(String::new(), Version::to_string))]
+    #[error("no release {}is offered for this platform", .0.as_ref().map_or(String::new(), |version| format!("{version} ")))]
     NotOffered(Option<Version>),
 
     #[error("version {installed} is installed, going back to {requested} is not allowed")]
