@@ -3,11 +3,11 @@
 //! The recovery phrase is shown once and never stored. The machine keeps only
 //! a working key, which the owner can replace with the phrase.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use crustline_client::private_file;
 use crustline_core::DELTA_MS;
 use crustline_core::announcement::{self, Announcement};
 use crustline_core::cbor::{self, Value};
@@ -17,7 +17,7 @@ use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
 
-const SLOT: &str = "node";
+pub(crate) const SLOT: &str = "node";
 
 pub struct ServerIdentity {
     path: PathBuf,
@@ -119,6 +119,10 @@ impl ServerIdentity {
         self.inception.network()
     }
 
+    pub(crate) fn key(&self) -> &SigningKey {
+        &self.key
+    }
+
     /// The records that prove the working key.
     pub fn records(&self) -> [&Record; 2] {
         [&self.inception, &self.delegation]
@@ -167,27 +171,6 @@ impl ServerIdentity {
             Value::Bytes(self.delegation.wire().into()),
             Value::Uint(self.last_ts),
         ]);
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".new");
-        let mut file = create_private(Path::new(&temporary))
-            .with_context(|| format!("cannot write beside {}", self.path.display()))?;
-        file.write_all(&cbor::encode(&fields))?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &self.path)?;
-        Ok(())
+        private_file::write(&self.path, &cbor::encode(&fields))
     }
-}
-
-/// Creates a file that other users of the machine cannot read. On Windows,
-/// the permissions of the directory apply.
-fn create_private(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
 }

@@ -23,6 +23,11 @@ impl Verifier {
         }
     }
 
+    /// What is known about an identity.
+    pub fn identity(&self, id: SubjectId) -> Option<&Identity> {
+        self.identities.get(&id)
+    }
+
     /// Verifies one record at the time `now`, which must not decrease from
     /// call to call.
     pub fn process(&mut self, wire: &[u8], now: u64) -> Result<Record, Code> {

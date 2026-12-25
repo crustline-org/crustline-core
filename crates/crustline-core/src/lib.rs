@@ -13,6 +13,7 @@ pub mod announcement;
 pub mod cbor;
 mod code;
 pub mod identity;
+pub mod join;
 pub mod phrase;
 pub mod record;
 pub mod signature;
