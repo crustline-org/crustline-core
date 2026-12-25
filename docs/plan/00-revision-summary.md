@@ -172,7 +172,7 @@ Source of the changes: `tech/00-recommendation.md`, section 4. List A has been a
 
 **Name of the previous project.** By decision of the project owner, this document contains no names, file paths or commit numbers of the previous project. [Appendix D](appendix-d-migration.md) describes the migration of any existing catalog.
 
-**What remains undecided.** The project owner has decided the licenses ([19.2](19-governance.md#192-licensing)), except for the patent pledge for the specification and the license of the test game (Q-1). The team members who hold keys, and the thresholds (Q-9): thresholds of 3 of 5 require five different people, and for three people the honest option is 2 of 3 for all roles. The first game server and launcher to connect (Q-11). The country and legal entity for Windows code signing (Q-12). People and servers for K-5 (Q-13).
+**What remains undecided.** The project owner has decided all the licenses ([19.2](19-governance.md#192-licensing), question Q-1 is closed). The team members who hold keys, and the thresholds (Q-9): thresholds of 3 of 5 require five different people, and for three people the honest option is 2 of 3 for all roles. The first game server and launcher to connect (Q-11). The country and legal entity for Windows code signing (Q-12). People and servers for K-5 (Q-13).
 
 ---
 

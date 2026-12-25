@@ -1,19 +1,22 @@
 # Licensing
 
-The Crustline node and Hub are licensed under the [Apache License 2.0](LICENSE). The table shows the license chosen for each part and what is still proposed.
+The Crustline node and Hub are licensed under the [Apache License 2.0](LICENSE). The table shows the license of each part. The project owner confirmed all of them on 2026-12-25.
 
-| Part | License | Status |
-|---|---|---|
-| **Node and Hub** | Apache-2.0 | **Decided** |
-| **SDK** (`libcrustline` and language bindings) | MIT or Apache-2.0, at the recipient's choice | **Decided** |
-| **Protocol specification and test vectors** | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | **Decided** |
-| **Patent pledge for the specification** | A promise not to assert patents against implementations | Proposed |
-| **Conformance tests** | Apache-2.0 | **Decided** |
-| **Reference test game** | Apache-2.0 | Proposed |
+| Part | License |
+|---|---|
+| **Node and Hub**, including the updater | Apache-2.0 |
+| **SDK** (`libcrustline` and language bindings) | MIT or Apache-2.0, at the recipient's choice |
+| **Protocol specification and test vectors** | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with the [patent pledge](#patent-pledge) below |
+| **Conformance tests** | Apache-2.0 |
+| **Reference test game** | Apache-2.0 |
+| **Independent verifier, release tool and other tools** | Apache-2.0 |
+| **Documentation**, except the specification | Apache-2.0 |
 
-A proposed license grants no rights until it is confirmed and this table is updated. The [LICENSE](LICENSE) file contains the text of Apache-2.0 and applies to the parts for which that license is decided. The MIT text will be added together with the SDK code.
+The [LICENSE](LICENSE) file contains the text of Apache-2.0. The MIT text will be added together with the SDK code. Files taken from other projects keep their own licenses, which are named next to them.
 
-Parts that are not in the table, such as the independent verifier, the tools and the other documentation, have no license yet.
+## Patent pledge
+
+The Crustline project owner will not assert patent claims against anyone for implementing the Crustline protocol specification.
 
 ## Why Apache-2.0 for the node and Hub
 

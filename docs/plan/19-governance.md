@@ -12,15 +12,16 @@
 
 ## 19.2 Licensing
 
-**[DECIDED by the project owner on 2026-12-25.]** Hub and node: Apache-2.0. SDK: MIT or Apache-2.0 at the recipient's choice. Specification: CC BY 4.0. Conformance tests: Apache-2.0. Two rows remain proposals: the pledge not to assert patent claims and the license of the test game (question Q-1).
+**[DECIDED by the project owner on 2026-12-25.]** All rows of the table are approved, and question Q-1 is closed.
 
 | Object | License | Why |
 |---|---|---|
-| Normative specification and test vectors | **CC BY 4.0. Decided.** Proposal, awaiting confirmation: a pledge not to assert patent claims against implementations | Independent implementations are impossible without the right to read and implement |
+| Normative specification and test vectors | **CC BY 4.0, with a pledge not to assert patent claims against implementations. Decided** | Independent implementations are impossible without the right to read and implement |
 | Conformance tests | **Apache-2.0. Decided** | Must be runnable by anyone against anything |
 | Reference implementation: Hub and node | **Apache-2.0. Decided** | The code can be used in games and by hosting providers. The patent clause protects users. A consequence accepted with this choice: closed versions of the Hub based on this code are allowed. Such a build cannot be passed off as an official release without the team's keys ([9.1a](09-updates.md#91a-five-separate-areas-of-control)), and the name is protected separately by trademark rules ([19.3](#193-what-belongs-to-whom)) |
 | SDK | **MIT or Apache-2.0 at the recipient's choice. Decided** | Common practice for Rust libraries. Suitable for games under GPLv2, with which Apache-2.0 alone is incompatible |
-| Reference test game | Proposal: Apache-2.0 | Used in tests of third-party implementations |
+| Reference test game | **Apache-2.0. Decided** | Used in tests of third-party implementations |
+| Independent verifier, tools and other documentation | **Apache-2.0. Decided** | The same terms for everything not listed above |
 
 Rejected: a copyleft license for the SDK. It hinders embedding in closed game clients and thereby contradicts the goal of universality. Copyleft for the Hub would protect against closed forks but would complicate participation by commercial hosting providers. The project owner chose Apache-2.0. Moving to a stricter license later for new versions is possible; taking back the rights to code already released is not.
 
