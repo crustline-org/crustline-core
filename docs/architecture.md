@@ -1,7 +1,7 @@
 # Architecture overview
 
 > [!NOTE]
-> This document describes a design. Nothing in it has been implemented yet. The full architecture plan is being revised, so details may change. All numbers are design targets or initial assumptions.
+> This document describes a design. No node, Hub or client has been released yet. This page summarizes revision 2.2 of the [architecture plan](plan/README.md), which has the details. All numbers are design targets or initial assumptions.
 
 **Contents**
 
@@ -36,8 +36,10 @@
 flowchart TB
     subgraph player["Player's device"]
         launcher["Launcher or game"]
-        sdk["Crustline client<br/>keys, address book, verification"]
+        sdk["Crustline client library<br/>address book, verification"]
+        keys["Player keys<br/>launcher or sign-in helper"]
         launcher --- sdk
+        launcher --- keys
     end
 
     subgraph network["Hubs run by independent operators"]
@@ -72,7 +74,8 @@ Crustline does not carry or change game traffic in the Public and Private modes.
 | **Node** (`crustd`) | Server keys, publishing, player sign-in, accounts and bans, the local API | Game logic |
 | **Hub** | Accepting, verifying, storing, serving and synchronizing records | Whether the content of a record is true |
 | **Engine adapter** | Reporting game state to the node and passing the sign-in result to the game | Identity keys, which it never receives |
-| **Client library** | Player keys, discovery, verification, compatibility checks, sign-in | The launcher's interface |
+| **Client library** | Discovery, verification, compatibility checks, sign-in | The launcher's interface |
+| **Launcher or sign-in helper** | The player's keys, kept out of the game process | Decisions of the game server |
 | **Updater** | Verifying, downloading, installing and rolling back releases | Deciding to update, which is up to the operator |
 
 Mirrors, attesters, relays and server lists are optional services that anyone may run. The network does not depend on any one of them.
@@ -131,10 +134,11 @@ The MVP does not support replacing the root key. That feature needs an independe
 
 ## Hub synchronization
 
-Hubs pull changes from each other. Every record received this way passes the same checks as a record received from its author, so a neighbouring Hub cannot introduce anything that would otherwise be refused.
+Hubs pull changes from each other. Every record received this way passes the same checks as a record received from its author, so a neighboring Hub cannot introduce anything that would otherwise be refused.
 
-1. **Change log.** A Hub reads its neighbour's log from the last known position. The log lists record headers, and the Hub requests only the records it lacks.
-2. **Digest comparison.** If the position is no longer valid, or as a periodic check, the Hubs compare digests of their contents and exchange the parts that differ.
+1. **Change log.** A Hub reads its neighbor's log from the last known position. The log lists record headers, and the Hub requests only the records it lacks.
+2. **Digest comparison.** For long-lived records, Hubs compare digests of their contents and exchange the parts that differ. They do this periodically and whenever the position is no longer valid.
+3. **Header list.** For short-lived announcements, a Hub that has lost its position requests a list of current headers instead. Announcements are not compared regularly, because they are replaced every few minutes. This is conditional until a [proof-of-concept check](technology.md#what-the-proof-of-concept-has-to-check) confirms it.
 
 The rules a Hub applies fall into three classes:
 
@@ -144,7 +148,7 @@ The rules a Hub applies fall into three classes:
 | **Admission** | Do I store it? | No, local policy |
 | **Presentation** | Do I show it, and in what order? | No, local policy |
 
-Hubs that admit the same records are expected to converge. Hubs with different policies may differ, and that is by design. Hiding a server from a Hub's own listing does not stop that Hub from passing the record on to its neighbours.
+Hubs that admit the same records are expected to converge. Hubs with different policies may differ, and that is by design. Hiding a server from a Hub's own listing does not stop that Hub from passing the record on to its neighbors.
 
 ## Server visibility
 
@@ -186,7 +190,7 @@ The first two steps are skipped when the client already knows the server. The di
 
 ## Players, accounts and bans
 
-A player has one account secret on their own device. The client derives a separate key from it for each server, so two servers cannot match a player by key.
+A player has one account secret on their own device. A separate key is derived from it for each server, so two servers cannot match a player by key. The secret is held by the launcher or by a separate sign-in helper and does not enter the game process.
 
 Each server keeps its own internal account for the player. Characters, roles and bans are attached to that account, and one account can be linked to several sign-in methods. Hubs take no part in sign-in and hold no information about players.
 
@@ -239,6 +243,7 @@ Some limits follow from the problem and cannot be designed away:
 
 ## Further reading
 
+- [Architecture plan](plan/README.md): the full design, with reasons, tests and open questions
 - [Technology](technology.md): choices behind this design and what still has to be checked
 - [Roadmap](roadmap.md): the order in which it will be built
 - [Glossary](glossary.md): terms used here

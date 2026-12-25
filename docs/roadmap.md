@@ -1,7 +1,7 @@
 # Roadmap
 
 > [!NOTE]
-> No stage has been completed. The order may change as the architecture is revised, and this page deliberately gives no dates.
+> No stage has been completed. This page gives the order of work without dates. The [architecture plan](plan/15-roadmap.md) has the pass criteria for each stage and rough effort estimates.
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ It has to show that:
 - a release with too few signatures is refused;
 - the network keeps working for at least 24 hours after the "official" Hub, update server and domain are switched off.
 
-If a design decision fails, the design changes before the MVP begins. The technical checks are listed in [Technology](technology.md#what-the-proof-of-concept-has-to-check).
+If a design decision fails, the design changes before the MVP begins. The experiment also includes the technical checks listed in [Technology](technology.md#what-the-proof-of-concept-has-to-check). A field test on real home and mobile networks is [postponed](technology.md#postponed-network-field-test) and is not required for this stage.
 
 ## MVP
 
