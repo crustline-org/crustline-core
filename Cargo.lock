@@ -479,10 +479,14 @@ name = "crustline-client"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "crustline-core",
  "crustline-net",
  "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "winreg",
@@ -587,6 +591,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "crustline-sdk"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+ "serde_json",
 ]
 
 [[package]]

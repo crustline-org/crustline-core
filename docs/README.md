@@ -10,6 +10,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Architecture plan](plan/README.md) | Every design decision with its reasons, tests and open questions |
 | [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
 | [Install a node](installation.md) | How a server owner will install and run a node, for now only in tests |
+| [Connect your game](sdk.md) | How a game or an engine uses the library with its C interface |
 | [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
 | [Crustline for open.mp](../adapters/open-mp/README.md) | How players enter an open.mp server with their identity |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
@@ -24,7 +25,6 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 |---|---|
 | Protocol specification, CRUST-1 to CRUST-10 | Stage P0 |
 | Guide for Hub operators | With the MVP |
-| Integration guide for game servers and engines | With the MVP |
 
 ## Layout
 
@@ -35,6 +35,7 @@ docs/
 ├── technology.md     technology choices and their reasons
 ├── roadmap.md        stages and what each one proves
 ├── installation.md   guide for owners of game servers
+├── sdk.md            guide for developers of games
 ├── local-api.md      guide for game servers and adapters
 ├── glossary.md       terms
 ├── plan/             the full architecture plan, one file per section

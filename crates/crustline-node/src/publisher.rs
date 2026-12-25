@@ -176,6 +176,7 @@ fn sign(
                 name: status.name.clone(),
                 players: status.players,
                 max_players: status.max_players,
+                compat: status.compat.clone(),
                 ..announcement.clone()
             };
             identity.announce(&announcement, system_clock())?

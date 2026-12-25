@@ -33,10 +33,14 @@ pub struct SavedServer {
 }
 
 impl SavedServer {
+    pub fn announcement(&self) -> Option<Announcement> {
+        let record = Record::parse(&self.announcement).ok()?;
+        Announcement::from_record(&record)
+    }
+
     pub fn endpoints(&self) -> Vec<Endpoint> {
-        let record = Record::parse(&self.announcement).ok();
-        let announcement = record.as_ref().and_then(Announcement::from_record);
-        announcement.map_or(Vec::new(), |announcement| announcement.endpoints)
+        self.announcement()
+            .map_or(Vec::new(), |announcement| announcement.endpoints)
     }
 }
 

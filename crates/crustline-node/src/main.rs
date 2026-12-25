@@ -591,6 +591,7 @@ fn reports(settings: &Settings) -> Reports {
             name: name.unwrap_or_default(),
             players: 0,
             max_players: settings.max_players,
+            ..Status::default()
         });
     };
     let query = Query {
@@ -630,6 +631,7 @@ fn announcement(settings: &Settings) -> Announcement {
         ],
         players: 0,
         max_players: settings.max_players,
+        compat: None,
     }
 }
 

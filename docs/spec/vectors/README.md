@@ -52,6 +52,7 @@ For CRUST-5.
 |---|---|
 | `player_keys` | Derivations of `seed` and `public_key` from `secret` and `server_id` (section 5) |
 | `attempts` | Signed messages (section 3). `expires` is a decimal string, because it can exceed the integers of JSON libraries. `node_attempt` and `player_attempt` are the encoded attempts. Both signatures are made with the deterministic algorithm of RFC 8032, and an implementation MUST reproduce them |
+| `game_attempts` | The same for a sign-in inside the connection of a game (section 7). `channel` follows from `binding` |
 | `node_keys` | Steps 1 to 3 of section 4. `known` are the records known before and `shown` those of the node, both in processing order. If `result` is `ok`, `key` is the key of the node, without the algorithm byte |
 
 ## Generating the files

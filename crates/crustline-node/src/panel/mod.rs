@@ -32,9 +32,9 @@ use tokio::net::TcpListener;
 use crate::accounts::Accounts;
 use crate::endpoint::Endpoint;
 use crate::hub_state::HubBoard;
-use crate::loopback::{bearer, local_host};
 use access::{Access, AccessFile};
 use config::{Config, Form, Refusal};
+use crustline_net::loopback::{bearer, local_host};
 use report::{BanView, Overview, PlayerView, Server};
 use updates::{Choice, Updates};
 

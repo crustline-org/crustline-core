@@ -5,14 +5,14 @@ The Crustline node and Hub are licensed under the [Apache License 2.0](LICENSE).
 | Part | License |
 |---|---|
 | **Node and Hub**, including the updater | Apache-2.0 |
-| **SDK** (`libcrustline` and language bindings) | MIT or Apache-2.0, at the recipient's choice |
+| **SDK** (the library [`crustline-sdk`](crates/crustline-sdk/README.md) and language bindings) | MIT or Apache-2.0, at the recipient's choice |
 | **Protocol specification and test vectors** | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with the [patent pledge](#patent-pledge) below |
 | **Conformance tests** | Apache-2.0 |
-| **Reference test game** | Apache-2.0 |
+| **Reference [test game](test-game/README.md)** | Apache-2.0 |
 | **Independent verifier, release tool and other tools** | Apache-2.0 |
 | **Documentation**, except the specification | Apache-2.0 |
 
-The [LICENSE](LICENSE) file contains the text of Apache-2.0. The MIT text will be added together with the SDK code. Files taken from other projects keep their own licenses, which are named next to them.
+The [LICENSE](LICENSE) file contains the text of Apache-2.0. The [MIT text](crates/crustline-sdk/LICENSE-MIT) is beside the code of the SDK. Files taken from other projects keep their own licenses, which are named next to them.
 
 ## Patent pledge
 

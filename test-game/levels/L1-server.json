@@ -1,0 +1,24 @@
+{
+  "engine": "org.example.arena",
+  "protocol": {
+    "name": "arena-token",
+    "min": 1,
+    "max": 2
+  },
+  "builds": [
+    "1.0"
+  ],
+  "component": {
+    "name": "arena-client",
+    "min": "1.0.0"
+  },
+  "capabilities": [
+    "chat"
+  ],
+  "adapter": {
+    "id": "org.example.arena-token",
+    "api": 1,
+    "min": "1.0.0",
+    "publisher": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+  }
+}

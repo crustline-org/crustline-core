@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use crustline_client::join::{Joined, Target, join};
 use crustline_core::announcement::{Endpoint as Address, Purpose, Transport};
+use crustline_core::compat::Descriptor;
+use crustline_core::join::{Attempt, Place, game_channel, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::identity::LocalIdentity;
@@ -231,6 +233,75 @@ async fn the_game_tells_its_status() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(answer["error"], "malformed");
     }
+}
+
+/// Signs in inside a connection of the game, as the player's program would.
+async fn sign_in_game(node: &Node, own: &[u8], servers: &[u8]) -> (StatusCode, Value) {
+    let client_nonce = [9; 32];
+    let hello = json!({
+        "client_nonce": hex::encode(client_nonce), "binding": hex::encode(servers)
+    });
+    let (status, challenge) = node.post("auth/begin", hello).await;
+    assert_eq!(status, StatusCode::OK, "{challenge}");
+    let bytes = |name: &str| hex::decode(challenge[name].as_str().unwrap()).unwrap();
+    let attempt = Attempt {
+        place: Place::Game,
+        network: NET,
+        server: node.id,
+        client_nonce,
+        server_nonce: bytes("server_nonce").try_into().unwrap(),
+        channel: game_channel(own),
+        expires: challenge["expires"].as_u64().unwrap(),
+    };
+    let key = player_key(&Entropy::new([1; 32]), node.id);
+    let proof = json!({
+        "server_nonce": challenge["server_nonce"],
+        "player": hex::encode(key.verifying_key().to_bytes()),
+        "signature": hex::encode(attempt.sign_as_player(&key)),
+        "nickname": "Alice",
+    });
+    node.post("auth/finish", proof).await
+}
+
+/// Part of test R9-7 of the architecture plan.
+#[tokio::test]
+async fn a_player_signs_in_only_on_the_same_connection_of_the_game() {
+    let node = Node::start(ALL).await;
+    let (status, welcome) = sign_in_game(&node, &[1; 32], &[1; 32]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&welcome["nickname"], &welcome["is_new"]),
+        (&json!("Alice"), &json!(true))
+    );
+    let (status, answer) = sign_in_game(&node, &[1; 32], &[2; 32]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(answer["error"], "unproven");
+
+    let player = hex::decode(welcome["player"].as_str().unwrap()).unwrap();
+    let ban = |player: &[u8; 32]| node.endpoint.ban(player, "spam", None, system_clock());
+    ban(&player.try_into().unwrap()).unwrap();
+    let (status, answer) = sign_in_game(&node, &[1; 32], &[1; 32]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(answer["error"], "banned");
+}
+
+#[tokio::test]
+async fn players_learn_what_the_server_needs() {
+    let node = Node::start(ALL).await;
+    let before = node.join(1, None).await.unwrap().compat;
+    assert_eq!(before, Descriptor::default());
+    let put = |compat: Value| {
+        let status = json!({ "players": 0, "max_players": 5, "compat": compat });
+        node.send(node.client.put(node.url("status")).json(&status))
+    };
+    let (status, answer) = put(json!({ "engine": "" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let protocol = json!({ "name": "wire", "min": 1, "max": 2 });
+    let (status, _) = put(json!({ "engine": "arena", "protocol": protocol })).await;
+    assert_eq!(status, StatusCode::OK);
+    let compat = node.join(1, None).await.unwrap().compat;
+    assert_eq!(compat.engine.as_deref(), Some("arena"));
+    assert_eq!(compat.protocol.unwrap().max, 2);
 }
 
 /// Test R7-8 of the architecture plan.

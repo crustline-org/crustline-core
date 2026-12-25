@@ -145,6 +145,7 @@ fn parse(answer: &[u8], encoding: &'static Encoding) -> Option<Status> {
         name: decode(name, encoding),
         players: u16::from_le_bytes(*players).into(),
         max_players: u16::from_le_bytes(*max_players).into(),
+        ..Status::default()
     })
 }
 

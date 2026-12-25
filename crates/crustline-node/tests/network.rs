@@ -150,6 +150,7 @@ impl RunningNode {
             name: announcement.name.clone(),
             players: announcement.players,
             max_players: announcement.max_players,
+            ..Status::default()
         });
         Self::reporting(identity, announcement, reports, hubs)
     }
@@ -204,6 +205,7 @@ fn announcement(name: &str) -> Announcement {
         endpoints: Vec::new(),
         players: 0,
         max_players: 8,
+        compat: None,
     }
 }
 
@@ -344,6 +346,7 @@ fn status(players: u64) -> Status {
         name: "one".into(),
         players,
         max_players: 50,
+        ..Status::default()
     }
 }
 
