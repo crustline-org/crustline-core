@@ -1,0 +1,93 @@
+# Builds the open.mp component and tries it with an official server.
+name: open.mp
+
+on:
+  pull_request:
+    paths: &paths
+      - adapters/open-mp/**
+      - crates/crustline-client/**
+      - crates/crustline-core/**
+      - crates/crustline-hub/**
+      - crates/crustline-net/**
+      - crates/crustline-node/**
+      - tools/experiments/**
+      - Cargo.lock
+      - .github/workflows/open-mp.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so that a new compiler release cannot fail an unrelated change.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  component:
+    name: Component for Linux
+    runs-on: ubuntu-latest
+    # The component needs the C library of the system that built it, or a newer
+    # one, so an older system is used.
+    container: ubuntu:22.04
+    steps:
+      - run: >
+          apt-get update && apt-get install --yes --no-install-recommends
+          ca-certificates cmake g++-multilib git ninja-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cmake -S adapters/open-mp -B build -G Ninja
+      - run: cmake --build build --target crustline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crustline-open-mp-linux-x86
+          path: |
+            build/crustline.so
+            adapters/open-mp/crustline.inc
+          if-no-files-found: error
+
+  linux:
+    name: Sign-in and bans on Linux
+    needs: component
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install --yes libc6:i386 libstdc++6:i386
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked -p crustline-node -p crustline-hub -p crustline-client
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crustline-open-mp-linux-x86
+          path: component
+      - run: python3 adapters/open-mp/tests/check.py target/debug component/build/crustline.so
+
+  windows:
+    name: Sign-in and bans on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cmake -S adapters/open-mp -B build -A Win32
+      - run: cmake --build build --config Release --target crustline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crustline-open-mp-windows-x86
+          path: |
+            build/Release/crustline.dll
+            adapters/open-mp/crustline.inc
+          if-no-files-found: error
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked -p crustline-node -p crustline-hub -p crustline-client
+      - run: python adapters/open-mp/tests/check.py target/debug build/Release/crustline.dll
