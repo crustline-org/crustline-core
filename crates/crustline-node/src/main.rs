@@ -497,8 +497,11 @@ fn announcement(settings: &Settings) -> Announcement {
     }
 }
 
+/// How many other Hubs the Hub of an installed node reads.
+const HUB_NEIGHBOURS: usize = 4;
+
 /// The Hub of an installed node. It synchronizes with the Hubs that the server
-/// is published to, and carries the updates that the owner trusts.
+/// is published to, finds more unless the server is private, and carries the updates that the owner trusts.
 fn hub_options(home: &Home, settings: &Settings) -> Result<service::Options> {
     let root = home.trusted_root();
     let mirrors = if root.exists() {
@@ -507,13 +510,24 @@ fn hub_options(home: &Home, settings: &Settings) -> Result<service::Options> {
     } else {
         Vec::new()
     };
+    let public_address = settings.hub_address().map(|address| {
+        HubAddress::from_parts(&address.host, address.port)
+            .with_context(|| format!("the Hub cannot be announced at {address}"))
+    });
     Ok(service::Options {
         identity: home.hub_identity(),
         database: home.hub_database(),
         listen: settings.hub.listen,
         plain_http: false,
         peers: settings.hubs.clone(),
-        games: Vec::new(),
+        // Connecting to strangers would show them the address of the machine.
+        neighbours: match settings.visibility {
+            Visibility::Public => HUB_NEIGHBOURS,
+            Visibility::Private => 0,
+        },
+        public_address: public_address.transpose()?,
+        allowed_networks: Vec::new(),
+        games: settings.hub.games.clone(),
         sync_interval: Duration::from_secs(60),
         mirrors,
         mirror_data: home.hub_mirror(),

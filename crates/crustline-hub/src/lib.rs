@@ -2,8 +2,11 @@
 //!
 //! A Hub is an untrusted cache. Clients verify every record themselves.
 
+mod announcer;
 pub mod client;
+mod discovery;
 pub mod http;
+mod neighbour;
 pub mod service;
 pub mod store;
 pub mod sync;

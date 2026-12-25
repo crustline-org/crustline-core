@@ -37,6 +37,15 @@ listen = "127.0.0.1:0"
 
 With `enabled = true` under `[hub]`, the node also runs a Hub. It listens on TCP 8443, synchronizes with the Hubs in `hubs`, and carries the updates that the owner trusts. It needs its own identity in `keys/hub.identity`. If the Hub fails, the game server is not affected.
 
+The Hub of a `public` server also [finds other Hubs](../crustline-hub/README.md#finding-other-hubs) and announces itself at the host of `address` with the port of `listen`. The Hub of a `private` server does neither. Two more settings are possible:
+
+```toml
+[hub]
+enabled = true
+public_address = "hub.example.org:8443" # if it differs from the address of the server
+games = ["org.example.game"]            # store only servers of these games
+```
+
 ## open.mp and SA-MP
 
 With `--query` the node asks the game server for its name, players and slots over the [query protocol](https://open.mp/docs/tutorials/QueryMechanism) of SA-MP, which open.mp also answers. Nothing has to be installed in the game server. Queries have to be allowed there, which is the default (`enable_query` in the `config.json` of open.mp).
