@@ -75,7 +75,7 @@ On Linux and Windows, run these as administrator. On Windows, the program is in 
 
 Updates are installed only when you ask for them.
 
-**Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Restart the service after a change. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
+**Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Most of them can also be changed in the panel, which applies them at once. After editing the file, restart the service. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
 
 **Messages** are shown by `journalctl -u crustline` on Linux and `docker logs crustline` in Docker. On Windows, they are in `data\crustd.log`.
 

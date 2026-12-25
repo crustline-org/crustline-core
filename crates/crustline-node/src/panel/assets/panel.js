@@ -39,7 +39,7 @@ async function api(path, { method = 'GET', body } = {}) {
   if (response.ok) return response.status === 204 ? null : response.json();
   const { error = `the node answered ${response.status}` } = await response.json().catch(() => ({}));
   if (response.status === 401) throw new SignedOut(error);
-  throw new Error(error);
+  throw Object.assign(new Error(error), { status: response.status });
 }
 
 // Formats
@@ -127,7 +127,7 @@ function pages(page, hasMore, open) {
 // Overview
 
 const HUB_STATES = {
-  waiting: ['', 'Contacting'],
+  waiting: ['', 'Waiting'],
   listed: ['good', 'Listed'],
   unreachable: ['notice', 'No answer'],
   not_listed: ['problem', 'Not listed'],
@@ -136,7 +136,7 @@ const HUB_STATES = {
 function hubRow(hub, now) {
   const [level, text] = HUB_STATES[hub.state];
   const notes = {
-    waiting: 'First attempt in progress.',
+    waiting: 'Has not answered for the first time yet.',
     listed: `Confirmed ${duration(now - hub.last_success)} ago.`,
     unreachable: `Still shows your server for ${duration(hub.listed_until - now)}. ${hub.reason}`,
     not_listed: hub.reason
@@ -166,6 +166,8 @@ const checkRow = (check) =>
   );
 
 function serverState(overview) {
+  if (overview.visibility === 'private') return ['', 'Private'];
+  if (overview.game_state === 'silent') return ['problem', 'Game does not answer'];
   const states = overview.hubs.map((hub) => hub.state);
   if (states.includes('listed')) return ['good', 'Listed'];
   if (states.includes('unreachable')) return ['notice', 'Hubs do not answer'];
@@ -192,7 +194,7 @@ function overviewPage(overview) {
           ? ofTotal(online, overview.max_players)
           : online,
       ),
-      stat('Hubs showing your server', ofTotal(listed, overview.hubs.length)),
+      stat('Hubs showing your server', overview.hubs.length ? ofTotal(listed, overview.hubs.length) : 'None'),
       stat('Players who signed in', number.format(overview.known_players)),
       stat('Active bans', number.format(overview.active_bans)),
     ),
@@ -203,7 +205,9 @@ function overviewPage(overview) {
         'section',
         { class: 'card block' },
         h('h2', {}, 'Hubs'),
-        h('ul', { class: 'rows' }, overview.hubs.map((hub) => hubRow(hub, overview.now))),
+        overview.hubs.length
+          ? h('ul', { class: 'rows' }, overview.hubs.map((hub) => hubRow(hub, overview.now)))
+          : h('p', { class: 'muted' }, 'The node publishes to no Hub.'),
       ),
       h(
         'section',
@@ -346,11 +350,16 @@ function nodePage(overview) {
             copyButton(overview.server_id, 'ServerID'),
           ),
         ),
-        detail('Name', h('span', { class: 'wrap-anywhere' }, overview.name)),
+        detail('Name', h('span', { class: 'wrap-anywhere' }, overview.name || 'Unknown until the game answers')),
         detail('Game', h('span', { class: 'mono wrap-anywhere' }, overview.game)),
         detail('Game address', address('game')),
         detail('Sign-in address', address('sign_in')),
-        detail('Visibility', 'Public. Anyone can see the server and its address.'),
+        detail(
+          'Visibility',
+          overview.visibility === 'public'
+            ? 'Public. Anyone can see the server and its address.'
+            : 'Private. No Hub is told about the server.',
+        ),
       ),
     ),
     h(
@@ -370,12 +379,178 @@ function nodePage(overview) {
   ];
 }
 
+// Settings
+
+let fieldCount = 0;
+
+function field(title, control, hint) {
+  control.id = `field-${++fieldCount}`;
+  return h(
+    'div',
+    {},
+    h('label', { for: control.id }, title),
+    control,
+    hint && h('p', { class: 'hint' }, hint),
+  );
+}
+
+function visibilityChoice(value, title, text, current) {
+  const input = h('input', { type: 'radio', name: 'visibility', value, checked: value === current });
+  return h('label', { class: 'choice' }, input, h('span', {}, h('strong', {}, title), ` ${text}`));
+}
+
+/** The usual code pages of SA-MP servers, and the current one if it is another. */
+function encodingChoice(current) {
+  const encodings = {
+    'windows-1252': 'Western European',
+    'windows-1251': 'Cyrillic',
+    'windows-1250': 'Central European',
+    'windows-1254': 'Turkish',
+  };
+  if (!(current in encodings)) encodings[current] = current;
+  const options = Object.entries(encodings).map(([value, title]) =>
+    h('option', { value, selected: value === current }, title),
+  );
+  return h('select', { name: 'query_encoding' }, options);
+}
+
+async function settingsPage() {
+  let settings;
+  try {
+    settings = await api('settings');
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    const text = 'This node was started with command line options. Change them there.';
+    return [
+      head('Settings', 'Only an installed node keeps its settings in a file.'),
+      empty('Nothing to change here', text),
+    ];
+  }
+  const text = (name, attributes) =>
+    h('input', { name, value: settings[name], autocomplete: 'off', ...attributes });
+  const hubs = h('textarea', { name: 'hubs', rows: 5, wrap: 'off', class: 'mono', spellcheck: 'false' });
+  hubs.value = settings.hubs.join('\n');
+  const warning = h(
+    'p',
+    { class: 'warning', hidden: true },
+    'Once published, the address of your server stays known, even if you make it private again.',
+  );
+  const error = h('p', { class: 'field-error', role: 'alert' });
+  const button = h('button', { class: 'btn btn-primary' }, 'Save and restart node');
+  const form = h(
+    'form',
+    {
+      class: 'card settings',
+      onchange: () => {
+        const isNew = settings.visibility === 'private';
+        warning.hidden = !(isNew && form.elements.visibility.value === 'public');
+      },
+      onsubmit: (event) => {
+        event.preventDefault();
+        saveSettings(form, settings, { error, button });
+      },
+    },
+    field(
+      'Server name',
+      text('name', { maxlength: 64 }),
+      'Leave it empty for the name that the game gives, if the node asks the game.',
+    ),
+    h(
+      'div',
+      { class: 'pair' },
+      field('Game', text('game', { required: true, maxlength: 64 }), 'Such as org.example.game.'),
+      field(
+        'Player slots',
+        text('max_players', { type: 'number', min: 0, max: 100000, required: true }),
+        'Used only if the node cannot ask the game.',
+      ),
+      field(
+        'Query address',
+        text('query_address', { placeholder: '127.0.0.1:7777' }),
+        'For open.mp and SA-MP: where the node asks for the name and the players.',
+      ),
+      field(
+        'Encoding of the name',
+        encodingChoice(settings.query_encoding),
+        'If letters look wrong, choose the one of your game server.',
+      ),
+      field(
+        'Game address',
+        text('address', { required: true }),
+        'Public address and UDP port of the game.',
+      ),
+      field(
+        'Sign-in address',
+        text('sign_in_address'),
+        'Only if it is not on the host of the game address.',
+      ),
+    ),
+    h(
+      'fieldset',
+      {},
+      h('legend', {}, 'Visibility'),
+      visibilityChoice(
+        'public',
+        'Public.',
+        'Hubs show the server and its address to everybody.',
+        settings.visibility,
+      ),
+      visibilityChoice('private', 'Private.', 'No Hub is told anything.', settings.visibility),
+      warning,
+    ),
+    field('Hubs', hubs, 'One address per line, such as https://hub.example:8443#HUBID.'),
+    error,
+    button,
+  );
+  const about =
+    'The node restarts to apply them. Your game keeps running, but nobody can sign in for a moment.';
+  return [head('Settings', about), form];
+}
+
+async function saveSettings(form, { revision }, { error, button }) {
+  const values = Object.fromEntries(new FormData(form));
+  const body = {
+    ...values,
+    revision,
+    max_players: Number(values.max_players),
+    hubs: values.hubs.split('\n'),
+  };
+  error.textContent = '';
+  button.disabled = true;
+  try {
+    const { started } = await api('overview');
+    await api('settings', { method: 'PUT', body });
+    toast('Saved. The node is restarting.');
+    await waitForRestart(started);
+    toast('The node runs with the new settings');
+    if (route() === '#/settings') await show();
+  } catch (problem) {
+    if (problem instanceof SignedOut) askForCode();
+    else error.textContent = problem.message;
+  }
+  button.disabled = false;
+}
+
+/** Until the node answers that it started later than before. */
+async function waitForRestart(started) {
+  for (let attempts = 0; attempts < 60; attempts++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const overview = await api('overview').catch((error) => {
+      if (error instanceof SignedOut) throw error;
+      return null;
+    });
+    if (overview && overview.started !== started) return;
+  }
+  throw new Error('The settings are saved, but the node has not come back. Its log says why.');
+}
+
 // Navigation
 
 const PAGES = {
   '#/': { title: 'Overview', render: (_, overview) => overviewPage(overview), isLive: true },
   '#/players': { title: 'Players', render: playersPage },
   '#/bans': { title: 'Bans', render: bansPage },
+  '#/settings': { title: 'Settings', render: settingsPage },
   '#/node': { title: 'Node', render: (_, overview) => nodePage(overview) },
 };
 
@@ -400,10 +575,11 @@ async function show(page = 0) {
 
 function drawFrame(overview) {
   const [level, text] = serverState(overview);
-  byId('server-name').textContent = overview.name;
+  const name = overview.name || 'Unnamed server';
+  byId('server-name').textContent = name;
   byId('server-state').textContent = text;
   byId('server-state').className = `pill ${level}`;
-  document.title = `${PAGES[route()].title} · ${overview.name}`;
+  document.title = `${PAGES[route()].title} · ${name}`;
   for (const link of document.querySelectorAll('.side a')) {
     if (link.hash === route()) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');

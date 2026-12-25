@@ -4,10 +4,12 @@
 //! link that `crustd panel` prints. It never shows or accepts secret keys.
 //!
 //! - [`access`] decides who is the owner.
+//! - [`config`] changes the settings.
 //! - [`report`] describes the state of the node.
 
 pub mod access;
 mod assets;
+pub mod config;
 pub mod report;
 
 use std::net::{IpAddr, SocketAddr};
@@ -29,6 +31,7 @@ use crate::accounts::Accounts;
 use crate::endpoint::Endpoint;
 use crate::hub_state::HubBoard;
 use access::{Access, AccessFile};
+use config::{Config, Form, Refusal};
 use report::{BanView, Overview, PlayerView, Server};
 
 const MAX_BODY: usize = 4096;
@@ -44,7 +47,8 @@ pub struct Panel {
     server: Server,
     hubs: Arc<HubBoard>,
     endpoint: Arc<Endpoint>,
-    access: Access,
+    access: Arc<Access>,
+    config: Option<Config>,
     clock: Clock,
     started: u64,
 }
@@ -54,16 +58,26 @@ impl Panel {
         server: Server,
         hubs: Arc<HubBoard>,
         endpoint: Arc<Endpoint>,
+        access: Arc<Access>,
         clock: impl Fn() -> u64 + Send + Sync + 'static,
-    ) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self {
+    ) -> Self {
+        Self {
             server,
             hubs,
             endpoint,
-            access: Access::new()?,
+            access,
+            config: None,
             started: clock(),
             clock: Box::new(clock),
-        }))
+        }
+    }
+
+    /// Lets the owner change the settings.
+    pub fn with_config(self, config: Config) -> Self {
+        Self {
+            config: Some(config),
+            ..self
+        }
     }
 
     /// A new one-time link for the owner.
@@ -72,16 +86,25 @@ impl Panel {
         Ok(access::link(address, &code))
     }
 
-    /// Serves the panel until the returned future is dropped. As long as
-    /// `file` exists, `crustd panel` can ask for links.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener, file: &Path) -> Result<()> {
+    /// Serves the panel until `stop` completes. As long as `file` exists,
+    /// `crustd panel` can ask for links.
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        file: &Path,
+        stop: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<()> {
         let address = listener.local_addr()?;
         ensure!(
             address.ip().is_loopback(),
             "the panel is available only within this machine"
         );
         let _file = AccessFile::create(file, address, self.access.secret())?;
-        axum::serve(listener, self.router()).await?;
+        // Browsers keep connections open. Without this, they would continue to
+        // show the state of a node that has stopped.
+        axum::serve(listener, self.router())
+            .with_graceful_shutdown(stop)
+            .await?;
         Ok(())
     }
 
@@ -91,6 +114,7 @@ impl Panel {
             .route("/api/players", get(players))
             .route("/api/bans", get(bans).post(ban))
             .route("/api/bans/{player}", delete(lift_ban))
+            .route("/api/settings", get(settings).put(change_settings))
             .route("/api/session", delete(sign_out))
             .route_layer(from_fn_with_state(self.clone(), require_session));
         Router::new()
@@ -128,27 +152,32 @@ async fn blocking<T: Send + 'static>(
 
 enum Failure {
     SignedOut,
-    Invalid(&'static str),
+    Invalid(String),
     Unknown(&'static str),
+    Outdated,
     Internal(anyhow::Error),
 }
 
 #[derive(Serialize)]
 struct Explanation {
-    error: &'static str,
+    error: String,
 }
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         let (status, error) = match self {
-            Self::SignedOut => (StatusCode::UNAUTHORIZED, "sign in with a new link"),
+            Self::SignedOut => (StatusCode::UNAUTHORIZED, "sign in with a new link".into()),
             Self::Invalid(error) => (StatusCode::BAD_REQUEST, error),
-            Self::Unknown(error) => (StatusCode::NOT_FOUND, error),
+            Self::Unknown(error) => (StatusCode::NOT_FOUND, error.into()),
+            Self::Outdated => (
+                StatusCode::CONFLICT,
+                "The settings have changed since you opened this page. Reload it.".into(),
+            ),
             Self::Internal(error) => {
                 eprintln!("the panel failed: {error:#}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "the node failed; its log says why",
+                    "the node failed; its log says why".into(),
                 )
             }
         };
@@ -158,7 +187,7 @@ impl IntoResponse for Failure {
 
 impl From<JsonRejection> for Failure {
     fn from(_: JsonRejection) -> Self {
-        Self::Invalid("the request is malformed")
+        Self::Invalid("the request is malformed".into())
     }
 }
 
@@ -355,11 +384,13 @@ async fn ban(
     let reason = reason.trim().to_owned();
     if reason.chars().count() > MAX_REASON || reason.chars().any(char::is_control) {
         return Err(Failure::Invalid(
-            "the reason must be one line of at most 200 characters",
+            "the reason must be one line of at most 200 characters".into(),
         ));
     }
     if days.is_some_and(|days| !(1..=MAX_DAYS).contains(&days)) {
-        return Err(Failure::Invalid("a ban lasts between 1 and 3650 days"));
+        return Err(Failure::Invalid(
+            "a ban lasts between 1 and 3650 days".into(),
+        ));
     }
     let now = (panel.clock)();
     let expires = days.map(|days| now + days * DAY);
@@ -384,9 +415,40 @@ async fn lift_ban(
     }
 }
 
+const NOT_INSTALLED: Failure =
+    Failure::Unknown("this node was started with options, so there is no settings file");
+
+async fn settings(State(panel): State<Arc<Panel>>) -> Result<Json<Form>, Failure> {
+    let task = move || panel.config.as_ref().map(Config::read).transpose();
+    blocking(task).await?.map(Json).ok_or(NOT_INSTALLED)
+}
+
+/// Answers first and restarts the node afterwards.
+async fn change_settings(
+    State(panel): State<Arc<Panel>>,
+    body: Result<Json<Form>, JsonRejection>,
+) -> Result<StatusCode, Failure> {
+    let Json(form) = body?;
+    let task = move || {
+        let Some(config) = &panel.config else {
+            return Ok(Err(NOT_INSTALLED));
+        };
+        match config.write(&form) {
+            Ok(()) => {
+                config.changed.notify_one();
+                Ok(Ok(StatusCode::NO_CONTENT))
+            }
+            Err(Refusal::Invalid(reason)) => Ok(Err(Failure::Invalid(reason))),
+            Err(Refusal::Outdated) => Ok(Err(Failure::Outdated)),
+            Err(Refusal::Internal(error)) => Err(error),
+        }
+    };
+    blocking(task).await?
+}
+
 fn parse_player(text: &str) -> Result<[u8; 32], Failure> {
     let mut player = [0; 32];
     hex::decode_to_slice(text, &mut player)
-        .map_err(|_| Failure::Invalid("this is not the key of a player"))?;
+        .map_err(|_| Failure::Invalid("this is not the key of a player".into()))?;
     Ok(player)
 }
