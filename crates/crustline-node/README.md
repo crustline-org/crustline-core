@@ -13,6 +13,26 @@ crustd run --hub 'https://127.0.0.1:8443#<HubID>' --hub 'https://127.0.0.1:8444#
 
 `init` creates the identity and shows its recovery phrase once. The phrase is not stored. The file `server.identity` contains only a working key, so it has to be kept private but does not have to be backed up.
 
+## Settings of an installed node
+
+`crustd run --home DIRECTORY` reads everything from the directory of an [installed node](src/home.rs). The owner edits `config/crustd.toml`:
+
+```toml
+name = "My server"
+game = "org.example.game"
+address = "192.0.2.7:27015"
+max_players = 50
+visibility = "public"
+hubs = ["https://192.0.2.1:8443#<HubID>"]
+
+[hub]
+enabled = false
+```
+
+`visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself.
+
+With `enabled = true` under `[hub]`, the node also runs a Hub. It listens on TCP 8443, synchronizes with the Hubs in `hubs`, and carries the updates that the owner trusts. It needs its own identity in `keys/hub.identity`. If the Hub fails, the game server is not affected.
+
 ## Sign-in
 
 Players connect to the port given with `--listen` (TCP 7443 by default) over TLS 1.3 and HTTP/2. The certificate is self-signed and new after each start. It needs no authority, because the node signs a statement with its working key that the certificate is its own. The player then signs the same statement with a key that only this server sees, so a sign-in cannot be repeated or passed on to another server.

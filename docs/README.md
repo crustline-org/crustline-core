@@ -9,6 +9,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Architecture](architecture.md) | How the network is designed, who trusts whom, and what the design cannot do |
 | [Architecture plan](plan/README.md) | Every design decision with its reasons, tests and open questions |
 | [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
+| [Install a node](installation.md) | How a server owner will install and run a node, for now only in tests |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
 | [Specification index](spec/README.md) | Which protocol documents are planned |
 | [Glossary](glossary.md) | What the project's terms mean |
@@ -20,7 +21,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | Document | Expected |
 |---|---|
 | Protocol specification, CRUST-1 to CRUST-10 | Stage P0 |
-| Installation and operator guides | With the MVP |
+| Guide for Hub operators | With the MVP |
 | Integration guide for game servers and engines | With the MVP |
 
 ## Layout
@@ -31,6 +32,7 @@ docs/
 ├── architecture.md   overview of the design
 ├── technology.md     technology choices and their reasons
 ├── roadmap.md        stages and what each one proves
+├── installation.md   guide for owners of game servers
 ├── glossary.md       terms
 ├── plan/             the full architecture plan, one file per section
 └── spec/

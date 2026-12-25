@@ -94,6 +94,14 @@ impl HubAddress {
             ..self
         }
     }
+
+    /// The address as it is entered, with the HubID if it is known.
+    pub fn to_full_text(&self) -> String {
+        match self.id {
+            Some(id) => format!("{self}#{}", hex::encode(id.0)),
+            None => self.to_string(),
+        }
+    }
 }
 
 /// Without the HubID.

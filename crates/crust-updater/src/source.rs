@@ -46,6 +46,11 @@ impl From<reqwest::Error> for FetchError {
     }
 }
 
+/// Fails on a system that knows no certificate authorities.
+fn client() -> reqwest::Result<Client> {
+    Client::builder().redirect(redirect::Policy::none()).build()
+}
+
 /// A server that offers a repository directory: `metadata/` and `targets/`.
 #[derive(Clone, Debug)]
 pub struct Source {
@@ -58,37 +63,36 @@ pub struct Source {
 impl Source {
     /// A source that keeps both directories under one address.
     pub fn new(base: &Url) -> Result<Self, FetchError> {
+        Self::with_client(base, client()?)
+    }
+
+    /// Uses a client that the caller has prepared, for example for a server
+    /// without a certificate from an authority.
+    pub fn with_client(base: &Url, client: Client) -> Result<Self, FetchError> {
         let base = as_directory(base);
         let join = |name| {
             base.join(name)
                 .map_err(|error| FetchError::Http(error.to_string()))
         };
-        Self::with_urls(&join("metadata/")?, &join("targets/")?)
+        Self::from_parts(&join("metadata/")?, &join("targets/")?, client)
     }
 
     pub fn with_urls(metadata: &Url, targets: &Url) -> Result<Self, FetchError> {
+        Self::from_parts(metadata, targets, client()?)
+    }
+
+    fn from_parts(metadata: &Url, targets: &Url, client: Client) -> Result<Self, FetchError> {
         for url in [metadata, targets] {
             if url.cannot_be_a_base() || !matches!(url.scheme(), "http" | "https") {
                 return Err(FetchError::Http(format!("unsupported address {url}")));
             }
         }
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .build()?;
         Ok(Self {
             metadata: as_directory(metadata),
             targets: as_directory(targets),
             client,
             stall_timeout: DEFAULT_STALL_TIMEOUT,
         })
-    }
-
-    /// Uses a client that the caller has prepared, for example for a server
-    /// without a certificate from an authority.
-    #[must_use]
-    pub fn client(mut self, client: Client) -> Self {
-        self.client = client;
-        self
     }
 
     /// Gives up when the source sends nothing for this long.

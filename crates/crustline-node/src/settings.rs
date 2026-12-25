@@ -1,0 +1,236 @@
+//! The settings file of an installed node.
+//!
+//! ```toml
+//! name = "My server"
+//! game = "org.example.game"
+//! address = "192.0.2.7:27015"
+//! max_players = 50
+//! visibility = "public"
+//! hubs = ["https://192.0.2.1:8443#<HubID>"]
+//!
+//! [hub]
+//! enabled = false
+//! ```
+
+use std::fmt;
+use std::fs;
+use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::str::FromStr;
+
+use anyhow::{Context, Result, ensure};
+use crustline_net::hub::HubAddress;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use tempfile::NamedTempFile;
+
+/// The port for players who sign in.
+pub const SIGN_IN_PORT: u16 = 7443;
+/// The port of a Hub.
+pub const HUB_PORT: u16 = 8443;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Name of the server, for people.
+    pub name: String,
+    /// Identifier of the game, such as `org.example.game`.
+    pub game: String,
+    /// Public address of the game server (UDP).
+    pub address: HostPort,
+    #[serde(default)]
+    pub max_players: u64,
+    /// There is no default, because publishing an address cannot be undone.
+    pub visibility: Visibility,
+    #[serde(default, with = "hub_addresses")]
+    pub hubs: Vec<HubAddress>,
+    /// Where to listen for players who sign in (TCP).
+    #[serde(default = "sign_in_listen")]
+    pub listen: SocketAddr,
+    /// Public address for the sign-in, if it is not the host of `address` with
+    /// the port of `listen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_address: Option<HostPort>,
+    #[serde(default)]
+    pub hub: HubSettings,
+    /// What this version does not know. A newer version may have written it, so
+    /// it is kept when the file is saved.
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visibility {
+    /// The Hubs are told the address of the server, and everybody can see it.
+    Public,
+    /// No Hub is told anything.
+    Private,
+}
+
+/// A Hub that runs inside the node. It is off unless the owner turns it on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubSettings {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+}
+
+impl Default for HubSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: (Ipv4Addr::UNSPECIFIED, HUB_PORT).into(),
+        }
+    }
+}
+
+pub fn sign_in_listen() -> SocketAddr {
+    (Ipv4Addr::UNSPECIFIED, SIGN_IN_PORT).into()
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("cannot read the settings {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("{} has a mistake", path.display()))
+    }
+
+    /// Replaces the file in one step. Comments in it are lost.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(self)?;
+        let directory = path.parent().context("the settings need a directory")?;
+        let mut file = NamedTempFile::new_in(directory)
+            .with_context(|| format!("cannot write to {}", directory.display()))?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    /// Where players sign in.
+    pub fn sign_in_address(&self) -> HostPort {
+        let default = || HostPort {
+            host: self.address.host.clone(),
+            port: self.listen.port(),
+        };
+        self.sign_in_address.clone().unwrap_or_else(default)
+    }
+}
+
+/// An address such as `192.0.2.7:27015` or `[2001:db8::1]:27015`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPort {
+    pub host: String,
+    pub port: u16,
+}
+
+impl FromStr for HostPort {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let (host, port) = text.rsplit_once(':').context("expected HOST:PORT")?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let port = port.parse().context("the port is not a number")?;
+        ensure!(!host.is_empty() && port != 0, "expected HOST:PORT");
+        Ok(Self {
+            host: host.to_owned(),
+            port,
+        })
+    }
+}
+
+impl fmt::Display for HostPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+impl Serialize for HostPort {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for HostPort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse()
+            .map_err(|error| de::Error::custom(format!("{text:?}: {error}")))
+    }
+}
+
+/// Hub addresses with their HubIDs.
+pub mod hub_addresses {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(hubs: &[HubAddress], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(hubs.iter().map(HubAddress::to_full_text))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<HubAddress>, D::Error> {
+        let parse = |text: String| {
+            text.parse()
+                .map_err(|error| de::Error::custom(format!("{text:?}: {error}")))
+        };
+        let texts = Vec::<String>::deserialize(deserializer)?;
+        texts.into_iter().map(parse).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+        name = "Test"
+        game = "org.example.game"
+        address = "192.0.2.7:27015"
+        visibility = "private"
+    "#;
+
+    #[test]
+    fn the_hub_is_off_by_default() {
+        let settings: Settings = toml::from_str(MINIMAL).unwrap();
+        assert!(!settings.hub.enabled);
+        assert_eq!(settings.listen.port(), SIGN_IN_PORT);
+        assert_eq!(settings.sign_in_address().to_string(), "192.0.2.7:7443");
+    }
+
+    #[test]
+    fn the_visibility_has_to_be_chosen() {
+        let text = MINIMAL.replace("visibility", "visible");
+        let error = toml::from_str::<Settings>(&text).unwrap_err();
+        assert!(error.to_string().contains("visibility"), "{error}");
+    }
+
+    #[test]
+    fn saving_keeps_everything() {
+        let hub = format!("https://192.0.2.1:8443#{}", "ab".repeat(32));
+        let text =
+            format!("hubs = [\"{hub}\"]\n{MINIMAL}\n[hub]\nenabled = true\n[later]\nanswer = 42\n");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("crustd.toml");
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.hubs[0].to_full_text(), hub);
+        assert_eq!(loaded.unknown["later"]["answer"].as_integer(), Some(42));
+    }
+
+    #[test]
+    fn addresses_are_written_as_they_are_read() {
+        for text in ["192.0.2.7:1", "example.org:65535", "[2001:db8::1]:27015"] {
+            assert_eq!(text.parse::<HostPort>().unwrap().to_string(), text);
+        }
+        for text in ["192.0.2.7", ":1", "example.org:0", "example.org:x"] {
+            assert!(text.parse::<HostPort>().is_err(), "{text}");
+        }
+    }
+}

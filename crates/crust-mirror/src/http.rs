@@ -124,8 +124,9 @@ impl Mirror {
             for id in self.repositories.keys() {
                 let result = async {
                     let client = hub.connect().await?;
-                    let source = Source::new(&hub.url(&format!("mirror/{id}/"))?)?;
-                    self.pull_from(&id.parse()?, source.client(client)).await
+                    let base = hub.url(&format!("mirror/{id}/"))?;
+                    let source = Source::with_client(&base, client)?;
+                    self.pull_from(&id.parse()?, source).await
                 };
                 // A Hub need not carry the same repositories, so a failure that
                 // repeats is reported once.
