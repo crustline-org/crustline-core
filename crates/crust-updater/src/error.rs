@@ -51,6 +51,15 @@ pub enum Error {
         attempts: Vec<(Address, String)>,
     },
 
+    #[error("version {0} is still on trial")]
+    OnTrial(Version),
+
+    #[error("no earlier version is left to go back to")]
+    NoPrevious,
+
+    #[error("the service: {0}")]
+    Service(String),
+
     #[error("{0} is damaged")]
     DamagedState(PathBuf),
 

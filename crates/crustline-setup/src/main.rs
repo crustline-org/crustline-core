@@ -6,6 +6,7 @@ mod node;
 mod owner;
 mod prompt;
 mod service;
+mod updates;
 
 use std::io::{IsTerminal, stdin, stdout};
 use std::path::PathBuf;
@@ -58,6 +59,12 @@ enum Command {
         /// Install this version instead of the newest
         #[arg(long)]
         version: Option<Version>,
+        /// Go back to the version before the present one
+        #[arg(long, conflicts_with_all = ["check", "version"])]
+        previous: bool,
+        /// Do what the settings allow. The system calls this regularly
+        #[arg(long, hide = true, conflicts_with_all = ["check", "version", "previous"])]
+        scheduled: bool,
     },
     /// Turn a Hub inside the node on or off. It is off by default
     Hub {
@@ -147,6 +154,10 @@ fn run(options: Options) -> Result<()> {
         Command::Status => node.status(),
         Command::Panel => launch::show_panel_link(&node.home, node.fixed.as_deref()),
         Command::Update { check: true, .. } => node.check(),
+        Command::Update { previous: true, .. } => node.go_back(),
+        Command::Update {
+            scheduled: true, ..
+        } => node.update_as_agreed(),
         Command::Update { version, .. } => node.update(version.as_ref()),
         Command::Hub { state, phrase_to } => {
             let enable = matches!(state, Switch::On);

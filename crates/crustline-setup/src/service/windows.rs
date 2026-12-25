@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use crustline_node::home::Home;
 use fs_err as fs;
 use windows_service::service::{
-    Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl,
+    Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl, ServiceExitCode,
     ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState,
     ServiceType,
 };
@@ -23,6 +23,8 @@ pub const NAME: &str = "Crustline";
 /// An account that Windows makes for this service alone.
 const ACCOUNT: &str = r"NT SERVICE\Crustline";
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Crustline";
+/// The task that looks for updates, installs them, and watches how they do.
+const TASK: &str = "Crustline update";
 const PATIENCE: Duration = Duration::from_secs(30);
 /// `ERROR_SERVICE_DOES_NOT_EXIST`
 const DOES_NOT_EXIST: i32 = 1060;
@@ -117,6 +119,20 @@ pub fn secure(home: &Home) -> Result<()> {
     for name in ["boot", "releases", "state", "trust"] {
         fs::create_dir_all(home.path().join(name))?;
     }
+    // What is outside `writable` runs with all rights when it is updated. In a
+    // directory such as C:\Crustline, other users could otherwise replace it.
+    let root = home.path().to_str().context("the directory is not text")?;
+    call(
+        "icacls",
+        &[
+            root,
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-32-545:(OI)(CI)RX",
+        ],
+    )?;
     for directory in home.writable() {
         let directory = directory.to_str().context("the directory is not text")?;
         // System and administrators by number, because their names are translated.
@@ -172,15 +188,95 @@ pub fn state() -> Result<State> {
     let Some(service) = open(ServiceAccess::QUERY_STATUS)? else {
         return Ok(State::NotInstalled);
     };
-    Ok(match service.query_status()?.current_state {
+    let status = service.query_status()?;
+    Ok(match status.current_state {
         ServiceState::Running => State::Running,
+        // After a failure, Windows starts it again.
+        ServiceState::Stopped if is_failure(&status.exit_code) => State::Changing,
         ServiceState::Stopped => State::Stopped,
         _ => State::Changing,
     })
 }
 
+fn is_failure(code: &ServiceExitCode) -> bool {
+    /// `ERROR_SERVICE_NEVER_STARTED`
+    const NEVER_STARTED: u32 = 1077;
+    !matches!(code, ServiceExitCode::Win32(0 | NEVER_STARTED))
+}
+
+/// Starts looking for updates, now and from then on.
+pub fn register_updates(home: &Home) -> Result<()> {
+    let escape = |text: String| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    // The settings that differ from the defaults: it also runs on battery, after
+    // a missed start, and for as long as a trial takes.
+    let task = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Installs updates of the Crustline node as its owner has chosen.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger><Delay>PT1M</Delay></BootTrigger>
+    <TimeTrigger>
+      <Repetition><Interval>PT30M</Interval></Repetition>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <RandomDelay>PT5M</RandomDelay>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="System">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="System">
+    <Exec>
+      <Command>{program}</Command>
+      <Arguments>--root "{root}" update --scheduled</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        program = escape(program_in(home).display().to_string()),
+        root = escape(home.path().display().to_string()),
+    );
+    let file = home.path().join("state/update-task.xml");
+    let mut content = vec![0xff, 0xfe];
+    content.extend(task.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(&file, content)?;
+    let path = file.to_str().context("the directory is not text")?;
+    call("schtasks", &["/create", "/tn", TASK, "/xml", path, "/f"])?;
+    fs::remove_file(file)?;
+    start_update()
+}
+
+/// Looks for updates now, or goes on with one that is not finished.
+pub fn start_update() -> Result<()> {
+    call("schtasks", &["/run", "/tn", TASK]).map(drop)
+}
+
+/// Interrupts an update. It goes on with the next start.
+pub fn stop_update() -> Result<()> {
+    // Fails if there is none.
+    let _ = call("schtasks", &["/end", "/tn", TASK]);
+    Ok(())
+}
+
 /// Removes the service, but no files of the installation.
 pub fn unregister(_: &Home) -> Result<()> {
+    stop_update()?;
+    let _ = call("schtasks", &["/delete", "/tn", TASK, "/f"]);
     stop()?;
     if let Some(service) = open(ServiceAccess::DELETE)? {
         service.delete()?;

@@ -109,6 +109,11 @@ impl Form {
                 address: parse_address("The query address", text)?,
                 encoding: parse_encoding(&self.query_encoding)
                     .map_err(|_| "The encoding is unknown.")?,
+                unknown: settings
+                    .query
+                    .as_ref()
+                    .map(|query| query.unknown.clone())
+                    .unwrap_or_default(),
             }),
         };
         let name = self.name.trim();

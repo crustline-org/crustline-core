@@ -16,6 +16,8 @@
 //! listen = "127.0.0.1:0"
 //! ```
 //!
+//! `[update]` says when updates are installed, see [`crate::updates`].
+//!
 //! For an SA-MP or open.mp server, this replaces `name` and `max_players`:
 //!
 //! ```toml
@@ -36,6 +38,8 @@ use crustline_net::hub::HubAddress;
 use encoding_rs::Encoding;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tempfile::NamedTempFile;
+
+use crate::updates::UpdateSettings;
 
 /// The port for players who sign in.
 pub const SIGN_IN_PORT: u16 = 7443;
@@ -71,8 +75,12 @@ pub struct Settings {
     pub hub: HubSettings,
     #[serde(default)]
     pub panel: PanelSettings,
-    /// What this version does not know. A newer version may have written it, so
-    /// it is kept when the file is saved.
+    /// Not there until the owner has chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateSettings>,
+    /// What this version does not know. A newer version may have written it before
+    /// the node went back to this one, so it is accepted here and in every table,
+    /// and kept when the file is saved.
     #[serde(flatten)]
     pub unknown: toml::Table,
 }
@@ -88,13 +96,15 @@ pub enum Visibility {
 
 /// For servers that answer the SA-MP query protocol.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct QuerySettings {
     /// Where the game server answers this machine (UDP).
     pub address: HostPort,
     /// Encoding of a name that is not UTF-8.
     #[serde(default = "default_encoding", with = "encoding_name")]
     pub encoding: &'static Encoding,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
 }
 
 pub fn default_encoding() -> &'static Encoding {
@@ -124,11 +134,14 @@ mod encoding_name {
 }
 
 /// A Hub that runs inside the node. It is off unless the owner turns it on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HubSettings {
     pub enabled: bool,
     pub listen: SocketAddr,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
 }
 
 impl Default for HubSettings {
@@ -136,17 +149,21 @@ impl Default for HubSettings {
         Self {
             enabled: false,
             listen: (Ipv4Addr::UNSPECIFIED, HUB_PORT).into(),
+            unknown: toml::Table::new(),
         }
     }
 }
 
 /// The web page for the owner.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PanelSettings {
     pub enabled: bool,
     /// Only addresses of this machine are possible. Port 0 is a random one.
     pub listen: SocketAddr,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
 }
 
 impl Default for PanelSettings {
@@ -154,6 +171,7 @@ impl Default for PanelSettings {
         Self {
             enabled: true,
             listen: (Ipv4Addr::LOCALHOST, 0).into(),
+            unknown: toml::Table::new(),
         }
     }
 }
@@ -186,6 +204,22 @@ impl Settings {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
+    }
+
+    /// The names of all settings that this version does not know.
+    pub fn unknown_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.unknown.keys().cloned().collect();
+        let tables = [
+            ("query", self.query.as_ref().map(|query| &query.unknown)),
+            ("hub", Some(&self.hub.unknown)),
+            ("panel", Some(&self.panel.unknown)),
+            ("update", self.update.as_ref().map(|update| &update.unknown)),
+        ];
+        for (table, unknown) in tables {
+            let unknown = unknown.into_iter().flat_map(toml::Table::keys);
+            names.extend(unknown.map(|name| format!("{table}.{name}")));
+        }
+        names
     }
 
     /// Where players sign in.
@@ -314,8 +348,9 @@ mod tests {
     #[test]
     fn saving_keeps_everything() {
         let hub = format!("https://192.0.2.1:8443#{}", "ab".repeat(32));
-        let text =
-            format!("hubs = [\"{hub}\"]\n{MINIMAL}\n[hub]\nenabled = true\n[later]\nanswer = 42\n");
+        let text = format!(
+            "hubs = [\"{hub}\"]\n{MINIMAL}\n[hub]\nenabled = true\ncolor = 1\n[later]\nanswer = 42\n"
+        );
         let settings: Settings = toml::from_str(&text).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("crustd.toml");
@@ -324,6 +359,7 @@ mod tests {
         assert_eq!(loaded, settings);
         assert_eq!(loaded.hubs[0].to_full_text(), hub);
         assert_eq!(loaded.unknown["later"]["answer"].as_integer(), Some(42));
+        assert_eq!(loaded.unknown_names(), ["later", "hub.color"]);
     }
 
     #[test]

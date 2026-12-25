@@ -117,6 +117,10 @@ def interactive_install(work):
     answer("How many players fit on it: ", "50")
     answer("Number: ", "3")  # not one of the options
     answer("Number: ", "1")  # public
+    answer("Number: ", "1")  # updates by themselves
+    answer("Number: ", "1")  # critical ones at once
+    answer("Number: ", "2")  # mandatory ones in the window
+    answer("Number: ", "1")  # although the node does not see the players
     answer("Number: ", "1")  # a new server
     read_until("Recovery phrase:")
     start = position
@@ -178,6 +182,82 @@ def crash():
     return lambda: process() and process() != old
 
 
+def publish(work, version):
+    shutil.rmtree(work / "site/updates")
+    shutil.copytree(work / "releases" / version, work / "site/updates")
+
+
+def version():
+    return re.search(r"Version:\s+(\S+)", setup("status"))[1]
+
+
+def is_settled():
+    """Whether no version is on trial, and nobody looks for one."""
+    if "on trial" in setup("status"):
+        return False
+    if IS_WINDOWS:
+        state = run("powershell", "-Command", "(Get-ScheduledTask 'Crustline update').State")
+        return "Running" not in state
+    state = run("systemctl", "show", "--property=ActiveState", "crustline-update.service")
+    return "inactive" in state
+
+
+def update_settings(**changes):
+    """Edits the [update] table as an owner would. The updater reads it each time."""
+    file = ROOT / "config/crustd.toml"
+    text = file.read_text(encoding="utf-8")
+    for name, value in changes.items():
+        text, count = re.subn(rf"^{name} = .*$", f"{name} = {value}", text, flags=re.MULTILINE)
+        assert count == 1, f"{name} in\n{text}"
+    file.write_text(text, encoding="utf-8")
+
+
+def check_automatic_updates(work, first_id):
+    wait_for(is_settled, "the first look for updates has ended")
+    publish(work, "1.2.0")
+    setup("update", "--scheduled")
+    status = setup("status")
+    check("1.2.0 is available: it is installed after" in status, "a new release waits")
+    check(version() == "1.1.0", "it is not installed early")
+
+    update_settings(delay_days=0, window='"00:00-00:00"')
+    setup("update", "--scheduled")
+    check("players" in setup("status"), "without knowing the players, it still waits")
+
+    update_settings(with_players='"allowed"')
+    print(setup("update", "--scheduled"))
+    status = setup("status")
+    print(status)
+    check(version() == "1.1.0" and "running" in status, "after a broken release, the old one runs")
+    check("1.2.0 was replaced by the version before" in status, "the owner is told")
+    check(server_id() == first_id, "it is still the same server")
+    output = setup("update", "--scheduled") + setup("update")
+    check("Installing" not in output and "did not work here" in output, "it is not tried again")
+    wait_for(is_listed, "the server is listed after that")
+
+    publish(work, "1.3.0")
+    command = [str(SETUP), "update", "--scheduled"]
+    with (work / "interrupted.log").open("w") as log:
+        update = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        try:
+            wait_for(lambda: version() == "1.3.0", "the next release is on trial")
+        finally:
+            update.kill()
+            update.wait()
+    check("on trial" in setup("status"), "the update is interrupted")
+    setup("update", "--scheduled")
+    status = setup("status")
+    check(version() == "1.3.0" and "on trial" not in status, "it goes on after that")
+    check("running" in status, "the release after the broken one runs")
+    kept = sorted(path.name for path in (ROOT / "releases").iterdir())
+    check(kept == ["1.1.0", "1.3.0"], "only the version before is kept")
+
+    setup("update", "--previous")
+    check(version() == "1.1.0", "the owner can go back")
+    setup("update", "--previous", expect=1)
+    check(True, "but not further")
+
+
 def main():
     work = Path(sys.argv[1]).resolve()
     check(not ROOT.exists(), "the machine has no node yet")
@@ -189,13 +269,16 @@ def main():
     phrase_file.unlink(missing_ok=True)
     answers = (
         "--name", "Test server", "--game", "org.example.game", "--address", "127.0.0.1:27015",
-        "--max-players", 50, "--visibility", "public",
+        "--max-players", 50, "--visibility", "public", "--critical-policy", "auto",
     )  # fmt: skip
     try:
         output = install(work, *answers, expect=1)
         check("--repo-id is needed" in output, "nothing is trusted without the RepoID")
         output = install(work, "--repo-id", "0" * 64, *answers, expect=1)
         check("differs from the expected" in output, "a wrong RepoID stops the installation")
+        output = install(work, "--repo-id", repo_id, *answers, expect=1)
+        check("--mandatory-policy is needed" in output, "the owner has to decide on updates")
+        answers += ("--mandatory-policy", "window")
         output = install(work, "--repo-id", repo_id, *answers, expect=1)
         check("--phrase-to is needed" in output, "the phrase is never lost")
 
@@ -217,14 +300,16 @@ def main():
         output = install(work, "--repo-id", repo_id)
         check(server_id() == first_id, "installing again keeps the server")
 
-        shutil.rmtree(work / "site/updates")
-        shutil.copytree(work / "second-release", work / "site/updates")
+        wait_for(is_settled, "the system looks for updates")
+        publish(work, "1.1.0")
         check("1.1.0 is available" in setup("update", "--check"), "the update is announced")
         setup("update")
         status = setup("status")
         check("1.1.0" in status and "running" in status, "the second release runs")
         check(server_id() == first_id, "the update keeps the server")
         wait_for(is_listed, "the server is listed after the update")
+        wait_for(is_settled, "the second release passes its trial")
+        check_automatic_updates(work, first_id)
 
         check("Own Hub" not in setup("status"), "the Hub is off by default")
         hub_phrase = work / "hub-phrase.txt"

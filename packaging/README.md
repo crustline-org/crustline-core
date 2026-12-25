@@ -67,7 +67,7 @@ uv run crust-release add-release $dirs --channel stable --version 1.0.0 \
 
 ## Tests
 
-`prepare.py` makes a repository with new test keys, two releases and the installers. `check.py` then goes through the life of a node: installation, crash, update, own Hub, removal, and recovery from the phrase.
+`prepare.py` makes a repository with new test keys, four releases and the installers. One of the releases is broken on purpose. `check.py` then goes through the life of a node: installation, crash, updates by hand and by itself, return from the broken release, an interrupted update, own Hub, removal, and recovery from the phrase.
 
 ```sh
 uv run --project release python packaging/tests/prepare.py work --image

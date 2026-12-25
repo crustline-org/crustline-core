@@ -17,6 +17,7 @@ use crustline_node::settings::{
     HostPort, HubSettings, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
     sign_in_listen,
 };
+use crustline_node::updates::{Mode, UpdateSettings, Urgent, Window, WithPlayers};
 use encoding_rs::Encoding;
 use fs_err as fs;
 
@@ -60,6 +61,20 @@ pub struct Answers {
     /// Where to listen for players who sign in (TCP)
     #[arg(long, value_name = "ADDRESS")]
     pub listen: Option<SocketAddr>,
+    /// Which updates are installed without you. By default regular releases
+    /// after 3 days, and urgent ones as the next two options say
+    #[arg(long, value_name = "MODE")]
+    pub updates: Option<Mode>,
+    /// When to install a mandatory release. Needed without a terminal
+    #[arg(long, value_name = "WHEN")]
+    pub mandatory_policy: Option<Urgent>,
+    /// When to install a critical release. Needed without a terminal
+    #[arg(long, value_name = "WHEN")]
+    pub critical_policy: Option<Urgent>,
+    /// Whether to update while players are there: never, below:NUMBER or
+    /// allowed. If the node cannot see the players, never means not at all
+    #[arg(long, value_name = "RULE")]
+    pub update_with_players: Option<WithPlayers>,
     /// Take over the server whose recovery phrase is in this file
     #[arg(long, value_name = "FILE", conflicts_with = "phrase_to")]
     pub phrase_from: Option<PathBuf>,
@@ -136,6 +151,7 @@ pub fn choose_settings(
         sign_in_address: None,
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
+        update: None,
         unknown: toml::Table::new(),
     })
 }
@@ -199,7 +215,7 @@ fn choose_query(
     let mut address = answers.query.clone().unwrap_or_else(local);
     let Some(prompt) = prompt else {
         let encoding = answers.query_encoding.unwrap_or(LATIN);
-        return Ok(QuerySettings { address, encoding });
+        return Ok(query_settings(address, encoding));
     };
     prompt.say("\nThe name and the number of players come from your game server.")?;
     loop {
@@ -217,7 +233,7 @@ fn choose_query(
                     [LATIN, CYRILLIC][prompt.choose("Number", &[latin, cyrillic])?]
                 }
             };
-            return Ok(QuerySettings { address, encoding });
+            return Ok(query_settings(address, encoding));
         }
         prompt.say(&format!(
             "It does not answer at {address}. Is it running, and does it allow queries?"
@@ -241,7 +257,101 @@ fn choose_query(
             [LATIN, CYRILLIC][prompt.choose("Number", &options)?]
         }
     };
-    Ok(QuerySettings { address, encoding })
+    Ok(query_settings(address, encoding))
+}
+
+fn query_settings(address: HostPort, encoding: &'static Encoding) -> QuerySettings {
+    QuerySettings {
+        address,
+        encoding,
+        unknown: toml::Table::new(),
+    }
+}
+
+/// Asks when updates are installed. `sees_players` is whether the game tells
+/// the node how many there are.
+pub fn choose_updates(
+    answers: &Answers,
+    sees_players: bool,
+    mut prompt: Option<&mut Prompt>,
+) -> Result<UpdateSettings> {
+    let window = Window::default();
+    let mode = match (answers.updates, &mut prompt) {
+        (Some(mode), _) => mode,
+        (None, Some(prompt)) => {
+            prompt.say("\nWhen should new versions be installed?")?;
+            let options = [
+                format!(
+                    "By themselves: 3 days after they appear, during {window}, and while nobody\n     \
+                     plays."
+                ),
+                "Only when I say so. You are asked about urgent ones next.".into(),
+            ];
+            match prompt.choose("Number", &options)? {
+                0 => Mode::AutoDelayed,
+                _ => Mode::AutoSecurity,
+            }
+        }
+        (None, None) => Mode::AutoDelayed,
+    };
+    let mut choose = |answer: Option<Urgent>, option: &str, question: &str| {
+        let Some(prompt) = &mut prompt else {
+            return answer.map_or_else(|| missing(option), Ok);
+        };
+        if let Some(answer) = answer {
+            return Ok(answer);
+        }
+        prompt.say(question)?;
+        let options = [
+            "Install it at once.".into(),
+            format!("Install it during {window}."),
+            "Only tell me. I install it myself.".into(),
+        ];
+        let choices = [Urgent::Auto, Urgent::Window, Urgent::Notify];
+        Ok(choices[prompt.choose("Number", &options)?])
+    };
+    let critical = choose(
+        answers.critical_policy,
+        "--critical-policy",
+        "\nA critical release closes a security hole. It needs more signatures than others.\n\
+         What should happen when there is one?",
+    )?;
+    let mandatory = choose(
+        answers.mandatory_policy,
+        "--mandatory-policy",
+        "\nA mandatory release is needed to stay compatible with other servers and Hubs. Your\n\
+         node goes on without it, but may stop understanding them later. What should happen\n\
+         when there is one?",
+    )?;
+    let is_automatic = mode == Mode::AutoDelayed
+        || (mode == Mode::AutoSecurity && [critical, mandatory] != [Urgent::Notify; 2]);
+    let with_players = match (answers.update_with_players, prompt) {
+        (Some(rule), _) => rule,
+        (None, Some(prompt)) if is_automatic && !sees_players => {
+            prompt.say(
+                "\nThe node cannot see whether somebody plays on your server. An update interrupts\n\
+                 only new sign-ins, for some seconds. The game goes on.",
+            )?;
+            let options = [
+                "Update without knowing whether somebody plays.",
+                "Never update by itself. I install all updates myself.",
+            ];
+            match prompt.choose("Number", &options.map(String::from))? {
+                0 => WithPlayers::Allowed,
+                _ => WithPlayers::Never,
+            }
+        }
+        _ => WithPlayers::default(),
+    };
+    Ok(UpdateSettings {
+        mode,
+        delay_days: 3,
+        window,
+        with_players,
+        mandatory,
+        critical,
+        unknown: toml::Table::new(),
+    })
 }
 
 /// The name of the game server, read in one of the possible encodings.
@@ -282,6 +392,17 @@ fn choose_visibility(prompt: &mut Prompt) -> Result<Visibility> {
 /// Says what will keep players from connecting.
 pub fn warnings(settings: &Settings) -> Vec<String> {
     let mut warnings = Vec::new();
+    if let Some(update) = &settings.update
+        && settings.query.is_none()
+        && update.with_players != WithPlayers::Allowed
+        && matches!(update.mode, Mode::AutoDelayed | Mode::AutoSecurity)
+    {
+        warnings.push(
+            "The node cannot see whether somebody plays, so no update is installed by itself.\n\
+             To allow it, set with_players = \"allowed\" in the [update] settings."
+                .into(),
+        );
+    }
     if settings.visibility == Visibility::Public {
         if let Ok(address) = settings.address.host.parse()
             && !is_public(address)
@@ -468,6 +589,44 @@ mod tests {
         answers.name = None;
         let error = choose_settings(&answers, &distribution(), None).unwrap_err();
         assert!(error.to_string().contains("--name"));
+    }
+
+    fn ask_updates(input: &str, sees_players: bool) -> (UpdateSettings, String) {
+        let (mut input, mut output) = (input.as_bytes(), Vec::new());
+        let mut prompt = Prompt::new(&mut input, &mut output);
+        let settings = choose_updates(&Answers::default(), sees_players, Some(&mut prompt));
+        (settings.unwrap(), String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn the_owner_chooses_when_to_update() {
+        let (settings, output) = ask_updates("1\n1\n2\n", true);
+        assert_eq!(settings.mode, Mode::AutoDelayed);
+        assert_eq!(settings.critical, Urgent::Auto);
+        assert_eq!(settings.mandatory, Urgent::Window);
+        assert_eq!(settings.with_players, WithPlayers::Never);
+        assert!(!output.contains("cannot see"), "{output}");
+
+        let (settings, _) = ask_updates("2\n2\n3\n1\n", false);
+        assert_eq!(settings.mode, Mode::AutoSecurity);
+        assert_eq!(settings.with_players, WithPlayers::Allowed);
+        // There is nothing left to ask about.
+        let (settings, _) = ask_updates("2\n3\n3\n", false);
+        assert_eq!(settings.with_players, WithPlayers::Never);
+    }
+
+    #[test]
+    fn without_a_terminal_urgent_updates_need_an_answer() {
+        let mut answers = Answers {
+            critical_policy: Some(Urgent::Auto),
+            ..Answers::default()
+        };
+        let error = choose_updates(&answers, true, None).unwrap_err();
+        assert!(error.to_string().contains("--mandatory-policy"), "{error}");
+        answers.mandatory_policy = Some(Urgent::Notify);
+        let settings = choose_updates(&answers, true, None).unwrap();
+        assert_eq!(settings.mode, Mode::AutoDelayed);
+        assert_eq!(settings.mandatory, Urgent::Notify);
     }
 
     /// A game that answers with this name. Returns its port.

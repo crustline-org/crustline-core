@@ -13,7 +13,20 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     let mut file = readable_by_all().tempfile_in(directory)?;
     file.write_all(content)?;
-    persist(file, path)
+    #[cfg(test)]
+    crate::crash::point();
+    persist(file, path)?;
+    #[cfg(test)]
+    crate::crash::point();
+    Ok(())
+}
+
+/// Deletes a file for good.
+pub fn remove(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)?;
+    #[cfg(test)]
+    crate::crash::point();
+    sync_directory(path.parent().expect("a file path has a parent"))
 }
 
 #[cfg(unix)]

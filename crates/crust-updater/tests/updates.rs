@@ -389,7 +389,7 @@ fn a_damaged_state_file_is_an_error_not_an_empty_state() {
     let node = Node::new();
     let state = node.directory.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("active"), b"{").unwrap();
+    std::fs::write(state.join("active.0"), b"{").unwrap();
     assert!(node.updater(&[]).installed().is_err());
 }
 
