@@ -58,4 +58,4 @@ The protocol itself does not depend on a programming language or library. An ind
 ## Open questions
 
 - **L2 key export.** Sign-in at [level L2](architecture.md#engine-integration) needs key export from the game's encrypted connection. No public interface for this was found in .NET, and an engine may not encrypt its connection or give access to it. This has to be checked on a chosen engine before L2 work begins.
-- **License.** Not decided yet.
+- **Licenses.** The node and Hub use Apache-2.0. The licenses for the SDK, specification and tests are [proposed](../LICENSING.md) and still have to be confirmed.
