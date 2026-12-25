@@ -1,7 +1,7 @@
 # Technology
 
 > [!NOTE]
-> These choices apply to the reference implementation, which has not been started. They have not been tried on production Windows systems, in Docker, inside game engines, or on the range of real networks the project is meant for.
+> These choices apply to the reference implementation, which is at an early stage. They have not been tried on production Windows systems, in Docker, inside game engines, or on the range of real networks the project is meant for.
 
 The protocol itself does not depend on a programming language or library. An independent implementation may use anything that follows the [specification](spec/README.md).
 
@@ -30,7 +30,7 @@ The protocol itself does not depend on a programming language or library. An ind
 ## Rules that shaped the choices
 
 - **No home-made cryptography.** Standard primitives are used for their standard purpose. Anything beyond that needs an independent review first.
-- **Small responses.** Some networks stall a connection after a small amount of data. The catalogue uses small pages that can be resumed from another Hub.
+- **Small responses.** Some networks stall a connection after a small amount of data. The catalog uses small pages that can be resumed from another Hub.
 - **No single source.** GitHub, Docker Hub or a CDN may be used for convenience, but nothing may depend on only one of them.
 - **Two independent verifiers.** Records are to be checked by a second program, in another language and by another developer, written from the specification alone.
 
@@ -50,10 +50,16 @@ The protocol itself does not depend on a programming language or library. An ind
 | Rust and TypeScript programs verify the same records | The record format and signature rule |
 | An older Hub passes on unknown fields and types unchanged | The record envelope |
 | Clients in two languages verify a node's key from its certificate | Sign-in without a certificate authority |
-| Home and mobile networks in several countries fetch catalogue pages and release files | Whether HTTP/3 enters the MVP, and where update sources are needed |
+| On a test bench, UDP is blocked, TCP is blocked, or a response stalls | Whether the client switches to another path or Hub by itself |
 | Two synchronization methods are compared on 10,000 records | The final synchronization rules |
 | Two people build the same executable on different machines | Whether each signer can verify a release independently |
 | Two people sign a release with hardware keys, and a node installs it from an independent Hub | The update design |
+
+### Postponed network field test
+
+Fetching catalog pages and release files over home and mobile networks in several countries is not a condition of the proof of concept. The project owner has postponed it. Until it is done, HTTP/3 stays behind a build flag. If it has not been done by the MVP, the MVP ships with HTTP/2 only. The test also has to confirm where update sources are needed, before the update system passes its gate.
+
+The plan lists [all checks and their criteria](plan/15-roadmap.md#150-early-proof-of-concept).
 
 ## Open questions
 
