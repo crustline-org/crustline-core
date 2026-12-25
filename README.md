@@ -6,12 +6,12 @@
 
 An open protocol and a reference implementation for server discovery, player sign-in and software updates, designed so that no single operator is required, including its original developers.
 
-[Architecture](docs/architecture.md) · [Technology](docs/technology.md) · [Roadmap](docs/roadmap.md) · [Specification](docs/spec/README.md) · [Glossary](docs/glossary.md)
+[Architecture](docs/architecture.md) · [Full plan](docs/plan/README.md) · [Technology](docs/technology.md) · [Roadmap](docs/roadmap.md) · [Specification](docs/spec/README.md) · [Glossary](docs/glossary.md)
 
 </div>
 
 > [!IMPORTANT]
-> **Crustline is at the design stage.** This repository contains documentation only. Nothing described here has been implemented or tested yet, and there is nothing to install. Performance and resource figures are targets, not measurements.
+> **Crustline is at the design stage.** No node, Hub or client has been released, and there is nothing to install yet. Performance and resource figures are targets, not measurements.
 
 ## Why Crustline
 
@@ -60,7 +60,7 @@ flowchart LR
 
 Hubs take part only in steps 1 and 2. Sign-in and game traffic go directly between the player and the server.
 
-The [architecture overview](docs/architecture.md) explains each part, what it is trusted with, and the limits of the design.
+The [architecture overview](docs/architecture.md) explains each part, what it is trusted with, and the limits of the design. The [architecture plan](docs/plan/README.md) has every decision in detail.
 
 ## Planned technology
 
@@ -79,9 +79,9 @@ The reasons, and what still has to be proven, are in [Technology](docs/technolog
 
 | Stage | Status |
 |---|---|
-| Architecture | In revision |
-| Protocol specification | Not started |
-| Proof of concept | Not started |
+| Architecture | [Revision 2.2](docs/plan/README.md) |
+| Protocol specification | Early drafts in progress |
+| Proof of concept | In progress, no results yet |
 | MVP | Not started |
 
 The next milestone is a small proof of concept on real machines, meant to test the riskiest decisions before the main work begins. See the [roadmap](docs/roadmap.md).
@@ -91,6 +91,7 @@ The next milestone is a small proof of concept on real machines, meant to test t
 | Document | What it covers |
 |---|---|
 | [Architecture](docs/architecture.md) | Components, identity, synchronization, sign-in, updates and known limits |
+| [Architecture plan](docs/plan/README.md) | The full plan: decisions, reasons, tests, gates and open questions |
 | [Technology](docs/technology.md) | Technology choices, reasons, risks and open checks |
 | [Roadmap](docs/roadmap.md) | Proof of concept, MVP slices and later stages |
 | [Specification](docs/spec/README.md) | Planned protocol documents, CRUST-1 to CRUST-10 |
