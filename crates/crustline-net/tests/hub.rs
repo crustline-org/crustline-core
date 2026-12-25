@@ -153,7 +153,7 @@ async fn an_intermediary_is_noticed() {
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut victim = certificate.accept(stream).await.unwrap();
-        let (mut server, _) = connect("127.0.0.1", hub_port).await.unwrap();
+        let (mut server, _) = connect(("127.0.0.1", hub_port)).await.unwrap();
         let _ = tokio::io::copy_bidirectional(&mut victim, &mut server).await;
     });
     let result = connector(port).get("greeting", &[]).await;
@@ -227,8 +227,8 @@ async fn a_hub_with_little_time_is_not_overrun() {
     assert!(start.elapsed() > Duration::from_secs(1));
 
     // One place is taken by the connector, so one of these gets no answer.
-    let _first = connect("127.0.0.1", hub.port).await.unwrap();
-    assert!(connect("127.0.0.1", hub.port).await.is_err());
+    let _first = connect(("127.0.0.1", hub.port)).await.unwrap();
+    assert!(connect(("127.0.0.1", hub.port)).await.is_err());
 }
 
 #[test]

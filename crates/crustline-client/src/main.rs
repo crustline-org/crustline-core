@@ -14,6 +14,7 @@ use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
+use crustline_net::outgoing::AddressRange;
 use crustline_net::{random, system_clock};
 
 /// After this time, the Hubs that have not finished are no longer waited for.
@@ -50,6 +51,10 @@ enum Command {
         player: PlayerFile,
         #[arg(long = "hub", value_name = "ADDRESS")]
         hubs: Vec<HubAddress>,
+        /// Local network in which the server may be, such as 192.168.1.0/24.
+        /// Other addresses that are not public are refused.
+        #[arg(long = "allow-network", value_name = "NETWORK")]
+        allowed: Vec<AddressRange>,
         #[arg(value_parser = parse_id)]
         server: SubjectId,
     },
@@ -105,9 +110,10 @@ async fn main() -> Result<ExitCode> {
         Command::Join {
             player,
             hubs,
+            allowed,
             server,
         } => {
-            join_server(&player.path, hubs, server).await?;
+            join_server(&player.path, hubs, &allowed, server).await?;
             return Ok(ExitCode::SUCCESS);
         }
     };
@@ -135,7 +141,12 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     Ok(())
 }
 
-async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> Result<()> {
+async fn join_server(
+    path: &Path,
+    addresses: Vec<HubAddress>,
+    allowed: &[AddressRange],
+    id: SubjectId,
+) -> Result<()> {
     let mut profile = Profile::open(path)?;
     let network = profile.network();
     let saved = profile.server(id).cloned();
@@ -149,6 +160,7 @@ async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> 
         match join(
             &target,
             &saved.endpoints(),
+            allowed,
             profile.secret(),
             system_clock(),
         )
@@ -184,7 +196,14 @@ async fn join_server(path: &Path, addresses: Vec<HubAddress>, id: SubjectId) -> 
         identity: &identity,
     };
     let endpoints = &server.announcement.endpoints;
-    let joined = join(&target, endpoints, profile.secret(), system_clock()).await?;
+    let joined = join(
+        &target,
+        endpoints,
+        allowed,
+        profile.secret(),
+        system_clock(),
+    )
+    .await?;
     report(&joined, start);
     let server = SavedServer {
         identity: joined.identity,
