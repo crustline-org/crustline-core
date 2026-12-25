@@ -6,15 +6,16 @@
 use crustline_core::cbor::{self, Value};
 use crustline_core::record::{Network, RecordHash, SubjectId};
 
-use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position, State};
+use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position, Scope, State};
 
 /// The start of the answer to `GET /crustline/v1/info`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub network: Network,
     pub now: u64,
     pub max_batch: u64,
     pub state: State,
+    pub scope: Scope,
 }
 
 pub(crate) fn map<const N: usize>(values: [Value; N]) -> Value {
@@ -32,6 +33,9 @@ pub fn write_info(info: &Info) -> Value {
         Value::Uint(info.now),
         Value::Uint(info.max_batch),
         Value::text(info.state.as_str()),
+        info.scope.games().map_or(Value::Null, |games| {
+            byte_strings(games.map(<[u8]>::to_vec).collect())
+        }),
     ])
 }
 

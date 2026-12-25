@@ -3,7 +3,7 @@
 Accepts signed records, stores them in SQLite, serves them over HTTP and synchronizes with other Hubs. A Hub is an untrusted cache: clients verify every record themselves.
 
 > [!WARNING]
-> This is an experiment. It has no limits per sender, so do not leave it open to the internet. The message formats will change.
+> This is an experiment. There are no quotas for storage yet, so do not leave it open to the internet for long. The message formats will change.
 
 ## Two Hubs on one machine
 
@@ -22,6 +22,10 @@ The second Hub reads the first one every 60 seconds. For both directions, give t
 
 Beside the database, the Hub keeps a small file with the ending `.state`. It reveals that the database was lost, replaced with an older copy or not closed properly. Do not include it in backups of the database.
 
+## A Hub for some games
+
+With `--game org.example.game`, which can be repeated, a Hub stores only servers of these games and refuses others with the code `policy`. It still stores the identity records of all servers, so that it never hides from its neighbours that a key was replaced. The games can be changed at each start; the Hub then compares everything with its neighbours again.
+
 ## Encryption
 
 Hubs serve HTTPS (TLS 1.3) with a self-signed certificate that is new after each start. No certificate authority is involved. Before anybody sends a request, the Hub signs a random number together with the key of its certificate, and the other side compares the identity with the HubID in the address. An address without a HubID accepts whoever answers. Records are still verified, but an impostor could leave some out.
@@ -32,6 +36,12 @@ With `--plain-http`, a Hub serves HTTP on a loopback address, for a server on th
 
 With `--mirror 1.root.json=REPO_ID` a Hub also carries the signed updates of that repository. Anyone may offer a release, and Hubs named with `--peer` pass them on. See [`crust-mirror`](../crust-mirror/README.md).
 
+## Limits
+
+Each sender, which is one IPv4 address or one IPv6 /64 network, may have 32 connections and make 1000 requests at once and 50 per second in the long run. A request with a large body counts as several. After that the Hub answers 429 with `rate_limited`, and other Hubs and clients wait before they continue. Addresses are kept in memory only, and only while they matter for these limits.
+
+With `--plain-http` there are no such limits, because the server in front hides the addresses. It has to set its own.
+
 ## Interface
 
 All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of signed updates.
@@ -39,7 +49,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | Request | Purpose |
 |---|---|
 | `POST /crustline/v1/hello` | Proof of the identity of the Hub |
-| `GET /crustline/v1/info` | Network, time, limits and state |
+| `GET /crustline/v1/info` | Network, time, limits, state and games |
 | `POST /crustline/v1/records` | Publish up to 64 records |
 | `GET /crustline/v1/records/{type}/{subject}` | Records of one subject |
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |

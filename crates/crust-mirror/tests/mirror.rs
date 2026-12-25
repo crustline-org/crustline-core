@@ -456,7 +456,7 @@ async fn serve_encrypted(
     let app = router(mirror).merge(hello::router(identity, certificate.channel()));
     let limits = Limits {
         connections: 10,
-        lifetime: Duration::from_secs(60),
+        ..Limits::default()
     };
     let stop = std::future::pending();
     let task = tokio::spawn(serve(listener, certificate, app, limits, stop));

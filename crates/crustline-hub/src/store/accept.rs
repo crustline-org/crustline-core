@@ -8,6 +8,7 @@ use crustline_core::{Code, DELTA_MS};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::replicate::{Header, append_change};
+use super::scope::Scope;
 use super::{Moment, build_identity, load_delegations, load_inception, stored_record};
 
 /// What happened to a valid record.
@@ -44,6 +45,12 @@ impl From<Code> for Refusal {
             may_change: code == Code::FutureTs,
         }
     }
+}
+
+/// What this Hub is willing to store.
+pub(super) struct Admission {
+    pub network: Network,
+    pub scope: Scope,
 }
 
 /// The outer result carries failures of the database, the inner one the
@@ -94,18 +101,18 @@ impl Valid<'_> {
 /// Applies the full acceptance rule to one record.
 pub(super) fn accept(
     tx: &Transaction,
-    network: Network,
+    admission: &Admission,
     wire: &[u8],
     now: u64,
 ) -> Verdict<Outcome> {
-    let record = match parse(network, wire) {
+    let record = match parse(admission.network, wire) {
         Ok(record) => record,
         Err(code) => return Ok(Err(code.into())),
     };
     match record.record_type() {
         RecordType::Inception => accept_inception(tx, &record, now),
         RecordType::Delegation => accept_delegation(tx, &record, now),
-        RecordType::Other => match verify(tx, &record, now)? {
+        RecordType::Other => match verify(tx, admission, &record, now)? {
             Ok(valid) => accept_version(tx, &valid, now),
             Err(refusal) => Ok(Err(refusal)),
         },
@@ -116,13 +123,16 @@ pub(super) fn accept(
 /// keeps the proof even if a newer version of the record is known.
 pub(super) fn accept_pair(
     tx: &Transaction,
-    network: Network,
+    admission: &Admission,
     wires: [&[u8]; 2],
     now: u64,
 ) -> Verdict<Outcome> {
-    if let [Ok(a), Ok(b)] = wires.map(|wire| parse(network, wire))
+    if let [Ok(a), Ok(b)] = wires.map(|wire| parse(admission.network, wire))
         && [&a, &b].map(Record::record_type) == [RecordType::Other; 2]
-        && let [Ok(a), Ok(b)] = [verify(tx, &a, now)?, verify(tx, &b, now)?]
+        && let [Ok(a), Ok(b)] = [
+            verify(tx, admission, &a, now)?,
+            verify(tx, admission, &b, now)?,
+        ]
         && is_contradiction(&a, &b)
         && greatest_version(tx, a.record)?.is_some_and(|(moment, _)| moment > a.moment())
     {
@@ -135,8 +145,8 @@ pub(super) fn accept_pair(
     }
     // Not older than what is known, so the ordinary rule finds the
     // contradiction by itself.
-    let first = accept(tx, network, wires[0], now)?;
-    let second = accept(tx, network, wires[1], now)?;
+    let first = accept(tx, admission, wires[0], now)?;
+    let second = accept(tx, admission, wires[1], now)?;
     Ok(match (first, second) {
         (Err(refusal), _) | (_, Err(refusal)) if refusal.may_change => Err(refusal),
         (_, second) => second,
@@ -168,7 +178,15 @@ fn load_identity(tx: &Transaction, record: &Record) -> Result<Option<Identity>> 
         .transpose()
 }
 
-fn verify<'a>(tx: &Transaction, record: &'a Record, now: u64) -> Verdict<Valid<'a>> {
+fn verify<'a>(
+    tx: &Transaction,
+    admission: &Admission,
+    record: &'a Record,
+    now: u64,
+) -> Verdict<Valid<'a>> {
+    if !admission.scope.contains(record.kind(), record.tag()) {
+        return Ok(Err(Code::Policy.into()));
+    }
     let Signer::Slot { slot, generation } = record.signer() else {
         bail!("only identity records are signed by the root key");
     };
@@ -296,10 +314,13 @@ fn accept_version(tx: &Transaction, new: &Valid, now: u64) -> Verdict<Outcome> {
     match greatest_version(tx, new.record)? {
         Some((moment, _)) if new.moment() < moment => return Ok(Err(Code::Stale.into())),
         Some((moment, known)) if new.moment() == moment => {
-            if hash == known {
+            let stored = stored_half(tx, new.record)?;
+            if hash == known && stored.is_some() {
                 return Ok(Ok(Outcome::Duplicate));
             }
-            if let Some(stored) = stored_half(tx, new.record)? {
+            // Without a stored record, the known one was dropped when the
+            // scope changed, and is stored again.
+            if let Some(stored) = stored {
                 if hash < known {
                     put_version(tx, new)?;
                 }

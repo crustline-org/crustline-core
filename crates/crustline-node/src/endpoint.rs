@@ -31,11 +31,8 @@ use crate::accounts::Accounts;
 const ATTEMPT_LIFETIME: u64 = 30_000;
 /// Most attempts that are open at the same time.
 const MAX_ATTEMPTS: usize = 10_000;
-const LIMITS: Limits = Limits {
-    connections: 1024,
-    // A sign-in takes two requests.
-    lifetime: Duration::from_secs(60),
-};
+/// A sign-in takes two requests.
+const LIFETIME: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 1024;
 /// Most players that the test room shows.
 const MAX_LISTED: usize = 100;
@@ -83,7 +80,11 @@ impl Endpoint {
             .route("/crustline/v1/join/finish", post(finish))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .with_state(self);
-        serve(listener, certificate, router, LIMITS, stop).await;
+        let limits = Limits {
+            lifetime: LIFETIME,
+            ..Limits::default()
+        };
+        serve(listener, certificate, router, limits, stop).await;
     }
 
     fn begin(&self, client_nonce: [u8; 32]) -> Result<Value, Failure> {
