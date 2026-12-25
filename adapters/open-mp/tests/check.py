@@ -5,8 +5,8 @@
 
 The game server is the official release for Linux or Windows. The players are network
 clients without a game, see samp_client.py. Everything else is what an owner and
-a player would run. Linux needs the 32-bit C library
-(libc6:i386 on Debian).
+a player would run. The server for Linux
+needs 32-bit libraries, on Debian and Ubuntu libatomic1:i386 and libstdc++6:i386.
 """
 
 import hashlib
