@@ -128,6 +128,14 @@ def open_key(name: str) -> TpmSigner:
         raise ReleaseError(f"cannot use the key {name} in the TPM: {error}") from error
 
 
+def delete_key(name: str) -> None:
+    signer = open_key(name)
+    try:
+        _call(signer._library.NCryptDeleteKey, signer._handle, 0)
+    except _CngError as error:
+        raise ReleaseError(f"cannot delete the key {name}: {error}") from error
+
+
 def _open_provider() -> tuple[Any, c_void_p]:
     if sys.platform != "win32":
         raise ReleaseError("keys in a TPM are supported only on Windows")
@@ -139,6 +147,7 @@ def _open_provider() -> tuple[Any, c_void_p]:
         "NCryptOpenKey": (pointer, POINTER(pointer), text, number, number),
         "NCryptSetProperty": (pointer, text, pointer, number, number),
         "NCryptFinalizeKey": (pointer, number),
+        "NCryptDeleteKey": (pointer, number),
         "NCryptExportKey": (
             pointer, pointer, text, pointer, pointer, number, POINTER(number), number,
         ),

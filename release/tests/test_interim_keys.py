@@ -265,6 +265,31 @@ def test_a_tpm_key_is_never_replaced(solo, store):
     assert public.read_text() == before
 
 
+def test_a_tpm_key_is_deleted_only_by_name(solo, store, monkeypatch):
+    solo.tpm_key("laptop", "--no-pin")
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    assert "not deleted" in solo.team.fails("delete-tpm-key", "laptop")
+    solo.team.ok("import-key", "copy", "--out", solo.keys, "--key", "tpm:laptop")
+
+    monkeypatch.setattr("builtins.input", lambda _: "laptop")
+    solo.team.ok("delete-tpm-key", "laptop")
+    assert "no key named laptop" in solo.team.fails("delete-tpm-key", "laptop")
+
+
+def test_paths_default_to_the_current_directory(solo, monkeypatch):
+    team = solo.team
+    monkeypatch.chdir(team.base)
+    for name in ("alice", "bob", "carol"):
+        assert team.key(name).exists()
+    team.ok("init", "--profile", "profile.toml")
+    for name in ("alice", "bob", "carol"):
+        team.ok("sign", "--key", team.key(name), "--yes")
+    team.ok("publish", "--online-key", team.key("online-1"))
+    assert "Staged" not in team.ok("status")
+    team.ok("test-key", "dave")
+    assert team.key("dave").exists()
+
+
 def test_a_missing_tpm_key_is_reported(solo, store):
     error = solo.team.fails("import-key", "eve", "--out", solo.keys, "--key", "tpm:eve")
     assert "no key named eve" in error

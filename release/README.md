@@ -57,6 +57,7 @@ uv run crust-release status $dirs
 |---|---|
 | `test-key` | Generate a P-256 or Ed25519 key pair for tests |
 | `tpm-key` | Create a key [in the TPM of a Windows computer](#without-hardware-keys) |
+| `delete-tpm-key` | Delete such a key, for example after a trial |
 | `file-key` | Create a key in an [encrypted file](#without-hardware-keys), such as on a USB drive |
 | `import-key` | Read a public key from a [hardware token](#hardware-keys) or a TPM |
 | `init` | Stage a new repository from a [profile](profiles/poc.toml) |
@@ -108,17 +109,23 @@ Until everyone who signs has a hardware token, a closed test can use what a norm
 | `usb-2` | The same on a second drive, kept in another place | Another passphrase on paper |
 
 ```powershell
-mkdir solo; copy profiles\solo.toml solo\
-uv run crust-release tpm-key laptop --out solo\keys
-uv run crust-release tpm-key online --out solo\keys --no-pin
-uv run crust-release file-key usb-1 --out solo\keys --private E:\
-uv run crust-release file-key usb-2 --out solo\keys --private F:\
+uv tool install C:\path\to\crustline-core\release
+mkdir C:\crustline-release
+cd C:\crustline-release
+copy C:\path\to\crustline-core\release\profiles\solo.toml .
 
-uv run crust-release init --repo solo\repo --staging solo\staging --profile solo\solo.toml
-uv run crust-release sign --repo solo\repo --staging solo\staging --key tpm:laptop
-uv run crust-release sign --repo solo\repo --staging solo\staging --key E:\usb-1.pem
-uv run crust-release publish --repo solo\repo --staging solo\staging --online-key tpm:online
+crust-release tpm-key laptop
+crust-release tpm-key online --no-pin
+crust-release file-key usb-1 --private E:\
+crust-release file-key usb-2 --private F:\
+
+crust-release init --profile solo.toml
+crust-release sign --key tpm:laptop
+crust-release sign --key E:\usb-1.pem
+crust-release publish --online-key tpm:online
 ```
+
+Without other options, the tool uses the directories `keys`, `repo` and `staging` in the current directory. Copy `keys`, `repo` and the profile to both drives after each release, because a change of keys needs them. None of them is secret.
 
 Run the `file-key` commands one at a time. Each shows a passphrase on a screen of its own, which disappears afterwards so that it cannot be copied along with the output, and asks you to type it once.
 
@@ -133,7 +140,7 @@ The key `online` signs only the freshness of the metadata. It has no PIN, so tha
 
 One person is not enough for a public release, because the signers are meant to check each other. Hardware tokens and further people take over the places in the profile later, and nodes do not have to be reinstalled.
 
-The TPM signs with P-256. Make a trial release first, because TPMs differ.
+The TPM signs with P-256. Make a trial release first, because TPMs differ, and remove its keys with `delete-tpm-key`.
 
 ## Replacing keys
 

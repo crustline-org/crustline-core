@@ -104,6 +104,11 @@ def create_tpm_key(name: str, directory: Path, *, pin: bool) -> Path:
     return public_path
 
 
+def delete_tpm_key(name: str) -> None:
+    check_owner_name(name)
+    tpm.delete_key(name)
+
+
 def _write_private_key(private_path: Path, content: bytes) -> None:
     private_path.parent.mkdir(parents=True, exist_ok=True)
     try:
