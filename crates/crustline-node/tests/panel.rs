@@ -330,7 +330,15 @@ async fn mistakes_in_a_ban_are_refused() {
 #[tokio::test]
 async fn the_page_can_load_only_its_own_files() {
     let node = Node::start().await;
-    for path in ["/", "/panel.js", "/panel.css", "/logo.png"] {
+    for path in [
+        "/",
+        "/panel.js",
+        "/panel.css",
+        "/logo-light.png",
+        "/logo-dark.png",
+        "/fonts/figtree-latin.woff2",
+        "/fonts/inter-cyrillic.woff2",
+    ] {
         let answer = node.request(Method::GET, path).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::OK, "{path}");
         let policy = &answer.headers()[header::CONTENT_SECURITY_POLICY];

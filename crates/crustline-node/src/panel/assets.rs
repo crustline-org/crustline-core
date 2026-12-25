@@ -23,10 +23,9 @@ assets! {
     "/" => "index.html", "text/html; charset=utf-8";
     "/panel.css" => "panel.css", "text/css; charset=utf-8";
     "/panel.js" => "panel.js", "text/javascript; charset=utf-8";
-    "/logo.png" => "logo.png", "image/png";
+    "/logo-light.png" => "logo-light.png", "image/png";
+    "/logo-dark.png" => "logo-dark.png", "image/png";
     "/favicon.png" => "favicon.png", "image/png";
-    "/fonts/inter-latin.woff2" => "fonts/inter-latin.woff2", "font/woff2";
+    "/fonts/figtree-latin.woff2" => "fonts/figtree-latin.woff2", "font/woff2";
     "/fonts/inter-cyrillic.woff2" => "fonts/inter-cyrillic.woff2", "font/woff2";
-    "/fonts/inter-tight-latin.woff2" => "fonts/inter-tight-latin.woff2", "font/woff2";
-    "/fonts/inter-tight-cyrillic.woff2" => "fonts/inter-tight-cyrillic.woff2", "font/woff2";
 }
