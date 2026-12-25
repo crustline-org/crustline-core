@@ -229,3 +229,36 @@ def test_hub_refuses_what_a_stranger_changed(team, node, start_hub):
     # The stranger could not spoil it for the team either.
     assert offer(team.repo, hub).returncode == 0
     assert "Installed 1.0.0" in node("install", "--source", hub.updates)
+
+
+def test_nodes_and_hubs_follow_replaced_keys(team, node, start_hub):
+    hub = start_hub("hub")
+    release(team, "1.0.0", b"one", ["alice", "bob"])
+    team.publish()
+    offer(team.repo, hub)
+    node("install", "--source", hub.updates)
+
+    # Carol and the first online key are replaced, and the old copy comes back later.
+    old = team.base / "old"
+    shutil.copytree(team.repo, old)
+    for name in ("dave", "online-3"):
+        team.ok("test-key", name, "--out", team.base / "keys")
+    team.replace_key("carol", "dave")
+    team.replace_key("online-1", "online-3")
+    team.ok("change-keys", *team.dirs(), "--profile", team.base / "profile.toml")
+    for name in ("alice", "bob", "dave"):
+        team.sign(name)
+    team.publish("online-3")
+    release(team, "1.0.1", b"two", ["alice", "dave"])
+    team.publish("online-3")
+
+    result = offer(team.repo, hub)
+    assert result.returncode == 0, result.stderr
+    assert "Installed 1.0.1" in node("install", "--source", hub.updates)
+
+    # The retired online key can no longer make a Hub or a node believe anything.
+    team.ok("refresh", "--repo", old, "--online-key", team.key("online-1"))
+    result = offer(old, hub)
+    assert "422" in result.stderr or "409" in result.stderr
+    with serve(old) as mirror:
+        node("check", "--source", mirror, expect=1)

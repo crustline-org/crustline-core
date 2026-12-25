@@ -90,7 +90,7 @@ def _sign_online(role: str, signed: object, root: Root, signer: CryptoSigner) ->
         raise ReleaseError(f"this key is not allowed to sign {role}")
     metadata = Metadata(signed)
     metadata.sign(signer)
-    check_size(role, metadata, root.roles[role])
+    check_size(role, metadata, root.roles[role].keyids)
     return metadata
 
 

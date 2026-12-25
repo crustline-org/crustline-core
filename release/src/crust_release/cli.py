@@ -61,6 +61,19 @@ def _add_release(args: argparse.Namespace) -> None:
     _print_review(args)
 
 
+def _change_keys(args: argparse.Namespace) -> None:
+    target = _empty_staging(args)
+    state = Repository(args.repo).load()
+    staging.stage_key_change(target, state, load_profile(args.profile), _now())
+    _print_review(args)
+
+
+def _renew(args: argparse.Namespace) -> None:
+    target = _empty_staging(args)
+    staging.stage_renewal(target, Repository(args.repo).load(), args.role, _now())
+    _print_review(args)
+
+
 def _review(args: argparse.Namespace) -> None:
     _print_review(args)
 
@@ -202,6 +215,17 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--drop", action="append", default=[], metavar="VERSION",
         help="stop offering an old version, repeatable",
+    )  # fmt: skip
+
+    sub = command(
+        "change-keys", _change_keys, "Stage the keys and thresholds of a changed profile.", [both]
+    )
+    sub.add_argument("--profile", type=Path, required=True)
+
+    sub = command("renew", _renew, "Stage new versions with a later expiry date.", [both])
+    sub.add_argument(
+        "--role", action="append", required=True, metavar="ROLE",
+        help="root, targets or a channel, repeatable",
     )  # fmt: skip
 
     command("review", _review, "Show what is staged and who has signed it.", [both])
