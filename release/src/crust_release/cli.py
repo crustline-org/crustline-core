@@ -43,22 +43,21 @@ def _init(args: argparse.Namespace) -> None:
 def _add_release(args: argparse.Namespace) -> None:
     target = _empty_staging(args)
     state = Repository(args.repo).load()
-    artifacts = [
-        (
-            Release(
-                channel=args.channel,
-                component=args.component,
-                version=args.version,
-                platform=platform,
-                type=args.type,
-                min_supported_version=args.min_supported_version,
-                enforce_after=args.enforce_after,
-            ),
-            Path(file),
-        )
-        for platform, file in map(_pair, args.artifact)
-    ]
-    staging.stage_release(target, state, artifacts, args.drop, _now())
+    release = Release(
+        channel=args.channel,
+        component=args.component,
+        version=args.version,
+        type=args.type,
+        min_supported_version=args.min_supported_version,
+        enforce_after=args.enforce_after,
+        min_secure_version=args.min_secure_version,
+    )
+    artifacts: dict[str, Path] = {}
+    for platform, file in map(_pair, args.artifact):
+        if platform in artifacts:
+            raise ReleaseError(f"{platform} is given twice")
+        artifacts[platform] = Path(file)
+    staging.stage_release(target, state, release, artifacts, args.drop, _now())
     _print_review(args)
 
 
@@ -117,6 +116,8 @@ def _compare_builds(staged: Staged, built: dict[str, str]) -> None:
     if unknown:
         raise ReleaseError(f"no such staged file: {', '.join(sorted(unknown))}")
     for path, target in sorted(targets.items()):
+        if path in staged.releases:
+            continue  # Its content is part of the review.
         if path not in built:
             print(f"warning: {path} was not compared with a build of your own")
             continue
@@ -194,6 +195,10 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--type", choices=RELEASE_TYPES, default=REGULAR)
     sub.add_argument("--min-supported-version")
     sub.add_argument("--enforce-after", metavar="DATE", help="e.g. 2027-06-01T00:00:00Z")
+    sub.add_argument(
+        "--min-secure-version", metavar="VERSION",
+        help="nodes stop accepting older versions",
+    )  # fmt: skip
     sub.add_argument(
         "--drop", action="append", default=[], metavar="VERSION",
         help="stop offering an old version, repeatable",

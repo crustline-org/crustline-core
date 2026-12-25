@@ -157,7 +157,7 @@ def test_review_escapes_control_characters(team):
     team.add("stable", VERSION)
     path = team.staging / "metadata/stable.json"
     document = json.loads(path.read_text())
-    document["signed"]["targets"][TARGET]["custom"]["note"] = "\x1b[2Jsafe"
+    document["signed"]["targets"][TARGET]["custom"] = {"note": "\x1b[2Jsafe"}
     path.write_text(json.dumps(document))
     code, out, err = team.run("review", *team.dirs())
     assert "\x1b" not in out + err
@@ -204,7 +204,7 @@ def test_altered_staged_file_is_refused(team):
     team.add("stable", VERSION)
     team.sign("alice")
     team.sign("bob")
-    artifact = next((team.staging / "targets/stable").iterdir())
+    artifact = next((team.staging / "targets/stable").glob("*x86_64"))
     artifact.write_bytes(b"PROGRAM")
     assert "crustd-1.0.0" in team.fails(*team.publish_args())
     assert not (team.repo / "metadata/2.stable.json").exists()
@@ -295,3 +295,71 @@ def test_signing_without_a_terminal_changes_nothing(team, monkeypatch):
 
     monkeypatch.setattr("builtins.input", no_terminal)
     assert "not signed" in team.fails("sign", *team.dirs(), "--key", team.key("alice"))
+
+
+DESCRIPTION = "stable/crustd-1.0.0.json"
+
+
+def replace_description(team, content: bytes):
+    """Swap the staged description and make the metadata agree with it."""
+    folder = team.staging / "targets/stable"
+    (old,) = folder.glob("*.json")
+    old.unlink()
+    digest = hashlib.sha256(content).hexdigest()
+    (folder / f"{digest}.crustd-1.0.0.json").write_bytes(content)
+
+    def describe(signed):
+        signed["targets"][DESCRIPTION] = {"length": len(content), "hashes": {"sha256": digest}}
+
+    edit_staged(team, "stable", describe)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d.update(note="unknown"),
+        lambda d: d["release"].update(type="CRITICAL"),
+        lambda d: d.update(version="1.0.1"),
+        lambda d: d["requires"].update(min_secure_version="9.0.0"),
+        lambda d: d.pop("release"),
+    ],
+)
+def test_signer_is_not_asked_to_sign_a_wrong_description(team, change):
+    team.start()
+    team.add("stable", VERSION)
+    (path,) = (team.staging / "targets/stable").glob("*.json")
+    document = json.loads(path.read_text())
+    change(document)
+    replace_description(team, json.dumps(document, sort_keys=True).encode())
+    err = team.fails("sign", *team.dirs(), "--key", team.key("alice"), "--yes")
+    assert "crustd-1.0.0.json" in err
+
+
+def test_release_without_a_description_is_refused(team):
+    team.start()
+    team.add("stable", VERSION)
+    edit_staged(team, "stable", lambda signed: signed["targets"].pop(DESCRIPTION))
+    assert "no description" in team.fails("review", *team.dirs())
+
+
+def test_description_without_files_is_refused(team):
+    team.start()
+    team.add("stable", VERSION)
+    edit_staged(team, "stable", lambda signed: signed["targets"].pop(TARGET))
+    assert "no files" in team.fails("review", *team.dirs())
+
+
+def test_changed_description_needs_a_new_signature(team):
+    team.start()
+    team.add("stable", VERSION)
+    team.sign("alice")
+    team.sign("bob")
+    (path,) = (team.staging / "targets/stable").glob("*.json")
+    path.write_bytes(path.read_bytes().replace(b"REGULAR", b"regular"))
+    assert "crustd-1.0.0.json" in team.fails(*team.publish_args())
+
+
+def test_review_shows_the_minimum_secure_version(team):
+    team.start()
+    team.add("stable", VERSION, b"program", "--min-secure-version", "0.9.0")
+    assert "below 0.9.0" in team.ok("review", *team.dirs())

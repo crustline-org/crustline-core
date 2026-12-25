@@ -7,7 +7,7 @@ trusted: it is checked again before every review, signature and publication.
 import hashlib
 import shutil
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -34,7 +34,13 @@ from crust_release.profile import (
     channel_family,
     channel_path,
 )
-from crust_release.releases import Release, parse_release, stored_name
+from crust_release.releases import (
+    Release,
+    describe_file,
+    parse_description,
+    releases_in,
+    stored_name,
+)
 from crust_release.repository import (
     MAX_METADATA_BYTES,
     Repository,
@@ -58,6 +64,8 @@ class Staged:
 
     state: State | None
     roles: dict[str, Metadata]
+    # Descriptions of the releases that are new in this staging, by path.
+    releases: dict[str, Release] = field(default_factory=dict)
 
     @property
     def root(self) -> Metadata[Root]:
@@ -165,6 +173,10 @@ class Staging:
                 _check_channel(staged, role, metadata.signed)
         for target in staged.new_targets():
             self._check_artifact(target)
+            if target.path.endswith(".json"):
+                channel = target.path.split("/")[0]
+                content = self.artifact_path(target).read_bytes()
+                staged.releases[target.path] = parse_description(channel, target.path, content)
         return staged
 
     def _check_artifact(self, target: TargetFile) -> None:
@@ -228,8 +240,11 @@ def _check_channel(staged: Staged, channel: str, signed: Targets) -> None:
         raise ReleaseError(f"{channel}: a channel cannot delegate further")
     published = staged.published(channel)
     known = published.signed.targets if published else {}
+    versions_before = releases_in(channel, known)
+    for version, files in releases_in(channel, signed.targets).items():
+        if version in versions_before and files != versions_before[version]:
+            raise ReleaseError(f"version {version} is already published with different files")
     for path, target in signed.targets.items():
-        parse_release(channel, target)
         if path in known and known[path] != target:
             raise ReleaseError(f"{path} is already published with different content")
 
@@ -281,31 +296,38 @@ def stage_new_repository(staging: Staging, profile: Profile, now: datetime) -> N
 def stage_release(
     staging: Staging,
     state: State,
-    artifacts: list[tuple[Release, Path]],
+    release: Release,
+    artifacts: dict[str, Path],
     drop: list[str],
     now: datetime,
 ) -> None:
-    channel = artifacts[0][0].channel
-    version = artifacts[0][0].version
+    """Stage a release with one file per platform, optionally dropping old versions."""
+    channel = release.channel
     if channel not in state.channels:
         raise ReleaseError(f"{channel} is not a channel of this repository")
     for name in channel_family(channel):
-        if name in state.channels and version in versions(name, state.channels[name].signed):
-            raise ReleaseError(f"version {version} is already published in {name}")
+        if name in state.channels and release.version in releases_in(
+            name, state.channels[name].signed.targets
+        ):
+            raise ReleaseError(f"version {release.version} is already published in {name}")
 
     signed = Targets.from_dict(state.channels[channel].signed.to_dict())
+    published = releases_in(channel, signed.targets)
     for old in drop:
-        paths = [p for p, t in signed.targets.items() if parse_release(channel, t).version == old]
-        if not paths:
+        if old not in published:
             raise ReleaseError(f"version {old} is not published in {channel}")
-        for path in paths:
-            del signed.targets[path]
+        for target in published.pop(old).all():
+            del signed.targets[target.path]
+
     added = []
-    for release, file in artifacts:
-        if release.path in signed.targets:
-            raise ReleaseError(f"{release.path} is given twice")
-        target = signed.targets[release.path] = release.to_target(file)
+    for platform, file in artifacts.items():
+        target = describe_file(release.file_path(platform), file)
+        signed.targets[target.path] = target
         added.append((target, file))
+    description = release.to_bytes()
+    description_target = TargetFile.from_data(release.path, description, ["sha256"])
+    signed.targets[release.path] = description_target
+    releases_in(channel, signed.targets)
 
     definition = state.targets.signed.get_delegated_role(channel)
     signed.version += 1
@@ -313,15 +335,10 @@ def stage_release(
     metadata = Metadata(signed)
     check_size(channel, metadata, definition)
 
+    write_atomically(staging.artifact_path(description_target), description)
     for target, file in added:
-        destination = staging.artifact_path(target)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(file, destination)
+        shutil.copyfile(file, staging.artifact_path(target))
     staging.write(channel, metadata)
-
-
-def versions(channel: str, signed: Targets) -> set[str]:
-    return {parse_release(channel, target).version for target in signed.targets.values()}
 
 
 def sign(staging: Staging, staged: Staged, signer: CryptoSigner) -> list[str]:

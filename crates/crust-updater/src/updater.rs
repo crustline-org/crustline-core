@@ -12,11 +12,11 @@ use url::Url;
 
 use crate::error::{Error, SourceStatus};
 use crate::files::write_atomically;
-use crate::install::{Installation, Installed};
+use crate::install::{Installation, Installed, fetch_verified};
 use crate::profile::{CHANNELS, check_keys};
-use crate::release::Release;
+use crate::release::{Description, MAX_DESCRIPTION_BYTES, Release, description_path, listed};
 use crate::source::Source;
-use crate::tuf::{Client, MAX_METADATA_BYTES, TufError};
+use crate::tuf::{Client, MAX_METADATA_BYTES, Target, TufError};
 
 /// Identifies a repository by the hash of its first root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,9 @@ pub struct Report {
     /// Channels whose metadata was refused, with the reason. A fault in one
     /// channel does not affect the others.
     pub rejected_channels: Vec<(String, String)>,
+    /// Releases left out because their description is missing or not understood,
+    /// by the path of the description, with the reason.
+    pub unusable_releases: Vec<(String, String)>,
 }
 
 /// Works in one installation directory, which it keeps locked.
@@ -129,6 +132,11 @@ impl Updater {
         self.installation().active()
     }
 
+    /// The lowest version that may still be installed, as far as is known.
+    pub fn min_secure_version(&self) -> Result<Option<Version>, Error> {
+        self.installation().min_secure_version()
+    }
+
     /// Asks every source for metadata and reports what the freshest one offers.
     pub async fn check(&self, now: Timestamp) -> Result<Report, Error> {
         let mut statuses = Vec::new();
@@ -161,10 +169,11 @@ impl Updater {
             sources: statuses,
             releases: Vec::new(),
             rejected_channels: Vec::new(),
+            unusable_releases: Vec::new(),
         };
         for channel in CHANNELS {
             match self.list_channel(channel, &mut clients, now).await? {
-                Ok(releases) => report.releases.extend(releases),
+                Ok(targets) => self.read_releases(channel, targets, &mut report).await?,
                 Err(reason) => report.rejected_channels.push((channel.to_owned(), reason)),
             }
         }
@@ -173,13 +182,16 @@ impl Updater {
         Ok(report)
     }
 
-    /// Installs `wanted`, or the newest release if no version is given.
+    /// Installs `wanted`, or the newest release if no version is given, from what
+    /// [`check`](Self::check) found.
+    ///
+    /// The caller sees the report first, because a refused channel or an unusable
+    /// release can mean that the newest release here is not the newest there is.
     pub async fn install(
         &self,
+        report: &Report,
         wanted: Option<&Version>,
-        now: Timestamp,
     ) -> Result<Installed, Error> {
-        let report = self.check(now).await?;
         let release = report
             .releases
             .iter()
@@ -196,6 +208,15 @@ impl Updater {
                     requested: version.clone(),
                 });
             }
+        }
+
+        if let Some(minimum) = self.min_secure_version()?
+            && *version < minimum
+        {
+            return Err(Error::Insecure {
+                requested: version.clone(),
+                minimum,
+            });
         }
 
         // Any source may hold the file, even one whose metadata is not current.
@@ -241,21 +262,86 @@ impl Updater {
         channel: &str,
         clients: &mut [(usize, u64, Client)],
         now: Timestamp,
-    ) -> Result<Result<Vec<Release>, String>, Error> {
+    ) -> Result<Result<Vec<Target>, String>, Error> {
         let mut reason = String::new();
         for (_, _, client) in clients {
             match client.list(channel, now).await {
-                Ok(targets) => {
-                    let releases = targets
-                        .into_iter()
-                        .filter_map(|target| Release::from_target(channel, &self.platform, target));
-                    return Ok(Ok(releases.collect()));
-                }
+                Ok(targets) => return Ok(Ok(targets)),
                 Err(TufError::Source(status)) => reason = status.to_string(),
                 Err(TufError::Store(error)) => return Err(error.into()),
             }
         }
         Ok(Err(reason))
+    }
+
+    /// Adds the releases of one channel to the report.
+    async fn read_releases(
+        &self,
+        channel: &str,
+        targets: Vec<Target>,
+        report: &mut Report,
+    ) -> Result<(), Error> {
+        for (version, files) in listed(channel, &self.platform, targets) {
+            let description = match files.description {
+                Some(target) => self.fetch_description(&target, &mut report.sources).await,
+                None => Err("it has no description".to_owned()),
+            };
+            let description =
+                description.and_then(|content| Description::parse(channel, &version, &content));
+            match description {
+                Ok(description) => {
+                    // Counts even if the release has no file for this platform.
+                    if let Some(minimum) = &description.min_secure_version {
+                        self.installation().raise_min_secure_version(minimum)?;
+                    }
+                    report.releases.extend(files.file.map(|target| Release {
+                        version,
+                        channel: channel.to_owned(),
+                        kind: description.kind,
+                        target,
+                    }));
+                }
+                Err(reason) => {
+                    let path = description_path(channel, &version);
+                    report.unusable_releases.push((path, reason));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the current sources in order. One that fails is marked and from then
+    /// on asked last, so that it does not delay every release.
+    async fn fetch_description(
+        &self,
+        target: &Target,
+        sources: &mut [(Url, SourceStatus)],
+    ) -> Result<Vec<u8>, String> {
+        if target.length > MAX_DESCRIPTION_BYTES {
+            return Err(format!(
+                "its description is larger than {MAX_DESCRIPTION_BYTES} bytes"
+            ));
+        }
+        let (current, incomplete): (Vec<_>, Vec<_>) = sources
+            .iter_mut()
+            .filter(|(_, status)| {
+                matches!(status, SourceStatus::Current | SourceStatus::Incomplete(_))
+            })
+            .partition(|(_, status)| *status == SourceStatus::Current);
+        for (url, status) in current.into_iter().chain(incomplete) {
+            let mut content = Vec::new();
+            let result = match self.source(url) {
+                Ok(source) => fetch_verified(&source, target, &mut content).await,
+                Err(reason) => Err(reason),
+            };
+            match result {
+                Ok(()) => return Ok(content),
+                Err(reason) => {
+                    *status = SourceStatus::Incomplete(format!("{}: {reason}", target.path));
+                }
+            }
+        }
+        Err("no source delivers its description".to_owned())
     }
 
     fn source(&self, url: &Url) -> Result<Source, String> {

@@ -28,7 +28,6 @@ pub struct Target {
     pub path: String,
     pub length: u64,
     pub sha256: [u8; 32],
-    pub custom: serde_json::Value,
     /// Where a source keeps the file, relative to its `targets` directory.
     pub stored_path: String,
 }
@@ -226,7 +225,6 @@ fn to_target(
         path: path.to_owned(),
         length: found.length,
         sha256,
-        custom: found.custom.clone().unwrap_or_default(),
         stored_path,
     })
 }
