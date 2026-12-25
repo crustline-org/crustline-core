@@ -1,0 +1,19 @@
+{
+  "name": "crustline-sign-in",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Second Crustline client in TypeScript, which signs a player in to a node",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "sign-in": "node src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}

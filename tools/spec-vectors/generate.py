@@ -692,6 +692,99 @@ def record_vectors():
     return scenarios
 
 
+def join_vectors():
+    """CRUST-5: player keys, signed attempts, and the choice of the node's key."""
+    server, other = Identity(bytes(range(32))), Identity(b"\xff" * 32)
+    secrets = [bytes(32), hashlib.sha256(b"crustline vector player").digest()]
+    node = SigningKey(hashlib.sha256(b"crustline vector node").digest())
+
+    def player_key(secret, server_id):
+        return SigningKey(hkdf(secret, b"crustline/pid/v1" + server_id))
+
+    player_keys = [
+        {
+            "secret": secret.hex(), "server_id": server_id.hex(),
+            "seed": bytes(key).hex(), "public_key": bytes(key.verify_key).hex(),
+        }
+        for secret in secrets for server_id in (server.id, other.id)
+        for key in [player_key(secret, server_id)]
+    ]  # fmt: skip
+
+    attempts = []
+    for net, who, secret, expires in [
+        (NET, server, secrets[0], 0), (NET, server, secrets[1], NOW + 30_000),
+        (b"\0\1\2\3\4\5\6\7", other, secrets[1], 2**64 - 1),
+    ]:  # fmt: skip
+        nonces = [hashlib.sha256(b"%s nonce %d" % (side, expires)).digest() for side in (b"client", b"server")]
+        channel = hashlib.sha256(b"certificate key %d" % expires).digest()
+        player = player_key(secret, who.id)
+        public_key = bytes(player.verify_key)
+        fields = {0: net, 1: who.id, 2: nonces[0], 3: nonces[1], 4: channel, 5: expires}
+        by_node, by_player = cbor(fields | {6: None}), cbor(fields | {6: public_key})
+        attempts.append({
+            "net": net.hex(), "server_id": who.id.hex(), "client_nonce": nonces[0].hex(),
+            "server_nonce": nonces[1].hex(), "channel": channel.hex(), "expires": str(expires),
+            "node_seed": bytes(node).hex(), "node_key": bytes(node.verify_key).hex(),
+            "node_attempt": by_node.hex(),
+            "node_signature": seal(node, by_node, b"crustline/v1/endpoint\0").hex(),
+            "player_seed": bytes(player).hex(), "player": public_key.hex(),
+            "player_attempt": by_player.hex(),
+            "player_signature": seal(player, by_player, b"crustline/v1/join\0").hex(),
+        })  # fmt: skip
+
+    replacement = SigningKey(hashlib.sha256(b"crustline vector new node").digest())
+    caps = ("announce", "endpoint")
+
+    def delegation(key, who=server, caps=caps, **options):
+        return who.delegation(key and public(key), caps=caps if key else (), **options)
+
+    old, new = delegation(node), delegation(replacement, gen=GEN + 60)
+    rival = delegation(replacement)
+    unknown = server.delegation(b"\x02" + bytes(32), caps=caps)
+    soon = NOW // 1000 + DELTA // 1000
+    cases = []
+
+    def case(name, result, shown, known=(), key=node):
+        cases.append({
+            "name": name, "net": NET.hex(), "server_id": server.id.hex(), "now": NOW,
+            "known": [wire.hex() for wire in known], "shown": [wire.hex() for wire in shown],
+            "result": result, "key": bytes(key.verify_key).hex() if result == "ok" else None,
+        })  # fmt: skip
+
+    def delegated(name, result, *args, **options):
+        case(name, result, [server.inception, delegation(*args, **options)])
+
+    mine = [server.inception, old]
+    case("inception and delegation", "ok", mine)
+    case("nothing", "bad_chain", [])
+    case("inception alone", "bad_chain", [server.inception])
+    case("delegation without its inception", "bad_chain", [old])
+    case("delegation without its inception, which is known", "ok", [old], known=[server.inception])
+    case("nothing shown, everything known", "ok", [], known=mine)
+    case("another server", "bad_chain", [other.inception, delegation(node, other)])
+    case("another server besides the wanted one", "ok", [*mine, other.inception])
+    case("a newer key is shown", "ok", [server.inception, new], known=mine, key=replacement)
+    case("a newer key is known", "stale", mine, known=[server.inception, new])
+    case("a rival delegation is known", "disputed", mine, known=[server.inception, rival])
+    case("a dispute is known, one side is shown", "disputed", mine, known=[*mine, rival])
+    case("a newer delegation ends a known dispute", "ok", [server.inception, new], known=[*mine, rival], key=replacement)
+    case("a known record is useless", "ok", mine, known=[b"\0", old])
+    case("a shown record is useless", "bad_format", [*mine, b"\0"])
+    case("a revoked slot is known", "stale", mine, known=[server.inception, delegation(None, gen=GEN + 60)])
+    case("unknown algorithm", "unsupported_version", [server.inception, unknown])
+    delegated("another slot", "bad_chain", node, slot="backup")
+    delegated("revoked slot", "bad_chain", None)
+    delegated("only the capability endpoint", "ok", node, caps=("endpoint",))
+    delegated("without the capability endpoint", "bad_chain", node, caps=("announce",))
+    delegated("last moment of the delegation", "ok", node, end=NOW // 1000)
+    delegated("one second after its end", "expired", node, end=NOW // 1000 - 1)
+    delegated("begins within the permitted clock difference", "ok", node, start=soon)
+    delegated("begins one second later than permitted", "future_ts", node, start=soon + 1)
+    delegated("revoked and at its end", "expired", None, end=NOW // 1000 - 1)
+    delegated("signed by a stranger", "bad_signature", node, signer=other.root)
+    return {"player_keys": player_keys, "attempts": attempts, "node_keys": cases}
+
+
 def write(folder, name, content):
     text = json.dumps(content, indent=2, ensure_ascii=False) + "\n"
     (folder / name).write_text(text, encoding="utf-8")
@@ -705,6 +798,7 @@ def main():
     write(folder, "cbor.json", cbor_vectors())
     write(folder, "identity.json", identity_vectors())
     write(folder, "records.json", record_vectors())
+    write(folder, "join.json", join_vectors())
 
 
 if __name__ == "__main__":

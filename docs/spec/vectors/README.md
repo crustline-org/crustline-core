@@ -1,6 +1,6 @@
 # Test vectors
 
-These files accompany the drafts of [CRUST-1](../crust-1-records.md) and [CRUST-2](../crust-2-identity.md). An implementation conforms to the drafts only if it gives the expected result for every case.
+These files accompany the drafts of [CRUST-1](../crust-1-records.md), [CRUST-2](../crust-2-identity.md) and [CRUST-5](../crust-5-sign-in.md). An implementation conforms to the drafts only if it gives the expected result for every case.
 
 All byte strings are lowercase hexadecimal. All times are Unix milliseconds. The expected results were written from the specification and do not come from the reference implementation.
 
@@ -43,6 +43,16 @@ An array of scenarios. Each one starts with a verifier that knows no identities.
 | `steps` | Records to process in this order. Each has `wire`, the expected `result`, and `now` if the time differs for this step |
 
 `result` is `ok` or a result code from the specification. Processing a record again gives the result it has at that moment, so a delegation that is already known gives `ok`. Rules about which version of a record replaces another are not tested here, because they belong to CRUST-3.
+
+### `join.json`
+
+For CRUST-5.
+
+| Field | Meaning |
+|---|---|
+| `player_keys` | Derivations of `seed` and `public_key` from `secret` and `server_id` (section 5) |
+| `attempts` | Signed messages (section 3). `expires` is a decimal string, because it can exceed the integers of JSON libraries. `node_attempt` and `player_attempt` are the encoded attempts. Both signatures are made with the deterministic algorithm of RFC 8032, and an implementation MUST reproduce them |
+| `node_keys` | Steps 1 to 3 of section 4. `known` are the records known before and `shown` those of the node, both in processing order. If `result` is `ok`, `key` is the key of the node, without the algorithm byte |
 
 ## Generating the files
 

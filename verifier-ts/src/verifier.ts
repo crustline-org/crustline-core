@@ -1,4 +1,4 @@
-// Steps 6 and later of CRUST-1, section 7, and the identity state of CRUST-2, section 5.
+// Steps 6 and later of CRUST-1, section 7, the identity state of CRUST-2, section 5, and its use in CRUST-5.
 import { verify } from "./ed25519.ts";
 import { serverIdOf } from "./identity.ts";
 import {
@@ -44,6 +44,22 @@ export class Verifier {
       if (error instanceof Refusal) return error.code;
       throw error;
     }
+  }
+
+  /**
+   * CRUST-5, section 4, step 3: the Ed25519 key of a slot for a signature that is not a record.
+   * Throws a `Refusal` if there is none with this capability.
+   */
+  workingKey(subject: Uint8Array, slotName: string, capability: string, now: bigint): Uint8Array {
+    const slot = this.#identities.get(hex(subject))?.slots.get(slotName);
+    refuseUnless(slot !== undefined, "bad_chain");
+    refuseUnless(slot.hashes.length === 1, "disputed");
+    const { key, caps, notBefore, notAfter } = slot.delegation;
+    refuseUnless(notBefore * 1000n <= now + DELTA, "future_ts");
+    refuseUnless(now <= notAfter * 1000n, "expired");
+    refuseUnless(key !== null && caps.includes(capability), "bad_chain");
+    refuseUnless(key[0] === ED25519, "unsupported_version");
+    return key.slice(1);
   }
 
   #check(wire: Uint8Array, now: bigint): void {
