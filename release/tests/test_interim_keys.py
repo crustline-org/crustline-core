@@ -1,0 +1,173 @@
+"""One person without hardware tokens: a key in the TPM and two encrypted files.
+
+On Windows, the software key store stands in for the TPM. It is used through the
+same interface, but shows no PIN window. Elsewhere, an encrypted file stands in.
+"""
+
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from crust_release import tpm
+
+PROFILE = Path(__file__).parent.parent / "profiles/solo.toml"
+TARGET = "stable/crustd-1.0.0-linux-x86_64"
+WINDOWS = sys.platform == "win32"
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path_factory):
+    """A key store of Windows, with names that no other test uses."""
+    if not WINDOWS:
+        pytest.skip("needs Windows")
+    monkeypatch.setattr(tpm, "PROVIDER", "Microsoft Software Key Storage Provider")
+    unique = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path_factory.mktemp("store")))
+    monkeypatch.setattr(tpm, "KEY_NAME_PREFIX", f"crustline-test{unique}-")
+
+
+class Solo:
+    def __init__(self, team, monkeypatch):
+        self.team = team
+        self.keys = team.base / "solo-keys"
+        self.passphrases = {}
+        self.addresses = {}
+        monkeypatch.setattr("crust_release.keys.getpass", self._answer)
+
+    def _answer(self, prompt):
+        return next(text for path, text in self.passphrases.items() if path in prompt)
+
+    def file_key(self, name):
+        path = self.team.base / f"drive-{name}" / f"{name}.pem"
+        out = self.team.ok("file-key", name, "--out", self.keys, "--private", path.parent)
+        self.passphrases[str(path)] = re.search(r"Passphrase: (\S+)", out)[1]
+        self.addresses[name] = path
+
+    def tpm_key(self, name, *options):
+        self.team.ok("tpm-key", name, "--out", self.keys, *options)
+        self.addresses[name] = f"tpm:{name}"
+
+    def sign(self, *names):
+        for name in names:
+            self.team.ok("sign", *self.team.dirs(), "--key", self.addresses[name], "--yes")
+
+    def publish(self):
+        self.team.ok("publish", *self.team.dirs(), "--online-key", self.addresses["online"])
+
+    def start(self):
+        profile = self.team.base / "profile.toml"
+        profile.write_text(PROFILE.read_text().replace("keys/", f"{self.keys.name}/"))
+        self.team.init()
+        self.sign("laptop", "usb-1")
+        self.publish()
+        shutil.copy(self.team.repo / "metadata/1.root.json", self.team.base / "first-root.json")
+        self.release("1.0.0", "laptop", "usb-1")
+
+    def release(self, version, *signers):
+        self.team.add("stable", version)
+        self.sign(*signers)
+        self.publish()
+
+    def replace(self, old, new, *signers):
+        text = (self.team.base / "profile.toml").read_text()
+        (self.team.base / "profile.toml").write_text(re.sub(rf"\b{old}\b", new, text))
+        self.team.ok("change-keys", *self.team.dirs(), "--profile", self.team.base / "profile.toml")
+        self.sign(*signers)
+        self.publish()
+
+    def verify(self):
+        """What a node sees that knows only the first root."""
+        root = self.team.base / "first-root.json"
+        return self.team.ok("verify", "--repo", self.team.repo, "--trusted-root", root)
+
+
+@pytest.fixture
+def solo(team, monkeypatch):
+    return Solo(team, monkeypatch)
+
+
+@pytest.fixture
+def started(solo, request):
+    if WINDOWS:
+        request.getfixturevalue("store")
+        solo.tpm_key("laptop", "--no-pin")
+        solo.tpm_key("online", "--no-pin")
+    else:
+        solo.file_key("laptop")
+        solo.file_key("online")
+    solo.file_key("usb-1")
+    solo.file_key("usb-2")
+    solo.start()
+    return solo
+
+
+def test_a_lost_laptop_is_replaced_without_reinstalling_nodes(started):
+    started.file_key("yubikey")
+    started.replace("laptop", "yubikey", "usb-1", "usb-2")
+    started.release("1.0.1", "yubikey", "usb-1")
+    assert TARGET in started.verify()
+    assert "1.0.1" in started.verify()
+
+
+def test_one_key_alone_releases_nothing(started):
+    team = started.team
+    team.add("stable", "1.0.1")
+    started.sign("laptop")
+    error = team.fails("publish", *team.dirs(), "--online-key", started.addresses["online"])
+    assert "stable has 1 of 2" in error
+
+
+def test_the_file_is_useless_without_its_passphrase(solo):
+    solo.file_key("usb-1")
+    path = solo.addresses["usb-1"]
+    assert b"BEGIN ENCRYPTED PRIVATE KEY" in path.read_bytes()
+    assert not (solo.keys / "usb-1.pem").exists()
+    solo.team.start()
+    solo.team.add("stable", "1.0.0")
+    solo.passphrases[str(path)] = "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA"
+    error = solo.team.fails("sign", *solo.team.dirs(), "--key", path, "--yes")
+    assert "cannot read private key" in error
+
+
+def test_a_passphrase_may_be_typed_loosely(started):
+    path = str(started.addresses["usb-1"])
+    started.passphrases[path] = started.passphrases[path].lower().replace("-", " ")
+    started.release("1.0.1", "usb-1", "usb-2")
+
+
+def test_a_file_key_is_never_replaced(solo):
+    solo.file_key("usb-1")
+    before = solo.addresses["usb-1"].read_bytes()
+    drive = solo.addresses["usb-1"].parent
+    error = solo.team.fails("file-key", "usb-1", "--out", solo.keys, "--private", drive)
+    assert "already exists" in error
+    # Nor when only the public file is gone.
+    (solo.keys / "usb-1.pub.json").unlink()
+    error = solo.team.fails("file-key", "usb-1", "--out", solo.keys, "--private", drive)
+    assert "already exists" in error
+    assert solo.addresses["usb-1"].read_bytes() == before
+
+
+def test_a_tpm_key_is_never_replaced(solo, store):
+    solo.tpm_key("laptop", "--no-pin")
+    public = solo.keys / "laptop.pub.json"
+    before = public.read_text()
+    public.unlink()
+    error = solo.team.fails("tpm-key", "laptop", "--out", solo.keys, "--no-pin")
+    assert "already holds a key named laptop" in error
+    solo.team.ok("import-key", "laptop", "--out", solo.keys, "--key", "tpm:laptop")
+    assert public.read_text() == before
+
+
+def test_a_missing_tpm_key_is_reported(solo, store):
+    error = solo.team.fails("import-key", "eve", "--out", solo.keys, "--key", "tpm:eve")
+    assert "no key named eve" in error
+
+
+@pytest.mark.skipif(WINDOWS, reason="Windows has the interface")
+def test_other_systems_say_that_they_cannot_use_a_tpm(solo):
+    error = solo.team.fails("tpm-key", "laptop", "--out", solo.keys)
+    assert "only on Windows" in error
+    assert not (solo.keys / "laptop.pub.json").exists()
