@@ -8,7 +8,7 @@
 - `TTLmax(type)` — the limit on the lifetime of a type, set by the specification ([11.2](11-protocols-and-data.md#112-record-types)).
 - `I_H(s)` — the identity state of subject `s` known to Hub `H`.
 - `Store_H` — the set of records stored by Hub `H`. At most one record per key, apart from conflict evidence.
-- `ver(r) = (gen, ts, h)` — the version of a record: delegation generation of the signing key, author's time, hash. Versions are compared lexicographically.
+- `ver(r) = (gen, ts, h)` — the version of a record: delegation generation of the signing key, author's time, hash. Versions are compared under the rule in [4.3](#43-replacement-rule): first `gen`, then `ts`, and when both are equal the record with the **lower** hash is newer.
 - `hwm_H(K)` — the highest version seen for a key.
 - `floor_H(s, slot)` — the delegation of a slot with the highest `gen` known to the Hub, including a revocation.
 
@@ -68,9 +68,17 @@ The order in which records arrive does not affect the result: the function that 
 |---|---|---|
 | Duplicate | `h(r) = hwm.h` | Nothing. Not written to the log. Response "already present" |
 | Stale | `ver(r)` is lower than `hwm` by generation or by `ts` | Rejected with `stale`. Not stored |
-| Sequence conflict | The generation and `ts` are equal, `h(r) ≠ hwm.h` | The record with the lower hash is stored. The second is kept as evidence of double signing, at most one pair per key. The subject receives the objective mark `equivocated`. Both records of the pair are entered in the log ([4.8](#48-synchronization-mechanisms)) |
+| Sequence conflict | The generation and `ts` are equal, `h(r) ≠ hwm.h` | The record with the lower hash is the current one. The subject receives the objective mark `equivocated`. One pair per key is kept as evidence under the rule below. Both records of the pair are entered in the log ([4.8](#48-synchronization-mechanisms)) |
 
 A sequence conflict in ordinary records is not a question of trust: both versions were signed by the same current key. The deterministic choice by hash is needed only for convergence. The `equivocated` mark is passed on during synchronization together with the evidence, and presentation rules may take it into account.
+
+**Which pair is kept as evidence.** The rule must give the same result at all Hubs with any delivery order, otherwise the digests will never converge:
+
+1. Of all conflicts of a key, the newest is taken: the one with the highest pair `(gen, ts)`.
+2. Of the records in this conflict, the two with the lowest hashes are kept. The third and any further signatures for the same time are not kept.
+3. The pair is kept until `ts + TTLmax(type) + Δ`, that is, as long as the key's `hwm` ([4.6](#46-expiry-deletion-and-tombstones)), and is **not deleted when a newer version of the key appears**. Otherwise a new version would hide the fact of double signing. The `equivocated` mark is removed together with the pair.
+
+The same rule of the two lowest hashes applies to the pair of evidence for a delegation dispute ([3.8](03-records-and-identity.md#38-identity-conflicts)). Its retention period is set in [4.5](#45-identity-records).
 
 Conflicts in identity records are handled under section [3.8](03-records-and-identity.md#38-identity-conflicts), without choosing a winner.
 
@@ -155,17 +163,19 @@ Synchronization is always a request by the receiver. Every record received goes 
 
 **Change log.** Every Hub keeps a log `(pos, K, h)` with a local increasing position. The log has a **generation identifier** `log_id`: 128 random bits. A new `log_id` is created when the database is created, whenever the database is restored from a copy, when the log is reset, on leaving the `recovering` state, and after an unclean Hub shutdown. The receiver's cursor is the pair `(log_id, pos)`. The request `sync/log?since=log_id:pos` returns the changes after the cursor.
 
-**The log returns headers.** **[DECISION of revision 2.2, approved]** The `sync/log` response contains headers `(pos, K, h, ver)` without record bodies. The receiver:
+**The log returns headers.** **[DECISION of revision 2.2, approved]** The `sync/log` response contains headers `(pos, K, h, ver, ev)` without record bodies. The `ev` flag marks a record kept as evidence of a conflict. The receiver:
 
 1. Skips a header in only two cases: the hash `h` is already known to it (as a current record or as stored evidence), or the header's pair `(gen, ts)` is **strictly lower** than the pair from `hwm(K)`. The body of such a record is not requested. This eliminates repeated transfer of one record from several neighbors.
    - A header with the same pair `(gen, ts)` and an unknown hash is always requested, even if its hash is higher. Otherwise the second signature would not reach the receiver, and the `equivocated` mark ([4.4](#44-duplicates-and-sequence-conflicts)) would not spread.
+   - A header with the `ev` flag and an unknown hash is always requested, **including when its version is lower than `hwm(K)`**. The `sync/fetch` response to such a hash contains both records of the pair. Otherwise a newer version of the key would hide the `equivocated` mark from those who have not seen the pair.
    - For identity records (`id.*`) the comparison by `ts` is not applied: any unknown hash whose generation is not lower than the slot's `floor_H` is requested. Two delegations of one generation with different content may have different `ts`, and every Hub needs both so that the `disputed` state ([3.8](03-records-and-identity.md#38-identity-conflicts), condition V8) becomes the same everywhere.
 2. Requests the missing bodies in a batch by hash (`sync/fetch`). Identity records are requested first.
 3. Applies the full acceptance rule in [4.3](#43-replacement-rule) to each body. A header is a hint: a false header leads only to an extra or a missed request.
 4. If the neighbor answers "no" (the record has already been displaced by a newer one), the receiver does nothing: the header of the new version will come later in the log.
 5. Moves the cursor only after the whole batch has been processed. A failure in the middle leads to a repeated request, which is harmless.
+6. **Postponed headers.** A record may be rejected for a reason that will pass by itself: `future_ts` (the neighbor's clock is slightly ahead) or a signature by the key of a delegation the receiver does not know yet. Such a header is not lost: it is stored next to the cursor and requested again until the record is accepted, displaced or finally rejected. Headers with `ts` not higher than `now_H + 2Δ` are postponed. If a batch contains a header with a higher `ts`, the neighbor's clock is ahead by more than `Δ`, and the cursor for this neighbor does not move: the batch is requested again after the usual delay. The number of postponed headers per neighbor is limited. The argument "the next announcement will replace the missed one" does not work here: the next announcement of the same server through the same neighbor is ahead of the clock in the same way.
 
-**Evidence in the log.** Both records of a pair that results in `equivocated` or `disputed` are entered in the log as separate headers and are included in the `sync/heads` response and in the digests. A record kept as evidence is served through `sync/fetch` in the same way as a current one. Revision 2.1 did not specify this, because the log returned bodies. The correction was made after the cross-check of revision 2.2: the first wording of step 1 ("not newer than `hwm`") hid the second record of the pair.
+**Evidence in the log.** Both records of a pair that results in `equivocated` or `disputed` are entered in the log as separate headers and are included in the `sync/heads` response and in the digests. A record kept as evidence is served through `sync/fetch` in the same way as a current one, and a request for either hash of the pair returns both records. Revision 2.1 did not specify this, because the log returned bodies. The correction was made after the cross-check of revision 2.2: the first wording of step 1 ("not newer than `hwm`") hid the second record of the pair.
 
 A Hub reveals a log position to its neighbors only after the position has been committed to disk.
 
@@ -180,7 +190,7 @@ Without `log_id`, after a neighbor was restored from a copy the receiver would c
 
 **Unclean shutdown.** **Change in revision 2.2, for slice V2.** A Hub's catalog is stored with deferred flushing to disk ([11.7](11-protocols-and-data.md#117-hub-data-model)). After a power failure, the last log positions may disappear and then be assigned to other records. A neighbor with an earlier cursor would silently miss changes. A Hub that finds at startup that its previous shutdown was not clean therefore creates a new `log_id`. Source: `tech/03-storage-crypto.md`, 2.4.
 
-**Log cleanup.** The log is compacted: for each key, the last entry remains. Entries older than the horizon `H_log` are deleted. **[ASSUMPTION]**: 24 hours. A request with a cursor older than the horizon is handled as a reset cursor.
+**Log cleanup.** The log is compacted: for each key, the last entry remains and, separately, the headers of both records of a stored evidence pair. Compaction does not delete half of a pair. Entries older than the horizon `H_log` are deleted. **[ASSUMPTION]**: 24 hours. A request with a cursor older than the horizon is handled as a reset cursor.
 
 **What is compared by buckets and what is not.**
 
@@ -191,7 +201,19 @@ Without `log_id`, after a neighbor was restored from a copy the receiver would c
 
 Reason for the second row: live announcements change constantly, their buckets differ almost always, and the comparison turns into a constant transfer (`tech/02-networking.md`, 5.1). The tombstone of an announcement is passed on through the log, like any version.
 
-**Status of the second row.** Approved conditionally. Until check K-6, the reference implementation keeps an option to enable regular comparison of announcements through a parameter. The rule becomes final if K-6 shows convergence after a break and compliance with the properties in [4.9](#49-convergence-and-acceptable-divergence), and the extended model (below) finds no violations. What is already known: properties P1 and P2 ([4.9a](#49a-checking-the-properties-on-adversarial-histories)) do not depend on the delivery mechanism, because the model allows arbitrary delivery. Only liveness, that is, the time a record takes to arrive, depends on the mechanism. The existing model contains no log and no cursors, so it has **not verified** liveness without the comparison.
+**Status of the second row.** Approved conditionally. Until check K-6, the reference implementation keeps an option to enable regular comparison of announcements through a parameter. The rule becomes final if K-6 shows convergence after a break and compliance with the properties in [4.9](#49-convergence-and-acceptable-divergence), and the extended model (below) finds no violations. What is already known: properties P1 and P2 ([4.9a](#49a-checking-the-properties-on-adversarial-histories)) do not depend on the delivery mechanism, because the model allows arbitrary delivery. Only liveness, that is, the time a record takes to arrive, depends on the mechanism. The model in [4.9a](#49a-checking-the-properties-on-adversarial-histories) contains no log and no cursors.
+
+**The first half of K-6: the extended model.** It was done separately, in the repository of the reference implementation (directory `model/`, described in its README). The result is given from the report of the model's authors and was not rechecked while preparing this document:
+
+| Variant of the rules | Histories out of 100,000 in which the liveness of [4.9](#49-convergence-and-acceptable-divergence) is violated |
+|---|---|
+| The text of [4.8](#48-synchronization-mechanisms) before this change, without regular comparison of announcements | 1,862 lose a record, 719 lose a tombstone |
+| With postponed headers (step 6) and a reset of the Hub's own cursors on entering `recovering` ([4.10](#410-recovery)), without regular comparison | 0 |
+| With regular comparison of announcements | 0 |
+
+Conclusion: regular comparison of announcements can be dropped **only together with** step 6 and the rule on cursors in [4.10](#410-recovery). Both rules have been added to the plan as mandatory. Regardless of the comparison, the model showed two more errors in the text: a newer version hid the `equivocated` mark, and the choice of the stored evidence pair was not deterministic. They have been corrected in [4.4](#44-duplicates-and-sequence-conflicts) and in step 1.
+
+The row remains conditional: the second half of K-6, a measurement on 10,000 records in the PoC, has not been done. The model does not contain partial replication or temporary refusals under local policy (a quota, a reachability check that has not finished yet). Such a refusal loses an announcement in the same way as `future_ts`. **[ASSUMPTION, not modeled]**: for announcements the loss is made up by the server's next publication, because the reason for the refusal is not related to the announcement itself. This is checked when the model is extended before gate P0.
 
 **Digest comparison.** For each pair (scope, type) of long-lived records, the records are distributed into 256 buckets by the first byte of `SHA-256(K)`. The digest of a bucket is the SHA-256 of the sorted list of pairs `(K, h)`. The receiver compares digests and requests the buckets that differ. A digest is an optimization: a false digest from a neighbor leads only to an extra or a missed download, never to accepting something invalid.
 
@@ -267,7 +289,7 @@ Limitations of the model: one subject, one slot, three Hubs, no profile B, no pa
 | Outdated backup | On loading, all expired records are deleted. All signatures are verified again. A new `log_id` is created. The Hub enters the `recovering` state. `t_max` is kept separately from the database and is not rolled back with it |
 | Long network partition | After the connection is restored, cursors are outdated, the neighbor answers `cursor_reset`, and a comparison is performed under [4.8](#48-synchronization-mechanisms): digests for long-lived records and a list of headers for short-lived ones. There is no separate mode |
 | Unclean Hub shutdown (power failure, crash) | A new `log_id` is created and the Hub enters the `recovering` state. Reason: the catalog file is written with deferred flushing ([11.7](11-protocols-and-data.md#117-hub-data-model)), and the last changes to `hwm`, `floor_H` and the log may not have reached the disk. Neighbors receive `cursor_reset` and compare again |
-| `recovering` state | The Hub reports it in the `info` response. The catalog is served with this mark. The state is cleared after the first full comparison with at least one neighbor: digest comparison for long-lived records and receipt of the header list for short-lived ones. **[ASSUMPTION]**: two are recommended |
+| `recovering` state | The Hub reports it in the `info` response. The catalog is served with this mark. **On entering the state, the Hub resets its own cursors for all neighbors.** Reason: the cursors are stored in a file that is flushed to disk immediately, while the catalog is written with a delay ([11.7](11-protocols-and-data.md#117-hub-data-model)), so after a failure a cursor may be ahead of the catalog, and the missed records would never be requested. The state is cleared after the first full comparison with at least one neighbor: digest comparison for long-lived records and receipt of the header list for short-lived ones. **[ASSUMPTION]**: two are recommended |
 
 Why recovery is safe without the stored `hwm` and `floor_H`. After losing them, a Hub may temporarily accept from a lagging neighbor a stale version that has not yet expired, or a previous delegation that has not yet expired. In the `recovering` state, identity records are requested from neighbors before the subject's other records are accepted. The stale version will be replaced at the first comparison with any neighbor that has a newer version or a tombstone. Neighbors keep a tombstone until every older version has expired ([4.6](#46-expiry-deletion-and-tombstones)). The window in which a stale record is shown is therefore limited to the `recovering` state.
 

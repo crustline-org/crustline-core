@@ -133,7 +133,8 @@ identity_evidence(id, kind, record_a, record_b)                   conflict evide
 records(type, subject, tag, gen, ts, expires, del, hash, game, bytes)  PK (type, subject, tag)
 hwm(type, subject, tag, gen, ts, hash, keep_until)                highest versions seen (gen, ts, h)
 equivocation(type, subject, tag, record_a, record_b)
-changelog(pos PK, type, subject, tag, gen, ts, hash, at)          compacted log; a row yields the header (pos, K, h, ver)
+changelog(pos PK, type, subject, tag, gen, ts, hash, ev, at)      compacted log; a row yields the header (pos, K, h, ver, ev)
+pending_headers(hub_id, type, subject, tag, gen, ts, hash, until) postponed headers (4.8, step 6)
 buckets(scope, type, bucket, digest)
 peers(hub_id PK, endpoints, last_ok, last_fail, source, asn, cursor)
 reach(subject, endpoint, last_probe, result)
@@ -150,10 +151,10 @@ Outside the database, in a separate small state file: `t_max` ([4.7a](04-synchro
 |---|---|---|
 | Important | `identities`, `identity_evidence`, `peers`, `policy_state`, `mirror_objects` | Flush to disk on every transaction |
 | State file, not part of the database | `t_max`, `log_id` | A record with a number and a checksum, written alternately to two copies, flushed to disk. It is not part of a database backup and is not rolled back when the database is restored ([4.10](04-synchronization.md#410-recovery)). On recovery `log_id` is replaced with a new one |
-| Catalog, recoverable from neighbors | `records`, `hwm`, `equivocation`, `changelog`, `buckets`, `reach`, `probe_budget` | Deferred flush, batched writes |
+| Catalog, recoverable from neighbors | `records`, `hwm`, `equivocation`, `changelog`, `pending_headers`, `buckets`, `reach`, `probe_budget` | Deferred flush, batched writes |
 
 - Server announcements live for 15 minutes and are recovered from neighbors. They are held in memory and written in batches. **[ASSUMPTION]**: once every 10 seconds.
-- A transaction across both files at once is not atomic. The write order: the important file first, then the catalog. A discrepancy after a failure is resolved by the `recovering` state ([4.10](04-synchronization.md#410-recovery)) and a new `log_id` ([4.8](04-synchronization.md#48-synchronization-mechanisms)).
+- A transaction across both files at once is not atomic. The write order: the important file first, then the catalog. Neighbor cursors (`peers.cursor`) are in the "Important" file and may be ahead of the catalog after a failure, so they are reset on entering `recovering` ([4.10](04-synchronization.md#410-recovery)). A discrepancy after a failure is resolved by the `recovering` state ([4.10](04-synchronization.md#410-recovery)) and a new `log_id` ([4.8](04-synchronization.md#48-synchronization-mechanisms)).
 - Target for disk writes. **[ASSUMPTION]**: at most 100 GB a day with 10,000 servers. Verified on a physical disk at slice V2.
 - The database of a game server node remains a single file flushed to disk on every transaction: losing a confirmed ban or a spent token is unacceptable.
 
