@@ -21,7 +21,7 @@ pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position
 use run_file::{Run, RunFile};
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// Largest sum of record sizes in one page, in bytes.
 const PAGE_SIZE: usize = 16 * 1024;
 const CLOCK_SAVE_INTERVAL: u64 = 60_000;
@@ -46,6 +46,21 @@ pub struct Page {
     pub wires: Vec<Vec<u8>>,
     /// The tag to continue after, if there are more records.
     pub next: Option<Vec<u8>>,
+}
+
+/// Everything a client needs to verify one server.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ListedServer {
+    pub inception: Vec<u8>,
+    pub delegation: Vec<u8>,
+    pub announcement: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CatalogPage {
+    pub servers: Vec<ListedServer>,
+    /// Where to continue, if there are more servers.
+    pub next: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +283,46 @@ impl Store {
             }
             last_tag = Some(row.get(0)?);
             page.wires.push(wire);
+        }
+        Ok(page)
+    }
+
+    /// Servers with a valid announcement, of all games or of one. A server
+    /// that renews its announcement moves to the end, so somebody who reads
+    /// all pages may see it twice but does not miss it.
+    pub fn servers(&self, game: Option<&str>, after: u64, now: u64) -> Result<CatalogPage> {
+        let filter = match game {
+            Some(_) => "game = ?3",
+            None => "game IS NOT NULL AND ?3 IS NULL",
+        };
+        let mut query = self.db.prepare_cached(&format!(
+            "SELECT own.row, inception, delegations.wire, own.wire
+             FROM records AS own
+             JOIN identities ON id = own.subject
+             JOIN delegations USING (subject, slot, generation)
+             WHERE own.row > ?1 AND valid_until >= ?2 AND {filter}
+             ORDER BY own.row"
+        ))?;
+        let mut rows = query.query(params![after, now, game])?;
+        let mut page = CatalogPage {
+            servers: Vec::new(),
+            next: None,
+        };
+        let mut size = 0;
+        let mut last = after;
+        while let Some(row) = rows.next()? {
+            let server = ListedServer {
+                inception: row.get(1)?,
+                delegation: row.get(2)?,
+                announcement: row.get(3)?,
+            };
+            size += server.inception.len() + server.delegation.len() + server.announcement.len();
+            if size > PAGE_SIZE {
+                page.next = Some(last);
+                break;
+            }
+            last = row.get(0)?;
+            page.servers.push(server);
         }
         Ok(page)
     }

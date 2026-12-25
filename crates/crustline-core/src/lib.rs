@@ -9,6 +9,7 @@
 //! [CRUST-1]: https://github.com/crustline-org/crustline-core/blob/main/docs/spec/crust-1-records.md
 //! [CRUST-2]: https://github.com/crustline-org/crustline-core/blob/main/docs/spec/crust-2-identity.md
 
+pub mod announcement;
 pub mod cbor;
 mod code;
 pub mod identity;

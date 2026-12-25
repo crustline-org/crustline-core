@@ -80,6 +80,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/records", post(publish))
         .route("/crustline/v1/records/{type}/{subject}", get(records))
         .route("/crustline/v1/id/{id}", get(identity))
+        .route("/crustline/v1/servers", get(servers))
         .route("/crustline/v1/sync/log", get(sync_log))
         .route("/crustline/v1/sync/heads", get(sync_heads))
         .route("/crustline/v1/sync/fetch", post(sync_fetch))
@@ -199,6 +200,34 @@ async fn records(
     Ok(Cbor(map([
         byte_strings(page.wires),
         page.next.map_or(Value::Null, Value::Bytes),
+    ])))
+}
+
+#[derive(Deserialize)]
+struct CatalogQuery {
+    game: Option<String>,
+    /// The value of `next` in the previous page.
+    #[serde(default)]
+    after: u64,
+}
+
+async fn servers(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<CatalogQuery>,
+) -> Result<Cbor, Failure> {
+    let page = hub
+        .with_store(move |store, now| store.servers(query.game.as_deref(), query.after, now))
+        .await?;
+    let servers = page.servers.into_iter().map(|server| {
+        byte_strings(vec![
+            server.inception,
+            server.delegation,
+            server.announcement,
+        ])
+    });
+    Ok(Cbor(map([
+        Value::Array(servers.collect()),
+        page.next.map_or(Value::Null, Value::Uint),
     ])))
 }
 

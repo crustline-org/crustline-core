@@ -1,6 +1,7 @@
 //! The rules that decide which records a Hub keeps.
 
 use anyhow::{Context, Result, bail};
+use crustline_core::announcement::Announcement;
 use crustline_core::identity::{Applied, D_MAX, Identity};
 use crustline_core::record::{Network, Record, RecordHash, RecordType, Signer, max_lifetime};
 use crustline_core::{Code, DELTA_MS};
@@ -326,8 +327,8 @@ fn put_version(tx: &Transaction, new: &Valid) -> Result<()> {
     let subject = record.subject_id().0;
     tx.prepare_cached(
         "INSERT OR REPLACE INTO records
-         (type, subject, tag, slot, generation, ts, hash, valid_until, wire)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         (type, subject, tag, slot, generation, ts, hash, valid_until, wire, game)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute(params![
         record.kind(),
@@ -338,7 +339,8 @@ fn put_version(tx: &Transaction, new: &Valid) -> Result<()> {
         record.ts(),
         record.hash().0,
         new.valid_until,
-        record.wire()
+        record.wire(),
+        Announcement::from_record(record).map(|announcement| announcement.game)
     ])?;
     tx.prepare_cached(
         "INSERT OR REPLACE INTO versions (type, subject, tag, generation, ts, hash, keep_until)
