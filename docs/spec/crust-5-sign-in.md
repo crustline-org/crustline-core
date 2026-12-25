@@ -79,6 +79,8 @@ finish-answer = {
 | `begin` | `/crustline/v1/join/begin` |
 | `finish` | `/crustline/v1/join/finish` |
 
+A node may also answer `GET /crustline/v1/hubs` on the same connection with the Hubs that show it, as an array of at most 16 texts such as `https://192.0.2.1:8443#<HubID>`. A client treats them as claims: it uses a Hub only after the Hub has proven its HubID, and does not connect to local addresses without the permission of the user. If a node does not know the path, the sign-in is still valid.
+
 - Nonces MUST come from a cryptographically secure random generator and MUST NOT be used twice.
 - A request body is at most 1024 bytes long. A client MUST limit how much of an answer it reads. 64 KiB is enough for every answer of this draft.
 - Unknown fields of an answer are ignored. No signature covers them, so a client MUST NOT base a security decision on them.

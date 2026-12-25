@@ -4,7 +4,7 @@
 //!
 //! The message formats are provisional.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -13,10 +13,11 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use crustline_core::cbor::{self, Value};
 use crustline_core::join::Attempt;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::random;
 use crustline_net::server::{Limits, serve};
@@ -39,10 +40,13 @@ const LIFETIME: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 1024;
 /// Longest nickname in characters.
 const MAX_NICKNAME: usize = 24;
+/// Most Hubs that players are told about.
+const MAX_HUBS: usize = 16;
 /// Most players that the test room shows.
 const MAX_LISTED: usize = 100;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
+type HubSource = Box<dyn Fn() -> Vec<HubAddress> + Send + Sync>;
 
 pub struct Endpoint {
     network: Network,
@@ -59,6 +63,7 @@ pub struct Endpoint {
     events: Events,
     /// The built-in test room: players who signed in, with the latest last.
     room: Mutex<Vec<[u8; 32]>>,
+    hubs: OnceLock<HubSource>,
 }
 
 impl Endpoint {
@@ -79,7 +84,14 @@ impl Endpoint {
             tokens: Mutex::default(),
             events: Events::new()?,
             room: Mutex::default(),
+            hubs: OnceLock::new(),
         }))
+    }
+
+    /// Where to get the Hubs that players are told about. Until then, they are
+    /// told about none.
+    pub fn show_hubs(&self, source: impl Fn() -> Vec<HubAddress> + Send + Sync + 'static) {
+        let _ = self.hubs.set(Box::new(source));
     }
 
     /// Serves players until `stop` completes.
@@ -88,6 +100,7 @@ impl Endpoint {
         let router = Router::new()
             .route("/crustline/v1/join/begin", post(begin))
             .route("/crustline/v1/join/finish", post(finish))
+            .route("/crustline/v1/hubs", get(hubs))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .with_state(self);
         let limits = Limits {
@@ -316,6 +329,16 @@ fn is_nickname(text: &str) -> bool {
 fn answer(value: &Value) -> Response {
     let kind = [(header::CONTENT_TYPE, "application/cbor")];
     (kind, cbor::encode(value)).into_response()
+}
+
+/// Hubs that show this server. A player who knows them finds it again after it
+/// has moved. Private servers have none.
+async fn hubs(State(endpoint): State<Arc<Endpoint>>) -> Response {
+    let hubs = endpoint.hubs.get().map(|source| source());
+    let hubs = hubs.into_iter().flatten();
+    let hubs = hubs.take(MAX_HUBS);
+    let hubs = hubs.map(|hub| Value::Text(hub.to_full_text()));
+    answer(&Value::Array(hubs.collect()))
 }
 
 async fn begin(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {

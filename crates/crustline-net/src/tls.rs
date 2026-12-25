@@ -117,8 +117,23 @@ impl Connection {
     /// Sends a CBOR array and reads a CBOR answer of limited size.
     pub async fn post(&mut self, path: &str, items: Vec<Value>, limit: usize) -> Result<Value> {
         let body = cbor::encode(&Value::Array(items));
+        self.send(Method::POST, path, body, limit).await
+    }
+
+    /// Reads a CBOR answer of limited size.
+    pub async fn get(&mut self, path: &str, limit: usize) -> Result<Value> {
+        self.send(Method::GET, path, Vec::new(), limit).await
+    }
+
+    async fn send(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        limit: usize,
+    ) -> Result<Value> {
         let request = Request::builder()
-            .method(Method::POST)
+            .method(method)
             .uri(format!("https://crustline.invalid{path}"))
             .header("content-type", "application/cbor")
             .body(Full::new(body.into()))?;

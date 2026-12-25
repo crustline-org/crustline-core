@@ -33,8 +33,8 @@ impl HttpPeer {
     }
 
     /// The identity that the Hub has proven, or the one it has to prove.
-    pub async fn id(&self) -> Option<SubjectId> {
-        self.hub.id().await
+    pub fn id(&self) -> Option<SubjectId> {
+        self.hub.id()
     }
 
     pub async fn network(&self) -> Result<Network> {

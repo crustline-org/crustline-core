@@ -7,13 +7,16 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use crust_updater::RepoId;
+use crustline_client::finder::Finder;
 use crustline_client::hub::HubClient;
+use crustline_client::hub_list::HubList;
 use crustline_core::announcement::{self, Announcement, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
 use crustline_hub::service;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
+use crustline_net::outgoing::AddressRange;
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::adapters::{self, Adapters, Right};
@@ -25,11 +28,11 @@ use crustline_node::panel::Panel;
 use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
-use crustline_node::publisher::{Schedule, run};
+use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, LocalApiSettings, PanelSettings, QuerySettings, Settings, Visibility,
-    parse_encoding, sign_in_listen,
+    HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings, QuerySettings, Settings,
+    Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use encoding_rs::Encoding;
@@ -134,6 +137,17 @@ struct ManualOptions {
     /// repeated. Without the HubID, whoever answers is accepted.
     #[arg(long = "hub", value_name = "ADDRESS", required = true)]
     hubs: Vec<HubAddress>,
+    /// How many Hubs should show the server. If fewer are named, the node finds
+    /// the others by itself. With 0 it uses only those that are named.
+    #[arg(long, value_name = "NUMBER", default_value_t = PUBLISH_TO)]
+    publish_to: usize,
+    /// File with the Hubs that have answered before.
+    #[arg(long, value_name = "FILE", default_value = "hubs.txt")]
+    hub_list: PathBuf,
+    /// Local network in which found Hubs may be, such as 192.168.1.0/24. Other
+    /// addresses that are not public are refused, except those of --hub.
+    #[arg(long = "allow-network", value_name = "NETWORK")]
+    allowed: Vec<AddressRange>,
     /// Name of the server, for people. By default the name that the game gives.
     #[arg(long, required_unless_present_any = ["query", "home"])]
     name: Option<String>,
@@ -315,10 +329,15 @@ struct Node {
     identity: PathBuf,
     accounts: PathBuf,
     adapters: PathBuf,
+    hub_list: PathBuf,
+    /// Networks that are not public, but may have Hubs.
+    allowed: Vec<AddressRange>,
     settings: Settings,
     /// The settings file of an installed node.
     file: Option<PathBuf>,
     hub: Option<service::Options>,
+    /// The public address of that Hub, if it has one.
+    own_hub: Option<HubAddress>,
 }
 
 impl Node {
@@ -327,6 +346,8 @@ impl Node {
             adapters: adapters::file_beside(&identity),
             identity,
             accounts: options.accounts,
+            hub_list: options.hub_list,
+            allowed: options.allowed,
             settings: Settings {
                 name: options.name,
                 game: options.game,
@@ -338,6 +359,7 @@ impl Node {
                 }),
                 visibility: Visibility::Public,
                 hubs: options.hubs,
+                publish_to: options.publish_to,
                 listen: options.listen,
                 sign_in_address: options.sign_in_address,
                 hub: HubSettings::default(),
@@ -349,6 +371,7 @@ impl Node {
             },
             file: None,
             hub: None,
+            own_hub: None,
         }
     }
 
@@ -359,17 +382,24 @@ impl Node {
         }
         let hub = settings.hub.enabled.then(|| hub_options(home, &settings));
         let hub = hub.transpose()?;
+        let mut own_hub = None;
         if let Some(hub) = &hub {
-            let id = hex::encode(LocalIdentity::open(&hub.identity)?.id().0);
-            let own = format!("https://127.0.0.1:{}#{id}", hub.listen.port());
-            settings.hubs.push(own.parse()?);
+            let id = LocalIdentity::open(&hub.identity)?.id();
+            let local = HubAddress::from_parts("127.0.0.1", hub.listen.port())?;
+            settings.hubs.push(local.with_id(id));
+            let public = settings.hub_address();
+            let public = public.map(|at| HubAddress::from_parts(&at.host, at.port));
+            own_hub = public.transpose()?.map(|public| public.with_id(id));
         }
         Ok(Self {
             identity: home.server_identity(),
             accounts: home.accounts(),
             adapters: home.adapters(),
+            hub_list: home.hub_list(),
+            allowed: Vec::new(),
             file: Some(home.settings()),
             hub,
+            own_hub,
             settings,
         })
     }
@@ -418,9 +448,20 @@ impl Node {
         };
         let network = identity.network();
         let hubs = hubs.into_iter().map(|hub| HubClient::new(hub, network));
-        let hubs: Vec<_> = hubs.collect();
-        let addresses = hubs.iter().map(|hub| hub.address().to_string());
-        let board = Arc::new(HubBoard::new(addresses));
+        let board = Arc::new(HubBoard::default());
+        endpoint.show_hubs({
+            let (board, allowed) = (board.clone(), self.allowed.clone());
+            move || board.for_players(self.own_hub.as_ref(), &allowed, system_clock())
+        });
+        let list = HubList::open(&self.hub_list)?;
+        let destinations = Destinations {
+            chosen: hubs.collect(),
+            search: (settings.publish_to > 0).then(|| HubSearch {
+                finder: Finder::new(network, self.allowed, list),
+                wanted: settings.publish_to,
+            }),
+            board: board.clone(),
+        };
         let announcement = announcement(&settings);
         let (told, told_by_game) = watch::channel(None);
         let reports = status::prefer(told_by_game, reports(&settings));
@@ -476,8 +517,7 @@ impl Node {
                     &mut identity,
                     &announcement,
                     reports,
-                    hubs,
-                    &board,
+                    destinations,
                     schedule,
                     stop,
                 )

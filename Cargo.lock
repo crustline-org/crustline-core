@@ -483,6 +483,7 @@ dependencies = [
  "crustline-core",
  "crustline-net",
  "hex",
+ "tempfile",
  "tokio",
  "winreg",
 ]

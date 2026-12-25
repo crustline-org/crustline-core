@@ -148,7 +148,7 @@ function hubRow(hub, now) {
     { class: 'hub' },
     h('span', { class: 'mono wrap-anywhere' }, hub.address),
     pill(level, text),
-    h('p', { class: 'hint wrap-anywhere' }, notes[hub.state]),
+    h('p', { class: 'hint wrap-anywhere' }, hub.is_found ? 'Found by the node. ' : null, notes[hub.state]),
   );
 }
 

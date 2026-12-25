@@ -166,7 +166,7 @@ async fn a_restarted_hub_has_to_be_the_same_one() {
     let port = hub.port;
     let connector = hub.connector();
     assert!(connector.get("greeting", &[]).await.is_ok());
-    assert_eq!(connector.id().await, Some(identity(1, NET).id()));
+    assert_eq!(connector.id(), Some(identity(1, NET).id()));
     hub.stop().await;
     assert!(connector.get("greeting", &[]).await.is_err());
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
+use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::Announcement;
 use crustline_core::record::Record;
@@ -13,10 +14,11 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::hub_state::HubBoard;
+use crate::hub_state::{HubBoard, HubKey};
 use crate::status::{Reports, Status, changed};
 
 /// How the node announces a server.
+#[derive(Clone)]
 pub struct Schedule {
     /// Between two announcements. Much shorter than their lifetime.
     pub renewal: Duration,
@@ -25,6 +27,10 @@ pub struct Schedule {
     pub spacing: Duration,
     /// Before the next attempt with a Hub that could not be reached.
     pub retry: Duration,
+    /// How long a Hub may fail before the node looks for another one.
+    pub patience: Duration,
+    /// Between two searches for Hubs, while there are too few.
+    pub search: Duration,
     /// For the withdrawal when the node stops.
     pub farewell: Duration,
 }
@@ -35,9 +41,27 @@ impl Default for Schedule {
             renewal: Duration::from_secs(5 * 60),
             spacing: Duration::from_secs(60),
             retry: Duration::from_secs(15),
+            patience: Duration::from_secs(5 * 60),
+            search: Duration::from_secs(5 * 60),
             farewell: Duration::from_secs(5),
         }
     }
+}
+
+/// Where the server is announced.
+pub struct Destinations {
+    /// Stay even if they fail.
+    pub chosen: Vec<HubClient>,
+    /// How to find more. `None` announces the server only to the chosen Hubs.
+    pub search: Option<HubSearch>,
+    /// Shows how each Hub has answered.
+    pub board: Arc<HubBoard>,
+}
+
+pub struct HubSearch {
+    pub finder: Finder,
+    /// How many Hubs should show the server, with those that were chosen.
+    pub wanted: usize,
 }
 
 type Batch = Arc<Vec<Record>>;
@@ -45,13 +69,11 @@ type Batch = Arc<Vec<Record>>;
 /// Announces the server until `stop` completes, then withdraws it from the
 /// catalogs. The name and the players come from `reports`. While there is no
 /// report, the server is not in the catalogs.
-/// `board` shows how each Hub, in the same order, has answered.
 pub async fn run(
     identity: &mut LocalIdentity,
     announcement: &Announcement,
     mut reports: Reports,
-    hubs: Vec<HubClient>,
-    board: &Arc<HubBoard>,
+    destinations: Destinations,
     schedule: Schedule,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
@@ -60,14 +82,35 @@ pub async fn run(
     let mut old_game = old_game.filter(|game| *game != announcement.game);
     let (sender, receiver) = watch::channel(Batch::default());
     let mut tasks = JoinSet::new();
-    for (index, hub) in hubs.into_iter().enumerate() {
-        let board = board.clone();
-        tasks.spawn(serve_hub(
-            hub,
-            receiver.clone(),
-            schedule.retry,
-            (board, index),
-        ));
+    let Destinations {
+        chosen,
+        search,
+        board,
+    } = destinations;
+    let mut keys = Vec::new();
+    for hub in &chosen {
+        let delivery = Delivery {
+            hub: hub.clone(),
+            batches: receiver.clone(),
+            retry: schedule.retry,
+            key: board.add(hub.address().to_string(), false),
+            board: board.clone(),
+        };
+        keys.push(delivery.key);
+        tasks.spawn(async move { delivery.run(None).await });
+    }
+    if let Some(HubSearch { finder, wanted }) = search {
+        let search = KeptHubs {
+            finder,
+            wanted,
+            game: announcement.game.clone(),
+            chosen: chosen.into_iter().zip(keys).collect(),
+            found: Vec::new(),
+            batches: receiver.clone(),
+            board,
+            schedule: schedule.clone(),
+        };
+        tasks.spawn(search.run());
     }
     drop(receiver);
     // What the Hubs were told last, and when.
@@ -149,48 +192,161 @@ fn batch(identity: &LocalIdentity, records: Vec<Record>) -> Batch {
     Arc::new(proof.chain(records).collect())
 }
 
-/// Delivers each new batch, and repeats one that failed until there is a
-/// newer one.
-async fn serve_hub(
+/// Announces the server to one Hub.
+struct Delivery {
     hub: HubClient,
-    mut batches: watch::Receiver<Batch>,
+    batches: watch::Receiver<Batch>,
     retry: Duration,
-    (board, index): (Arc<HubBoard>, usize),
-) {
-    let mut was_delivered = false;
-    loop {
-        let batch = batches.borrow_and_update().clone();
-        if batch.is_empty() {
-            // The game has not answered yet.
-            if batches.changed().await.is_err() {
-                return;
+    board: Arc<HubBoard>,
+    key: HubKey,
+}
+
+impl Delivery {
+    /// Delivers each new batch, and repeats one that failed until there is a
+    /// newer one. Ends after the last batch, or when the Hub has failed for
+    /// longer than `patience`.
+    async fn run(mut self, patience: Option<Duration>) {
+        let address = self.hub.address();
+        let mut was_delivered = false;
+        let mut last_success = Instant::now();
+        loop {
+            let batch = self.batches.borrow_and_update().clone();
+            if batch.is_empty() {
+                // The game has not answered yet.
+                if self.batches.changed().await.is_err() {
+                    return;
+                }
+                last_success = Instant::now();
+                continue;
             }
-            continue;
-        }
-        let result = deliver(&hub, &batch).await;
-        let is_delivered = result.is_ok();
-        match &result {
-            Ok(()) => board.accepted(index, listed_until(&batch), system_clock()),
-            Err(error) => board.failed(index, format!("{error:#}"), system_clock()),
-        }
-        match result {
-            Ok(()) if !was_delivered => println!("{}: announced", hub.address()),
-            Ok(()) => {}
-            Err(error) => eprintln!("{}: {error:#}", hub.address()),
-        }
-        was_delivered = is_delivered;
-        if is_delivered {
-            if batches.changed().await.is_err() {
-                return;
+            let result = deliver(&self.hub, &batch).await;
+            let now = system_clock();
+            let is_delivered = result.is_ok();
+            match result {
+                Ok(()) => {
+                    if !was_delivered {
+                        println!("{address}: announced");
+                    }
+                    let proven = self.hub.proven_address();
+                    self.board
+                        .accepted(self.key, proven, listed_until(&batch), now);
+                }
+                Err(error) => {
+                    eprintln!("{address}: {error:#}");
+                    self.board.failed(self.key, format!("{error:#}"), now);
+                }
             }
-        } else {
+            was_delivered = is_delivered;
+            if is_delivered {
+                if self.batches.changed().await.is_err() {
+                    return;
+                }
+                last_success = Instant::now();
+            } else if patience.is_some_and(|patience| last_success.elapsed() > patience) {
+                return;
+            } else {
+                tokio::select! {
+                    () = tokio::time::sleep(self.retry) => {}
+                    result = self.batches.changed() => if result.is_err() {
+                        // The last batch gets as many attempts as time permits.
+                        tokio::time::sleep(self.retry.min(Duration::from_secs(1))).await;
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Keeps so many Hubs that the server stays visible when some disappear.
+struct KeptHubs {
+    finder: Finder,
+    wanted: usize,
+    game: String,
+    chosen: Vec<(HubClient, HubKey)>,
+    found: Vec<(HubClient, HubKey)>,
+    batches: watch::Receiver<Batch>,
+    board: Arc<HubBoard>,
+    schedule: Schedule,
+}
+
+impl KeptHubs {
+    async fn run(mut self) {
+        let mut tasks = JoinSet::new();
+        let mut batches = self.batches.clone();
+        let ended = async { while batches.changed().await.is_ok() {} };
+        tokio::pin!(ended);
+        // Shorter at first, because a new Hub does not know others yet.
+        let mut pause = self.schedule.retry;
+        loop {
             tokio::select! {
-                () = tokio::time::sleep(retry) => {}
-                result = batches.changed() => if result.is_err() {
-                    // The last batch gets as many attempts as time permits.
-                    tokio::time::sleep(retry.min(Duration::from_secs(1))).await;
-                },
+                () = &mut ended => break,
+                () = self.search(&mut tasks) => {}
             }
+            tokio::select! {
+                () = &mut ended => break,
+                () = tokio::time::sleep(pause) => {
+                    pause = (2 * pause).min(self.schedule.search);
+                }
+                Some(Ok(lost)) = tasks.join_next() => {
+                    self.forget(lost);
+                    pause = self.schedule.retry;
+                }
+            }
+        }
+        // They still deliver the last batch.
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Finds Hubs if there are too few, and announces the server to them.
+    async fn search(&mut self, tasks: &mut JoinSet<HubKey>) {
+        if let Err(error) = self.try_search(tasks).await {
+            eprintln!("cannot look for other Hubs: {error:#}");
+        }
+    }
+
+    async fn try_search(&mut self, tasks: &mut JoinSet<HubKey>) -> Result<()> {
+        let present = self.chosen.iter().chain(&self.found);
+        let present: Vec<_> = present.map(|(hub, _)| hub.clone()).collect();
+        self.finder.remember(&present)?;
+        // A chosen Hub that is gone does not count, but may come back.
+        let patience = self.schedule.patience.as_millis() as u64;
+        let limit = system_clock().saturating_sub(patience);
+        let is_there = |(_, key): &&(HubClient, HubKey)| !self.board.has_failed_since(*key, limit);
+        let count = self.chosen.iter().filter(is_there).count() + self.found.len();
+        let search = Search {
+            present: &present,
+            game: Some(&self.game),
+            wanted: self.wanted.saturating_sub(count),
+            ..Search::default()
+        };
+        if search.wanted == 0 && self.finder.knows_few() {
+            // A reserve for the day when all present Hubs are gone.
+            return self.finder.learn(&present, Vec::new()).await;
+        }
+        for hub in self.finder.find(search).await? {
+            let key = self.board.add(hub.address().to_string(), true);
+            let delivery = Delivery {
+                hub: hub.clone(),
+                batches: self.batches.clone(),
+                retry: self.schedule.retry,
+                board: self.board.clone(),
+                key,
+            };
+            let patience = self.schedule.patience;
+            tasks.spawn(async move {
+                delivery.run(Some(patience)).await;
+                key
+            });
+            self.found.push((hub, key));
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, lost: HubKey) {
+        self.board.remove(lost);
+        for (hub, _) in self.found.extract_if(.., |(_, key)| *key == lost) {
+            println!("{}: replaced", hub.address());
+            self.finder.avoid(hub.address());
         }
     }
 }

@@ -9,7 +9,7 @@ cargo build --workspace
 python3 tools/experiments/rehearse.py target/debug
 ```
 
-Five Hubs, five game servers and two players run as separate processes, each with its own directory. The rehearsal needs Python 3.10 and nothing else, and takes a few seconds.
+Five Hubs, six game servers and three players run as separate processes, each with its own directory. The rehearsal needs Python 3.10 and nothing else, and takes a few seconds.
 
 | Experiment | What the rehearsal does |
 |---|---|
@@ -20,7 +20,7 @@ Five Hubs, five game servers and two players run as separate processes, each wit
 | E6 | A server published at one Hub appears at the other, also after that Hub was restored from an old copy |
 | E9 | The first Hub is switched off for good |
 | E10 | The saved address works without any Hub. A new server and a new player need only the remaining Hub |
-| V2 | Not one of the experiments: two Hubs that know only a third one find each other and go on without it. One of them stores a single game and loses its database |
+| V2 | Not one of the experiments: two Hubs that know only a third one find each other and go on without it. One of them stores a single game and loses its database. A game server and a player that know one Hub find the other one as well |
 
 Two parts are checked elsewhere: changed records and repeated sign-ins in the tests of [`crustline-node`](../../crates/crustline-node/tests), and signed updates (E7, E8) in the tests of the [release tool](../../release/tests/test_updater.py).
 
@@ -55,7 +55,9 @@ crustd run --hub 'https://<Hub A>:8443#<HubID>' --hub 'https://<Hub B>:8443#<Hub
   --name "Test" --game org.example.game --address <public address>:27015
 ```
 
-**Player.**
+The node also announces the server to other Hubs that it finds. To measure how a record spreads from one Hub to another (E6), add `--publish-to 1` and name only one.
+
+**Player.** To ask only the named Hubs, add `--ask 1`.
 
 ```sh
 crustline create-player --network 0011223344556677
