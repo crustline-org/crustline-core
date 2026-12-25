@@ -1,9 +1,11 @@
 //! What the node knows about its announcement at each Hub.
 
+use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::{AddressRange, is_public};
+use crustline_net::reach::Checked;
 
 /// The Hubs of the server: first those that the owner chose, in their order,
 /// then those that the node found.
@@ -34,6 +36,17 @@ pub struct HubState {
     pub listed_until: Option<u64>,
     /// Why the latest attempt failed, if it did.
     pub failure: Option<Failure>,
+    /// Whether the Hub could reach the server, if it has tried.
+    pub reach: Option<Reach>,
+}
+
+/// The word of one Hub about the addresses of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    pub time: u64,
+    /// From where the Hub sees this machine.
+    pub observed: Option<IpAddr>,
+    pub checked: Vec<Checked>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +134,17 @@ impl HubBoard {
             let since = hub.failure.as_ref().map_or(now, |failure| failure.since);
             hub.failure = Some(Failure { since, reason });
         });
+    }
+
+    /// Returns whether the Hub has said something else before.
+    pub(crate) fn reached(&self, hub: HubKey, reach: Reach) -> bool {
+        let mut is_news = false;
+        self.change(hub, |hub| {
+            let before = hub.reach.as_ref().map(|before| &before.checked);
+            is_news = before != Some(&reach.checked);
+            hub.reach = Some(reach);
+        });
+        is_news
     }
 
     fn change(&self, hub: HubKey, action: impl FnOnce(&mut HubState)) {

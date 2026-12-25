@@ -25,6 +25,12 @@ One Hub is enough to begin with. A public server should be shown by five, so the
 
 The owner panel marks the Hubs that the node found.
 
+## Is the port open?
+
+After each Hub has accepted the announcement, the node asks it to connect to the sign-in address from outside, where the server has to prove its key. The owner panel shows the result under *Public address* and says what to do if players cannot get in. The node also prints each new result. It asks again every five minutes, or every minute while something is wrong.
+
+One Hub could be wrong, so it is a problem only if no Hub gets through. The port of the game itself is not checked, and neither is a private server, because no Hub knows it. [How a Hub checks](../crustline-hub/README.md#checking-whether-a-server-can-be-reached) is described there.
+
 ## Settings of an installed node
 
 `crustd run --home DIRECTORY` reads everything from the directory of an [installed node](src/home.rs). The owner edits `config/crustd.toml`:

@@ -7,6 +7,7 @@ pub mod client;
 mod discovery;
 pub mod http;
 mod neighbour;
+pub mod reach;
 pub mod service;
 pub mod store;
 pub mod sync;

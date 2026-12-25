@@ -8,6 +8,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::verifier::Verifier;
 use crustline_net::hub::{HubAddress, HubConnector};
+use crustline_net::reach::{self, Report};
 use crustline_net::system_clock;
 
 /// Bounds the work that a Hub can cause with a catalog that never ends.
@@ -91,6 +92,17 @@ impl HubClient {
         let results = results.collect::<Result<Vec<_>>>()?;
         ensure!(results.len() == records.len(), MALFORMED);
         Ok(results)
+    }
+
+    /// Asks whether the Hub can reach the addresses that a server has announced
+    /// to it. `None` if the Hub does not know the server or the question.
+    pub async fn reach(&self, server: SubjectId) -> Result<Option<Report>> {
+        let body = cbor::encode(&Value::Array(vec![Value::Bytes(server.0.into())]));
+        let Some(answer) = self.connector.post(reach::PATH, body).await? else {
+            return Ok(None);
+        };
+        let report = Report::from_value(decode(&answer)?);
+        report.context(MALFORMED).map(Some)
     }
 
     /// Delivers the catalog, or the part that belongs to one game, page by page.

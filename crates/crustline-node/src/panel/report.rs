@@ -5,10 +5,11 @@ use std::net::IpAddr;
 use crustline_core::announcement::{Announcement, Purpose, Transport};
 use crustline_core::record::SubjectId;
 use crustline_net::outgoing::is_public;
+use crustline_net::reach::Outcome;
 use serde::Serialize;
 
 use crate::accounts::{Account, Ban, Totals};
-use crate::hub_state::HubState;
+use crate::hub_state::{HubState, Reach};
 use crate::settings::{HostPort, Visibility};
 use crate::status::{Reports, Status};
 
@@ -108,6 +109,10 @@ impl Overview {
         now: u64,
     ) -> Self {
         let announcement = &server.announcement;
+        let reach = hubs.iter().filter_map(|hub| hub.reach.as_ref());
+        let reach: Vec<_> = reach
+            .filter(|reach| reach.time + REACH_LIFETIME > now)
+            .collect();
         let hubs: Vec<_> = hubs.iter().map(|hub| HubView::new(hub, now)).collect();
         let addresses = announcement.endpoints.iter().map(|endpoint| AddressView {
             purpose: match endpoint.purpose {
@@ -140,7 +145,7 @@ impl Overview {
             Visibility::Public => vec![
                 check_hubs(&hubs, game_state),
                 game,
-                check_addresses(&addresses),
+                check_addresses(&addresses, &reach),
             ],
             Visibility::Private => vec![private(), game],
         };
@@ -164,6 +169,9 @@ impl Overview {
         }
     }
 }
+
+/// How long the word of a Hub about the addresses counts, in milliseconds.
+const REACH_LIFETIME: u64 = 15 * 60_000;
 
 impl HubView {
     fn new(hub: &HubState, now: u64) -> Self {
@@ -276,7 +284,9 @@ fn check_game(state: GameState, query: Option<&HostPort>) -> Check {
     }
 }
 
-fn check_addresses(addresses: &[AddressView]) -> Check {
+/// `reach` is what the Hubs say about the addresses. One Hub could be wrong or
+/// lie, so a single good word keeps this from being a problem.
+fn check_addresses(addresses: &[AddressView], reach: &[&Reach]) -> Check {
     let is_private = |address: &&AddressView| {
         address.host == "localhost"
             || address
@@ -294,13 +304,96 @@ fn check_addresses(addresses: &[AddressView]) -> Check {
                  Players on the internet cannot connect to it."
             ),
         },
-        None => Check {
-            level: Level::Good,
-            title,
-            text: "The announced addresses are public. The node cannot see from here \
-                   whether a firewall blocks them."
-                .into(),
-        },
+        None => {
+            let (level, text) = addresses
+                .iter()
+                .filter(|address| address.purpose == "sign_in")
+                .filter_map(|address| check_from_outside(address, reach))
+                .max_by_key(|(level, _)| *level as u8)
+                .unwrap_or_else(|| {
+                    let text = "The announced addresses are public. No Hub has checked yet \
+                                whether a firewall blocks them.";
+                    (Level::Good, text.into())
+                });
+            Check { level, title, text }
+        }
+    }
+}
+
+/// `None` if no Hub could try the address.
+fn check_from_outside(address: &AddressView, reach: &[&Reach]) -> Option<(Level, String)> {
+    let AddressView { host, port, .. } = address;
+    // What a Hub says about any other address is not shown.
+    let outcomes: Vec<_> = reach
+        .iter()
+        .flat_map(|reach| &reach.checked)
+        .filter(|checked| checked.host == *host && checked.port == *port)
+        .map(|checked| checked.outcome)
+        .filter(|outcome| outcome.is_conclusive())
+        .collect();
+    let total = outcomes.len();
+    if total == 0 {
+        return None;
+    }
+    let at = format_address(host, *port);
+    let failures = outcomes
+        .iter()
+        .filter(|outcome| **outcome != Outcome::Reachable);
+    // A Hub that must not tell details says only that it has failed.
+    let Some(failure) = failures
+        .clone()
+        .min_by_key(|outcome| **outcome == Outcome::Unreachable)
+    else {
+        let text = format!(
+            "Players can sign in at {at}. {total} of {total} Hubs reached it from outside. They \
+             cannot check the port of the game itself."
+        );
+        return Some((Level::Good, text));
+    };
+    let failed = failures.count();
+    if failed < total {
+        let text = format!(
+            "{} of {total} Hubs reached {at} from outside. Some players may be unable to sign in.",
+            total - failed
+        );
+        return Some((Level::Notice, text));
+    }
+    let reason = match failure {
+        Outcome::Refused => {
+            "The machine there refuses connections. Check that the port is forwarded to this \
+             machine and that the node listens on it."
+        }
+        Outcome::OtherProgram => {
+            "Another program answers there. Forward the port to the node, or choose another port."
+        }
+        Outcome::OtherServer => {
+            "Another Crustline server answers there. Check the address and where the port is \
+             forwarded to."
+        }
+        _ => {
+            "Open this TCP port in the firewall of the machine and of the hosting provider. \
+             Behind a router, also forward it to this machine."
+        }
+    };
+    let mut text = format!("Players cannot sign in at {at}. {reason}");
+    // Whether the owner has announced a wrong address.
+    let observed = reach.iter().filter_map(|reach| reach.observed);
+    let mut observed = observed.filter(|observed| is_public(*observed));
+    if let (Ok(announced), Some(observed)) = (host.parse::<IpAddr>(), observed.next())
+        && announced.is_ipv4() == observed.is_ipv4()
+        && announced != observed
+    {
+        text.push_str(&format!(
+            " The Hubs see this machine at {observed}, so the announced address may be wrong."
+        ));
+    }
+    Some((Level::Problem, text))
+}
+
+fn format_address(host: &str, port: u16) -> String {
+    match host.parse() {
+        Ok(IpAddr::V6(ip)) => format!("[{ip}]:{port}"),
+        _ => format!("{host}:{port}"),
     }
 }
 
@@ -351,6 +444,8 @@ impl BanView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crustline_net::reach::Checked;
+
     use crate::hub_state::Failure;
 
     fn hub(listed_until: Option<u64>, is_failing: bool) -> HubView {
@@ -402,11 +497,79 @@ mod tests {
                 host: host.into(),
                 port: 7777,
             };
-            check_addresses(&[address]).level
+            check_addresses(&[address], &[]).level
         };
         assert_eq!(level("192.168.1.5"), Level::Problem);
         assert_eq!(level("localhost"), Level::Problem);
         assert_eq!(level("8.8.8.8"), Level::Good);
         assert_eq!(level("play.example.org"), Level::Good);
+    }
+
+    fn from_outside(outcomes: &[Outcome]) -> Check {
+        let address = AddressView {
+            purpose: "sign_in",
+            transport: "TCP",
+            host: "8.8.8.8".into(),
+            port: 7443,
+        };
+        let reach = |outcome: &Outcome| Reach {
+            time: 1,
+            observed: Some("9.9.9.9".parse().unwrap()),
+            checked: vec![Checked {
+                host: "8.8.8.8".into(),
+                port: 7443,
+                outcome: *outcome,
+            }],
+        };
+        let reach: Vec<_> = outcomes.iter().map(reach).collect();
+        check_addresses(&[address], &reach.iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_closed_port_is_a_problem_only_if_no_hub_gets_through() {
+        use Outcome::*;
+        assert_eq!(from_outside(&[Reachable, Reachable]).level, Level::Good);
+        assert_eq!(from_outside(&[Reachable, Timeout]).level, Level::Notice);
+        assert_eq!(from_outside(&[Timeout, Refused]).level, Level::Problem);
+        assert_eq!(from_outside(&[Reachable, NotChecked]).level, Level::Good);
+        assert_eq!(from_outside(&[NotChecked, RateLimited]), from_outside(&[]));
+    }
+
+    #[test]
+    fn the_owner_reads_what_to_do() {
+        use Outcome::*;
+        for (outcome, advice) in [
+            (Timeout, "firewall"),
+            (Refused, "refuses"),
+            (OtherProgram, "Another program"),
+            (OtherServer, "Another Crustline server"),
+            (Unreachable, "firewall"),
+        ] {
+            let text = from_outside(&[Unreachable, outcome]).text;
+            assert!(text.contains(advice), "{text}");
+            assert!(text.contains("8.8.8.8:7443"), "{text}");
+            assert!(text.contains("9.9.9.9"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hub_cannot_put_other_addresses_into_the_panel() {
+        let address = AddressView {
+            purpose: "sign_in",
+            transport: "TCP",
+            host: "8.8.8.8".into(),
+            port: 7443,
+        };
+        let reach = Reach {
+            time: 1,
+            observed: None,
+            checked: vec![Checked {
+                host: "evil.example".into(),
+                port: 1,
+                outcome: Outcome::Refused,
+            }],
+        };
+        let check = check_addresses(&[address], &[&reach]);
+        assert_eq!(check, from_outside(&[]));
     }
 }

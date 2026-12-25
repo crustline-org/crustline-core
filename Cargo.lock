@@ -525,6 +525,7 @@ dependencies = [
  "clap",
  "crust-mirror",
  "crust-updater",
+ "crustline-client",
  "crustline-core",
  "crustline-net",
  "ed25519-dalek",

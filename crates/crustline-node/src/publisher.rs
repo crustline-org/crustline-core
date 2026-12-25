@@ -7,14 +7,15 @@ use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::Announcement;
-use crustline_core::record::Record;
+use crustline_core::record::{Record, SubjectId};
 use crustline_net::identity::LocalIdentity;
+use crustline_net::reach::Outcome;
 use crustline_net::system_clock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::hub_state::{HubBoard, HubKey};
+use crate::hub_state::{HubBoard, HubKey, Reach};
 use crate::status::{Reports, Status, changed};
 
 /// How the node announces a server.
@@ -33,6 +34,14 @@ pub struct Schedule {
     pub search: Duration,
     /// For the withdrawal when the node stops.
     pub farewell: Duration,
+    /// Between two questions to a Hub whether it can reach the server, while
+    /// it can.
+    pub check: Duration,
+    /// The same while it cannot, so that the owner soon sees that a change has
+    /// helped.
+    pub recheck: Duration,
+    /// Between two questions while the Hub is still trying.
+    pub poll: Duration,
 }
 
 impl Default for Schedule {
@@ -44,6 +53,9 @@ impl Default for Schedule {
             patience: Duration::from_secs(5 * 60),
             search: Duration::from_secs(5 * 60),
             farewell: Duration::from_secs(5),
+            check: Duration::from_secs(5 * 60),
+            recheck: Duration::from_secs(60),
+            poll: Duration::from_secs(2),
         }
     }
 }
@@ -87,12 +99,14 @@ pub async fn run(
         search,
         board,
     } = destinations;
+    let server = identity.id();
     let mut keys = Vec::new();
     for hub in &chosen {
         let delivery = Delivery {
             hub: hub.clone(),
+            server,
             batches: receiver.clone(),
-            retry: schedule.retry,
+            schedule: schedule.clone(),
             key: board.add(hub.address().to_string(), false),
             board: board.clone(),
         };
@@ -103,6 +117,7 @@ pub async fn run(
         let search = KeptHubs {
             finder,
             wanted,
+            server,
             game: announcement.game.clone(),
             chosen: chosen.into_iter().zip(keys).collect(),
             found: Vec::new(),
@@ -196,8 +211,9 @@ fn batch(identity: &LocalIdentity, records: Vec<Record>) -> Batch {
 /// Announces the server to one Hub.
 struct Delivery {
     hub: HubClient,
+    server: SubjectId,
     batches: watch::Receiver<Batch>,
-    retry: Duration,
+    schedule: Schedule,
     board: Arc<HubBoard>,
     key: HubKey,
 }
@@ -210,6 +226,7 @@ impl Delivery {
         let address = self.hub.address();
         let mut was_delivered = false;
         let mut last_success = Instant::now();
+        let mut next_check = Instant::now();
         loop {
             let batch = self.batches.borrow_and_update().clone();
             if batch.is_empty() {
@@ -239,18 +256,30 @@ impl Delivery {
             }
             was_delivered = is_delivered;
             if is_delivered {
-                if self.batches.changed().await.is_err() {
-                    return;
+                // A withdrawn server is not checked.
+                let is_listed = listed_until(&batch).is_some();
+                tokio::select! {
+                    result = self.batches.changed() => if result.is_err() {
+                        return;
+                    },
+                    () = check(
+                        &self.hub,
+                        self.server,
+                        &self.board,
+                        self.key,
+                        &self.schedule,
+                        &mut next_check,
+                    ), if is_listed => {}
                 }
                 last_success = Instant::now();
             } else if patience.is_some_and(|patience| last_success.elapsed() > patience) {
                 return;
             } else {
                 tokio::select! {
-                    () = tokio::time::sleep(self.retry) => {}
+                    () = tokio::time::sleep(self.schedule.retry) => {}
                     result = self.batches.changed() => if result.is_err() {
                         // The last batch gets as many attempts as time permits.
-                        tokio::time::sleep(self.retry.min(Duration::from_secs(1))).await;
+                        tokio::time::sleep(self.schedule.retry.min(Duration::from_secs(1))).await;
                     },
                 }
             }
@@ -262,6 +291,7 @@ impl Delivery {
 struct KeptHubs {
     finder: Finder,
     wanted: usize,
+    server: SubjectId,
     game: String,
     chosen: Vec<(HubClient, HubKey)>,
     found: Vec<(HubClient, HubKey)>,
@@ -328,8 +358,9 @@ impl KeptHubs {
             let key = self.board.add(hub.address().to_string(), true);
             let delivery = Delivery {
                 hub: hub.clone(),
+                server: self.server,
                 batches: self.batches.clone(),
-                retry: self.schedule.retry,
+                schedule: self.schedule.clone(),
                 board: self.board.clone(),
                 key,
             };
@@ -357,6 +388,69 @@ impl KeptHubs {
 fn listed_until(batch: &[Record]) -> Option<u64> {
     let last = batch.last().filter(|record| !record.is_deletion())?;
     Some(last.expires())
+}
+
+/// How often a Hub is asked again while it is still trying.
+const MAX_POLLS: usize = 30;
+
+/// Asks the Hub again and again whether it can reach the server. Does not end,
+/// and can be stopped at any time. `next` is when to ask the next time.
+async fn check(
+    hub: &HubClient,
+    server: SubjectId,
+    board: &HubBoard,
+    key: HubKey,
+    schedule: &Schedule,
+    next: &mut Instant,
+) {
+    loop {
+        tokio::time::sleep_until(*next).await;
+        let is_well = ask(hub, server, board, key, schedule).await;
+        let pause = if is_well {
+            schedule.check
+        } else {
+            schedule.recheck
+        };
+        *next = Instant::now() + pause;
+    }
+}
+
+/// Returns whether there is nothing that the owner could improve.
+async fn ask(
+    hub: &HubClient,
+    server: SubjectId,
+    board: &HubBoard,
+    key: HubKey,
+    schedule: &Schedule,
+) -> bool {
+    for _ in 0..MAX_POLLS {
+        // Older Hubs do not know the question. If a Hub does not answer, the
+        // next announcement shows it.
+        let Ok(Some(report)) = hub.reach(server).await else {
+            return true;
+        };
+        let Some(checked) = report.checked else {
+            tokio::time::sleep(schedule.poll).await;
+            continue;
+        };
+        let is_failure =
+            |outcome: Outcome| outcome.is_conclusive() && outcome != Outcome::Reachable;
+        let has_failed = checked.iter().any(|address| is_failure(address.outcome));
+        let reach = Reach {
+            time: system_clock(),
+            observed: report.observed,
+            checked: checked.clone(),
+        };
+        if board.reached(key, reach) {
+            for address in &checked {
+                let (host, port) = (address.host.escape_debug(), address.port);
+                let outcome = address.outcome.as_str();
+                println!("{}: {host}:{port} from outside: {outcome}", hub.address());
+            }
+        }
+        return !has_failed;
+    }
+    true
 }
 
 async fn deliver(hub: &HubClient, batch: &[Record]) -> Result<()> {
