@@ -92,7 +92,8 @@ impl Query {
         }
     }
 
-    async fn ask(&self) -> Result<Status> {
+    /// Asks once.
+    pub async fn ask(&self) -> Result<Status> {
         let answer = timeout(self.timing.timeout, self.exchange());
         let answer = answer.await.context("no answer")??;
         let mut status = parse(&answer, self.encoding).context("the answer is malformed")?;

@@ -26,11 +26,21 @@ repo_id = "<RepoID>"
 hubs = ["https://192.0.2.1:8443#<HubID>"]
 sources = ["https://updates.example/"]
 
+# Provisional identifiers, not confirmed by the projects.
 [[games]]
-id = "org.example.game"
-name = "Example Game"
-port = 27015
+id = "mp.open"
+name = "GTA San Andreas (open.mp)"
+port = 7777
+query = true
+
+[[games]]
+id = "com.sa-mp"
+name = "GTA San Andreas (SA-MP)"
+port = 7777
+query = true
 ```
+
+Owners choose from these games. With `query = true`, the node asks the game server for its name and players over the SA-MP query protocol, and the installer does not ask the owner.
 
 `test = true` makes every installation say that it is not for real servers. Leave it out only when the repository has real keys.
 

@@ -596,6 +596,7 @@ dependencies = [
  "crustline-net",
  "crustline-node",
  "embed-manifest",
+ "encoding_rs",
  "fs-err",
  "hex",
  "jiff",
