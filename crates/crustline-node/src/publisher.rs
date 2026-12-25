@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::hub_state::HubBoard;
-use crate::status::{Reports, Status};
+use crate::status::{Reports, Status, changed};
 
 /// How the node announces a server.
 pub struct Schedule {
@@ -114,13 +114,6 @@ pub async fn run(
         eprintln!("a Hub was not told that the server stops; it will notice within 15 minutes");
     }
     Ok(())
-}
-
-/// Waits for a new report, forever if there will be none.
-async fn changed(reports: &mut Reports) {
-    if reports.changed().await.is_err() {
-        std::future::pending().await
-    }
 }
 
 /// Signs what the Hubs should know now.

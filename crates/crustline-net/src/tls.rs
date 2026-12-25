@@ -114,10 +114,9 @@ impl Connection {
         self.channel
     }
 
-    /// Sends an array of byte strings and reads a CBOR answer of limited size.
-    pub async fn post(&mut self, path: &str, fields: &[&[u8]], limit: usize) -> Result<Value> {
-        let fields = fields.iter().map(|field| Value::Bytes(field.to_vec()));
-        let body = cbor::encode(&Value::Array(fields.collect()));
+    /// Sends a CBOR array and reads a CBOR answer of limited size.
+    pub async fn post(&mut self, path: &str, items: Vec<Value>, limit: usize) -> Result<Value> {
+        let body = cbor::encode(&Value::Array(items));
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!("https://crustline.invalid{path}"))

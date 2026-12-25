@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Draft 1. Any part may change until the proof of concept is complete |
 | **Covers** | The connection to a node, the proof of the node's identity, the sign-in of a player |
-| **Does not cover yet** | Direct queries, tokens for the game, ping, HTTP/3, bans |
+| **Does not cover yet** | Direct queries, ping, HTTP/3, bans |
 | **Depends on** | [CRUST-1](crust-1-records.md) and [CRUST-2](crust-2-identity.md), including their notation |
 | **Test vectors** | [`vectors/join.json`](vectors/README.md#joinjson) |
 
@@ -62,12 +62,15 @@ finish-request = [
   server_nonce     : bytes .size 32,
   player           : bytes .size 32,    ; public key of the player
   player_signature : bytes .size 64,
+  ? nickname       : text,              ; what the player wants to be called
 ]
 
 finish-answer = {
   0 => bool,                 ; is_new: the player signs in here for the first time
   1 => [* bytes .size 32],   ; present: players in the test room
-  * uint => any              ; unknown fields, keys 2 and above
+  2 => text,                 ; token: lets the player into the game
+  3 => uint,                 ; token_expires, Unix milliseconds
+  * uint => any              ; unknown fields, keys 4 and above
 }
 ```
 
@@ -80,6 +83,8 @@ finish-answer = {
 - A request body is at most 1024 bytes long. A client MUST limit how much of an answer it reads. 64 KiB is enough for every answer of this draft.
 - Unknown fields of an answer are ignored. No signature covers them, so a client MUST NOT base a security decision on them.
 - `present` belongs to the test room of the proof of concept and will disappear.
+- `nickname` consists of 1 to 24 printable ASCII characters, without a space at either end. The node refuses others. It identifies nobody, and the player's signature does not cover it.
+- `token` consists of 20 characters `A-Z2-7`, chosen at random. Section 6 says what it is worth. A client MUST give it only to the game that it starts for this server.
 
 | Status | Meaning |
 |---|---|
@@ -164,6 +169,15 @@ This section moves to CRUST-6 when that document is written.
 2. refuses if there was none, or if its own time is not before `expires`;
 3. verifies `player_signature` with `player` over the attempt it remembered.
 
+Then the node issues a **token**, with which the player enters the game:
+
+- It works once, only at this node, and for 5 minutes. A new token for the same player replaces the earlier one.
+- If the node bans the player in the meantime, the token stops working.
+- The node MAY keep tokens only in memory. Then all of them are void after a restart.
+- Whoever has the token is taken for the player. The node cannot see the connection to the game.
+
+What the node remembers for strangers has a limit. When it is reached, the node SHOULD forget the oldest attempt or token instead of refusing new ones. Otherwise strangers could keep everybody else out.
+
 The client does not compare `expires` with its own clock, because the two clocks may differ.
 
 ## 7. What the sign-in protects against
@@ -186,4 +200,5 @@ It does not hide which server the player connects to, and it does not protect a 
 | Reasons for a refusal | Free text. Codes are needed for bans and closed servers |
 | Algorithm of the player's key | Ed25519 without an algorithm byte, unlike CRUST-1, section 5 |
 | Several addresses | The client tries them in the order of `server.announce`. The details belong to the description of that record |
-| Lifetime of 30 seconds | Estimate |
+| Lifetime of an attempt, 30 seconds | Estimate |
+| Lifetime of a token, 5 minutes | Estimate. The token is issued before the game starts, and a large game takes minutes to load |

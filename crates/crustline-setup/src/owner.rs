@@ -14,8 +14,8 @@ use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
-    sign_in_listen,
+    HostPort, HubSettings, LocalApiSettings, PanelSettings, QuerySettings, Settings, Visibility,
+    parse_encoding, sign_in_listen,
 };
 use encoding_rs::Encoding;
 use fs_err as fs;
@@ -136,6 +136,7 @@ pub fn choose_settings(
         sign_in_address: None,
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
+        local_api: LocalApiSettings::default(),
         unknown: toml::Table::new(),
     })
 }

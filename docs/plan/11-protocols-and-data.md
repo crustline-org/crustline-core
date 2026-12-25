@@ -111,6 +111,9 @@ signed with the node's working key under the label "crustline/v1/token\0"
 - Valid only on the node that issued it.
 - Binding to the client's address is optional and off by default: the address of the game connection may differ from the address of the connection to the node, especially through a relay and CGNAT.
 
+> [!NOTE]
+> **Simplified in the implementation.** Only the node that issued a token checks it, so the token is a random value of 100 bits that the node remembers, without content or signature. It is 20 characters long, because some engines can pass it only as a nickname. It lives for 5 minutes instead of 60 seconds, because it is issued before the game starts and large games load slowly. Tokens are kept in memory only, so a restart of the node voids all of them. See [CRUST-5, section 6](../spec/crust-5-sign-in.md#6-what-the-node-does).
+
 **What an L1 token guarantees and what it does not.** **Clarification in revision 2.1.** The token is a bearer token. The `pid_hash` field tells the server to whom the token was issued, but at L1 the game engine cannot verify that the same person is presenting it.
 
 | Property | Guaranteed |

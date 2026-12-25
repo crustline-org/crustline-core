@@ -55,6 +55,9 @@ enum Command {
         /// Other addresses that are not public are refused.
         #[arg(long = "allow-network", value_name = "NETWORK")]
         allowed: Vec<AddressRange>,
+        /// What to be called in the game.
+        #[arg(long)]
+        nickname: Option<String>,
         #[arg(value_parser = parse_id)]
         server: SubjectId,
     },
@@ -111,9 +114,10 @@ async fn main() -> Result<ExitCode> {
             player,
             hubs,
             allowed,
+            nickname,
             server,
         } => {
-            join_server(&player.path, hubs, &allowed, server).await?;
+            join_server(&player.path, hubs, &allowed, server, nickname.as_deref()).await?;
             return Ok(ExitCode::SUCCESS);
         }
     };
@@ -146,6 +150,7 @@ async fn join_server(
     addresses: Vec<HubAddress>,
     allowed: &[AddressRange],
     id: SubjectId,
+    nickname: Option<&str>,
 ) -> Result<()> {
     let mut profile = Profile::open(path)?;
     let network = profile.network();
@@ -163,6 +168,7 @@ async fn join_server(
             allowed,
             profile.secret(),
             system_clock(),
+            nickname,
         )
         .await
         {
@@ -202,6 +208,7 @@ async fn join_server(
         allowed,
         profile.secret(),
         system_clock(),
+        nickname,
     )
     .await?;
     report(&joined, start);
@@ -223,6 +230,9 @@ fn report(joined: &Joined, start: Instant) {
         short(&joined.player),
         start.elapsed().as_millis()
     );
+    if let Some(token) = &joined.token {
+        println!("  token for the game, valid once: {}", token.text);
+    }
     for player in &joined.present {
         println!("  in the room: {}", short(player));
     }
