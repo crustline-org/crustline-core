@@ -11,10 +11,10 @@ const DELTA = 300_000n;
 const ED25519 = 1;
 
 interface Slot {
-  /** One of the delegations of the current generation; the only one unless the slot is disputed. */
+  /** The first accepted delegation of the current generation. If the slot is disputed, only its `gen` has a meaning. */
   delegation: DelegationBody;
-  /** The record hashes of every accepted delegation of the current generation. */
-  hashes: Set<string>;
+  /** The lowest record hashes of the current generation, in ascending order. Two of them mean a dispute. */
+  hashes: string[];
 }
 
 interface IdentityState {
@@ -80,13 +80,13 @@ export class Verifier {
     const slot = identity.slots.get(delegation.slot);
     if (slot === undefined || delegation.gen > slot.delegation.gen) {
       const key = delegation.key?.slice() ?? null;
-      identity.slots.set(delegation.slot, { delegation: { ...delegation, key }, hashes: new Set([hash]) });
+      identity.slots.set(delegation.slot, { delegation: { ...delegation, key }, hashes: [hash] });
       return;
     }
     refuseUnless(delegation.gen === slot.delegation.gen, "stale");
-    if (!slot.hashes.has(hash)) {
+    if (!slot.hashes.includes(hash)) {
       // Authentic, so it enters the state although it is reported as a dispute.
-      slot.hashes.add(hash);
+      slot.hashes = [...slot.hashes, hash].sort().slice(0, 2);
       throw new Refusal("disputed");
     }
   }
@@ -96,7 +96,7 @@ export class Verifier {
     const { signer, ts, expires } = record;
     const slot = signer && this.#identities.get(hex(record.subject))?.slots.get(signer.slot);
     refuseUnless(signer !== null && slot != null, "bad_chain");
-    refuseUnless(slot.hashes.size === 1, "disputed");
+    refuseUnless(slot.hashes.length === 1, "disputed");
     const { gen, key, caps, notBefore, notAfter } = slot.delegation;
     refuseUnless(signer.gen === gen && key !== null && caps.includes("announce"), "bad_chain");
     refuseUnless(notBefore * 1000n <= ts && ts <= notAfter * 1000n, "bad_chain");

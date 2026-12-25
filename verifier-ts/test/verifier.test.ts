@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Cbor, decode, encode } from "../src/cbor.ts";
+import { sha256 } from "../src/hash.ts";
 import { type Result, Verifier } from "../src/verifier.ts";
 import { DAY, D_MAX, type Fields, GEN, NET, NOW, delegation, inception, owner, record, wire, workingKey, workingSeed } from "./support.ts";
 
@@ -223,15 +224,16 @@ test("delegation: a disputed one is known when it returns", () => {
   expect(ready(delegation()), [other, "disputed"], [other, "ok"], [delegation(), "ok"], [record(), "disputed"]);
 });
 
-// The next two tests fix readings of the draft that README.md lists as open.
-test("reading: every delegation of a disputed generation stays known", () => {
-  const others = [["a"], ["b"], ["c"]].map((caps) => delegation({ 2: caps }));
-  const verifier = ready(delegation());
-  for (const o of others) expect(verifier, [o, "disputed"]);
-  for (const o of others) expect(verifier, [o, "ok"]);
+test("delegation: a dispute keeps the two lowest record hashes, whatever the order", () => {
+  const hashOf = (bytes: Uint8Array) => Buffer.from(sha256((decode(bytes) as [Uint8Array])[0]));
+  const [low, middle, high] = [["a"], ["b"], ["c"]].map((caps) => delegation({ 2: caps }))
+    .sort((a, b) => Buffer.compare(hashOf(a), hashOf(b))) as [Uint8Array, Uint8Array, Uint8Array];
+  for (const [first, second, third] of [[low, middle, high], [high, low, middle], [middle, high, low]] as const) {
+    expect(ready(first), [second, "disputed"], [third, "disputed"], [high, "disputed"], [middle, "ok"], [low, "ok"], [high, "disputed"]);
+  }
 });
 
-test("reading: an undefined identity type precedes the rule about an empty must", () => {
+test("step 5: an undefined identity type precedes the rule about an empty must", () => {
   envelopes("unsupported_version", { 2: "id.rotate", 9: ["a"] });
 });
 

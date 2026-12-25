@@ -42,17 +42,9 @@ node src/cli.ts --net 0102030405060708 --now 1800000000000 < records.txt
 | [`src/identity.ts`](src/identity.ts) | CRUST-2, sections 1 to 3: phrase, keys, inception, ServerID |
 | [`src/verifier.ts`](src/verifier.ts) | CRUST-1, section 7, from step 6, and CRUST-2, sections 3 to 5 |
 
-## Readings of the draft
+## Choices the specification leaves open
 
-The draft leaves these points open. The verifier has to choose one reading of each, and the vectors do not test any of them.
-
-| Point | Reading used here |
-|---|---|
-| An undefined `id.*` type with a non-empty `must` | `unsupported_version`: the rule that identity records have an empty `must` is checked in step 5(c), not in step 4 |
-| A third delegation of a disputed generation that arrives again | `ok`. All record hashes of the generation are kept. A verifier that discards all but two would answer `disputed` |
-| State past its retention time | Kept. A verifier that drops it would answer `bad_chain` instead of `expired` |
-| Deletion of an `attest.*` record | The type has its own row in the table of types, so `expires` equals `ts + TTLmax` |
-| "ASCII whitespace" in a phrase | Tab, line feed, form feed, carriage return and space, without the vertical tab |
+The specification allows a verifier to forget an identity after its retention time. This one never does, so it answers `expired` where another may answer `bad_chain`. It also does not limit the number of slots, so it never answers `policy`.
 
 ## Third-party data
 
