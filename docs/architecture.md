@@ -208,7 +208,7 @@ The node runs as a separate process beside the game server. An adapter talks to 
 
 Two limits matter when choosing a level:
 
-- **An L1 token is a bearer token.** It works once and expires after 60 seconds, but someone who steals it first can use it.
+- **An L1 token is a bearer token.** It works once and expires after 5 minutes, but someone who steals it first can use it.
 - **L2 may not be possible on every engine.** It relies on key export from the game's own encrypted connection, and some engines do not offer that. This is an [open question](technology.md#open-questions).
 
 Information from a Hub never causes a client to download or run code. Adapters are installed only by an explicit action of the user or by a launcher's distribution.

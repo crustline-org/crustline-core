@@ -1,6 +1,13 @@
 //! What the game says about itself, whichever way the node learns it.
 
+use std::time::Duration;
+
 use tokio::sync::watch;
+use tokio::time::Instant;
+
+/// How long a status from the local API is good for. The game has to repeat it
+/// before that, so that the node notices when the game stops.
+pub const LIFETIME: Duration = Duration::from_secs(60);
 
 /// The part of an announcement that changes while the game runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,4 +23,116 @@ pub type Reports = watch::Receiver<Option<Status>>;
 /// For a game that the node cannot ask.
 pub fn fixed(status: Status) -> Reports {
     watch::channel(Some(status)).1
+}
+
+/// What the game has told over the local API.
+#[derive(Clone, Debug)]
+pub struct Told {
+    /// If the game gives none, the name from elsewhere stays.
+    pub name: Option<String>,
+    pub players: u64,
+    pub max_players: u64,
+    pub at: Instant,
+}
+
+/// Prefers what the game tells by itself. When it stops doing so, the other
+/// source counts again. If that one is [`fixed`], the game has stopped.
+pub fn prefer(mut told: watch::Receiver<Option<Told>>, mut other: Reports) -> Reports {
+    let (sender, reports) = watch::channel(other.borrow().clone());
+    tokio::spawn(async move {
+        loop {
+            let latest = told.borrow_and_update().clone();
+            let known = other.borrow_and_update().clone();
+            let fresh = latest.as_ref().filter(|told| told.at.elapsed() < LIFETIME);
+            let status = match fresh {
+                Some(told) => Some(Status {
+                    name: match (&told.name, known) {
+                        (Some(name), _) => name.clone(),
+                        (None, Some(known)) => known.name,
+                        (None, None) => String::new(),
+                    },
+                    players: told.players,
+                    max_players: told.max_players,
+                }),
+                None if latest.is_some() && other.has_changed().is_err() => None,
+                None => known,
+            };
+            sender.send_if_modified(|old| {
+                let is_changed = *old != status;
+                *old = status;
+                is_changed
+            });
+            let end = fresh.map(|told| told.at + LIFETIME);
+            tokio::select! {
+                () = changed(&mut told) => {}
+                () = changed(&mut other) => {}
+                () = until(end) => {}
+                () = sender.closed() => return,
+            }
+        }
+    });
+    reports
+}
+
+/// Waits for a new value, forever if there will be none.
+pub(crate) async fn changed<T>(values: &mut watch::Receiver<T>) {
+    if values.changed().await.is_err() {
+        std::future::pending().await
+    }
+}
+
+async fn until(end: Option<Instant>) {
+    match end {
+        Some(end) => tokio::time::sleep_until(end).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(name: &str, players: u64) -> Option<Status> {
+        Some(Status {
+            name: name.into(),
+            players,
+            max_players: 10,
+        })
+    }
+
+    fn told(name: Option<&str>, players: u64) -> Option<Told> {
+        Some(Told {
+            name: name.map(Into::into),
+            players,
+            max_players: 10,
+            at: Instant::now(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_game_that_stops_telling_has_stopped() {
+        let (game, told_by_game) = watch::channel(None);
+        let mut reports = prefer(told_by_game, fixed(status("Owner", 0).unwrap()));
+        assert_eq!(*reports.borrow(), status("Owner", 0));
+        game.send_replace(told(None, 3));
+        reports.changed().await.unwrap();
+        assert_eq!(*reports.borrow_and_update(), status("Owner", 3));
+        reports.changed().await.unwrap();
+        assert_eq!(*reports.borrow_and_update(), None);
+        game.send_replace(told(Some("Game"), 4));
+        reports.changed().await.unwrap();
+        assert_eq!(*reports.borrow(), status("Game", 4));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_query_takes_over_when_the_game_is_silent() {
+        let (game, told_by_game) = watch::channel(told(None, 3));
+        let (_query, asked) = watch::channel(status("Query", 1));
+        let mut reports = prefer(told_by_game, asked);
+        reports.changed().await.unwrap();
+        assert_eq!(*reports.borrow_and_update(), status("Query", 3));
+        reports.changed().await.unwrap();
+        assert_eq!(*reports.borrow(), status("Query", 1));
+        drop(game);
+    }
 }

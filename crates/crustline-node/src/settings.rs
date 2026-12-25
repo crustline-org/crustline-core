@@ -14,6 +14,9 @@
 //! [panel]
 //! enabled = true
 //! listen = "127.0.0.1:0"
+//!
+//! [local_api]
+//! listen = "127.0.0.1:7444"
 //! ```
 //!
 //! For an SA-MP or open.mp server, this replaces `name` and `max_players`:
@@ -39,6 +42,8 @@ use tempfile::NamedTempFile;
 
 /// The port for players who sign in.
 pub const SIGN_IN_PORT: u16 = 7443;
+/// The port for the game server on the same machine.
+pub const LOCAL_API_PORT: u16 = 7444;
 /// The port of a Hub.
 pub const HUB_PORT: u16 = 8443;
 
@@ -71,6 +76,8 @@ pub struct Settings {
     pub hub: HubSettings,
     #[serde(default)]
     pub panel: PanelSettings,
+    #[serde(default)]
+    pub local_api: LocalApiSettings,
     /// What this version does not know. A newer version may have written it, so
     /// it is kept when the file is saved.
     #[serde(flatten)]
@@ -163,6 +170,23 @@ impl Default for PanelSettings {
         Self {
             enabled: true,
             listen: (Ipv4Addr::LOCALHOST, 0).into(),
+        }
+    }
+}
+
+/// Where the game server and its adapters reach the node. Nothing listens there
+/// until the owner adds an adapter.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalApiSettings {
+    /// Only addresses of this machine are possible.
+    pub listen: SocketAddr,
+}
+
+impl Default for LocalApiSettings {
+    fn default() -> Self {
+        Self {
+            listen: (Ipv4Addr::LOCALHOST, LOCAL_API_PORT).into(),
         }
     }
 }

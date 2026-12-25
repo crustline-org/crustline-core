@@ -9,7 +9,8 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS accounts (
     player    BLOB    PRIMARY KEY,  -- public key of the player for this server
     first_seen INTEGER NOT NULL,    -- Unix milliseconds
-    last_seen  INTEGER NOT NULL
+    last_seen  INTEGER NOT NULL,
+    nickname   TEXT                 -- the latest one that the player chose
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS accounts_by_visit ON accounts (last_seen);
 -- Bans are never deleted, so that the history stays complete.
@@ -63,6 +64,8 @@ impl Ban {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub player: [u8; 32],
+    /// Chosen by the player, so others can have the same.
+    pub nickname: Option<String>,
     pub first_seen: u64,
     pub last_seen: u64,
 }
@@ -87,23 +90,35 @@ impl Accounts {
 
     fn prepare(db: Connection) -> Result<Self> {
         db.execute_batch(SCHEMA)?;
+        // Earlier versions did not know nicknames.
+        if !db.column_exists(None, "accounts", "nickname")? {
+            db.execute_batch("ALTER TABLE accounts ADD COLUMN nickname TEXT")?;
+        }
         Ok(Self(db))
     }
 
-    /// Records the visit, unless the player is banned.
-    pub fn sign_in(&mut self, player: &[u8; 32], now: u64) -> Result<SignIn> {
+    /// Records the visit, unless the player is banned. Without a nickname, the
+    /// earlier one stays.
+    pub fn sign_in(
+        &mut self,
+        player: &[u8; 32],
+        nickname: Option<&str>,
+        now: u64,
+    ) -> Result<SignIn> {
         let tx = self.0.transaction()?;
         if let Some(ban) = active_ban(&tx, player, now)? {
             return Ok(SignIn::Banned(ban));
         }
         let known = tx.execute(
-            "UPDATE accounts SET last_seen = ?2 WHERE player = ?1",
-            params![player, now],
+            "UPDATE accounts SET last_seen = ?2, nickname = coalesce(?3, nickname)
+             WHERE player = ?1",
+            params![player, now, nickname],
         )?;
         if known == 0 {
             tx.execute(
-                "INSERT INTO accounts VALUES (?1, ?2, ?2)",
-                params![player, now],
+                "INSERT INTO accounts (player, first_seen, last_seen, nickname)
+                 VALUES (?1, ?2, ?2, ?3)",
+                params![player, now, nickname],
             )?;
         }
         tx.commit()?;
@@ -148,19 +163,21 @@ impl Accounts {
         active_ban(&self.0, player, now)
     }
 
-    /// Players with a key that begins with these hexadecimal digits, the
-    /// latest visitor first.
-    pub fn players(&self, prefix: &str, limit: usize, offset: usize) -> Result<Vec<Account>> {
+    /// Players with a key that begins with this text or a nickname that contains
+    /// it, the latest visitor first.
+    pub fn players(&self, text: &str, limit: usize, offset: usize) -> Result<Vec<Account>> {
         let mut query = self.0.prepare_cached(
-            "SELECT player, first_seen, last_seen FROM accounts
+            "SELECT player, nickname, first_seen, last_seen FROM accounts
              WHERE substr(lower(hex(player)), 1, length(?1)) = lower(?1)
+                OR instr(lower(nickname), lower(?1)) > 0
              ORDER BY last_seen DESC, player LIMIT ?2 OFFSET ?3",
         )?;
-        let accounts = query.query_map(params![prefix, limit, offset], |row| {
+        let accounts = query.query_map(params![text, limit, offset], |row| {
             Ok(Account {
                 player: row.get(0)?,
-                first_seen: row.get(1)?,
-                last_seen: row.get(2)?,
+                nickname: row.get(1)?,
+                first_seen: row.get(2)?,
+                last_seen: row.get(3)?,
             })
         })?;
         Ok(accounts.collect::<Result<_, _>>()?)
@@ -222,8 +239,8 @@ mod tests {
 
     fn with_players() -> Accounts {
         let mut accounts = Accounts::in_memory().unwrap();
-        assert_eq!(accounts.sign_in(&ALICE, 1).unwrap(), SignIn::New);
-        assert_eq!(accounts.sign_in(&BOB, 2).unwrap(), SignIn::New);
+        assert_eq!(accounts.sign_in(&ALICE, None, 1).unwrap(), SignIn::New);
+        assert_eq!(accounts.sign_in(&BOB, None, 2).unwrap(), SignIn::New);
         accounts
     }
 
@@ -231,12 +248,12 @@ mod tests {
     fn a_banned_player_stays_out_until_the_ban_ends() {
         let mut accounts = with_players();
         assert!(accounts.ban(&ALICE, "spam", Some(100), 10).unwrap());
-        let SignIn::Banned(ban) = accounts.sign_in(&ALICE, 99).unwrap() else {
+        let SignIn::Banned(ban) = accounts.sign_in(&ALICE, None, 99).unwrap() else {
             panic!("the player came in");
         };
         assert_eq!((ban.reason.as_str(), ban.expires), ("spam", Some(100)));
-        assert_eq!(accounts.sign_in(&BOB, 99).unwrap(), SignIn::Known);
-        assert_eq!(accounts.sign_in(&ALICE, 100).unwrap(), SignIn::Known);
+        assert_eq!(accounts.sign_in(&BOB, None, 99).unwrap(), SignIn::Known);
+        assert_eq!(accounts.sign_in(&ALICE, None, 100).unwrap(), SignIn::Known);
         assert!(!accounts.lift_ban(&ALICE, 101).unwrap());
         assert_eq!(accounts.bans(10, 0).unwrap()[0].lifted, None);
     }
@@ -245,7 +262,7 @@ mod tests {
     fn a_refused_visit_is_not_recorded() {
         let mut accounts = with_players();
         accounts.ban(&ALICE, "", None, 10).unwrap();
-        accounts.sign_in(&ALICE, 50).unwrap();
+        accounts.sign_in(&ALICE, None, 50).unwrap();
         assert_eq!(accounts.players("aa", 10, 0).unwrap()[0].last_seen, 1);
     }
 
@@ -270,6 +287,24 @@ mod tests {
         let mut accounts = with_players();
         assert!(!accounts.ban(&[1; 32], "", None, 10).unwrap());
         assert_eq!(accounts.bans(10, 0).unwrap(), []);
+    }
+
+    #[test]
+    fn a_database_without_nicknames_is_extended() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts (player BLOB PRIMARY KEY, first_seen INTEGER NOT NULL,
+             last_seen INTEGER NOT NULL) STRICT, WITHOUT ROWID;
+             INSERT INTO accounts VALUES (zeroblob(32), 1, 1);",
+        )
+        .unwrap();
+        let mut accounts = Accounts::prepare(db).unwrap();
+        let known = accounts.sign_in(&[0; 32], Some("Zero"), 2).unwrap();
+        assert_eq!(known, SignIn::Known);
+        assert_eq!(accounts.players("zer", 10, 0).unwrap()[0].first_seen, 1);
+        accounts.sign_in(&[0; 32], None, 3).unwrap();
+        let account = accounts.players("", 10, 0).unwrap().remove(0);
+        assert_eq!(account.nickname.as_deref(), Some("Zero"));
     }
 
     #[test]
