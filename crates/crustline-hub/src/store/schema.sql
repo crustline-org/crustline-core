@@ -8,6 +8,11 @@ CREATE TABLE meta (
     horizon    INTEGER NOT NULL   -- log positions up to here may be incomplete
 ) STRICT;
 
+-- The games whose records are stored. Empty if there is no restriction.
+CREATE TABLE scope (
+    game BLOB PRIMARY KEY
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE identities (
     id         BLOB    PRIMARY KEY,
     inception  BLOB    NOT NULL,
