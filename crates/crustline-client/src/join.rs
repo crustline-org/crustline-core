@@ -36,20 +36,33 @@ pub struct Joined {
     /// The key by which this server knows the player.
     pub player: [u8; 32],
     pub is_new: bool,
+    /// Lets the player into the game. An older node gives none.
+    pub token: Option<Token>,
     /// Everybody in the test room.
     pub present: Vec<[u8; 32]>,
     /// The identity records that the server showed.
     pub identity: Vec<Vec<u8>>,
 }
 
+/// Whoever has it is taken for the player, so it goes only to the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub text: String,
+    /// Unix milliseconds.
+    pub expires: u64,
+}
+
 /// Tries the addresses of a server in the order it prefers. The server chose
 /// them, so apart from public ones only those in `allowed` are contacted.
+/// The nickname is for the game. The server refuses one that is not 1 to 24
+/// printable ASCII characters.
 pub async fn join(
     target: &Target<'_>,
     endpoints: &[Endpoint],
     allowed: &[AddressRange],
     secret: &Entropy,
     now: u64,
+    nickname: Option<&str>,
 ) -> Result<Joined> {
     let mut endpoints: Vec<_> = endpoints
         .iter()
@@ -60,7 +73,7 @@ pub async fn join(
     endpoints.sort_by_key(|endpoint| endpoint.priority);
     let mut last = None;
     for Endpoint { host, port, .. } in endpoints {
-        let attempt = join_at(target, host, *port, allowed, secret, now);
+        let attempt = join_at(target, (host, *port), allowed, secret, now, nickname);
         match tokio::time::timeout(TIMEOUT, attempt).await {
             Ok(Ok(joined)) => return Ok(joined),
             Ok(Err(error)) => last = Some(error),
@@ -72,11 +85,11 @@ pub async fn join(
 
 async fn join_at(
     target: &Target<'_>,
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
     allowed: &[AddressRange],
     secret: &Entropy,
     now: u64,
+    nickname: Option<&str>,
 ) -> Result<Joined> {
     let addresses = resolve(host, port, allowed).await?;
     let mut connection = NodeConnection::open(addresses.as_slice()).await?;
@@ -84,13 +97,14 @@ async fn join_at(
     let key = player_key(secret, target.server);
     let player = key.verifying_key().to_bytes();
     let signature = started.attempt.sign_as_player(&key);
-    let (is_new, present) = connection
-        .finish(&started.attempt.server_nonce, &player, &signature)
+    let accepted = connection
+        .finish(&started.attempt.server_nonce, &player, &signature, nickname)
         .await?;
     Ok(Joined {
         player,
-        is_new,
-        present,
+        is_new: accepted.is_new,
+        token: accepted.token,
+        present: accepted.present,
         identity: started.identity,
     })
 }
@@ -103,6 +117,15 @@ pub struct NodeConnection(Connection);
 pub struct Started {
     pub attempt: Attempt,
     pub identity: Vec<Vec<u8>>,
+}
+
+/// The answer of the server to a player who has signed in.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Accepted {
+    pub is_new: bool,
+    /// Who is in the test room.
+    pub present: Vec<[u8; 32]>,
+    pub token: Option<Token>,
 }
 
 /// The server at this address could not prove that it is the right one.
@@ -133,7 +156,9 @@ impl NodeConnection {
     /// Verifies that the connection ends at the expected server.
     pub async fn begin(&mut self, target: &Target<'_>, now: u64) -> Result<Started> {
         let client_nonce = random()?;
-        let answer = self.post("begin", &[&client_nonce]).await?;
+        let answer = self
+            .post("begin", vec![Value::Bytes(client_nonce.into())])
+            .await?;
         let [server_nonce, expires, identity, signature] = fields(answer)?;
         let (Value::Uint(expires), Value::Array(identity)) = (expires, identity) else {
             bail!(MALFORMED);
@@ -158,26 +183,35 @@ impl NodeConnection {
         Ok(Started { attempt, identity })
     }
 
-    /// Returns whether the player is new, and who is in the test room.
     pub async fn finish(
         &mut self,
         server_nonce: &[u8; 32],
         player: &[u8; 32],
         signature: &[u8; 64],
-    ) -> Result<(bool, Vec<[u8; 32]>)> {
-        let answer = self
-            .post("finish", &[server_nonce, player, signature])
-            .await?;
+        nickname: Option<&str>,
+    ) -> Result<Accepted> {
+        let bytes = [server_nonce.as_slice(), player, signature];
+        let mut items: Vec<_> = bytes.map(|bytes| Value::Bytes(bytes.to_vec())).into();
+        items.extend(nickname.map(Value::text));
+        let answer = self.post("finish", items).await?;
+        let token = match fields(answer.clone()) {
+            Ok([_, _, Value::Text(text), Value::Uint(expires)]) => Some(Token { text, expires }),
+            _ => None,
+        };
         let [Value::Bool(is_new), Value::Array(present)] = fields(answer)? else {
             bail!(MALFORMED);
         };
         let present = present.into_iter().map(sized).collect::<Result<_>>()?;
-        Ok((is_new, present))
+        Ok(Accepted {
+            is_new,
+            present,
+            token,
+        })
     }
 
-    async fn post(&mut self, step: &str, fields: &[&[u8]]) -> Result<Value> {
+    async fn post(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {
         let path = format!("/crustline/v1/join/{step}");
-        self.0.post(&path, fields, MAX_ANSWER).await
+        self.0.post(&path, items, MAX_ANSWER).await
     }
 }
 

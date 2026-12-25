@@ -12,7 +12,7 @@ mod assets;
 pub mod config;
 pub mod report;
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 use crate::accounts::Accounts;
 use crate::endpoint::Endpoint;
 use crate::hub_state::HubBoard;
+use crate::loopback::{bearer, local_host};
 use access::{Access, AccessFile};
 use config::{Config, Form, Refusal};
 use report::{BanView, Overview, PlayerView, Server};
@@ -218,29 +219,11 @@ async fn only_this_page(request: Request, next: Next) -> Response {
 }
 
 fn is_from_this_page(headers: &HeaderMap) -> bool {
-    let Some(host) = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok())
-    else {
+    let Some(host) = local_host(headers) else {
         return false;
     };
-    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
-        return false;
-    };
-    let name = authority.host().trim_matches(['[', ']']);
-    let is_local = name.eq_ignore_ascii_case("localhost")
-        || name.parse().is_ok_and(|ip: IpAddr| ip.is_loopback());
     let origin = headers.get(header::ORIGIN);
-    is_local && origin.is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
-}
-
-/// What follows `Bearer` in the request.
-///
-/// The page keeps its session in this header and not in a cookie, because
-/// browsers send the cookies of this machine to every local port.
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    value.strip_prefix("Bearer ")
+    origin.is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
 }
 
 async fn require_session(
@@ -313,8 +296,8 @@ async fn overview(State(panel): State<Arc<Panel>>) -> Result<Json<Overview>, Fai
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Listing {
-    /// First digits of the key of a player.
-    key: String,
+    /// First digits of the key of a player, or a part of the nickname.
+    find: String,
     page: usize,
 }
 
@@ -341,7 +324,7 @@ async fn players(
     let query = move |accounts: &mut Accounts, now| {
         let offset = listing.page.saturating_mul(PAGE);
         let mut found = Vec::new();
-        for account in accounts.players(&listing.key, PAGE + 1, offset)? {
+        for account in accounts.players(&listing.find, PAGE + 1, offset)? {
             let ban = accounts.active_ban(&account.player, now)?;
             found.push((account, ban));
         }

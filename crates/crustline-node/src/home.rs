@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! <home>/config/crustd.toml      settings of the owner
+//! <home>/config/adapters.toml    programs that may use the local API
 //! <home>/keys/server.identity    working key of the server
 //! <home>/keys/hub.identity       working key of the Hub, if there is one
 //! <home>/data/                   databases, which can be large
@@ -32,6 +33,10 @@ impl Home {
 
     pub fn settings(&self) -> PathBuf {
         self.0.join("config/crustd.toml")
+    }
+
+    pub fn adapters(&self) -> PathBuf {
+        self.0.join("config/adapters.toml")
     }
 
     pub fn server_identity(&self) -> PathBuf {

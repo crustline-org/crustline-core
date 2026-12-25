@@ -3,7 +3,7 @@
 `crustd` runs beside a game server and announces it to several Hubs. It also signs players in. Each Hub is told independently, so one that is down does not affect the others. When the node stops, it withdraws the server from the catalogs.
 
 > [!WARNING]
-> This is an experiment. The name and the players come from the game, but sign-in is not connected to it yet: after signing in, a player only appears in a built-in test room.
+> This is an experiment. The interfaces can still change.
 
 ```sh
 crustd init --network 0011223344556677
@@ -31,6 +31,9 @@ enabled = false
 [panel]
 enabled = true
 listen = "127.0.0.1:0"
+
+[local_api]
+listen = "127.0.0.1:7444"
 ```
 
 `visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself.
@@ -75,6 +78,18 @@ Players connect to the port given with `--listen` (TCP 7443 by default) over TLS
 
 `--sign-in-address` sets the public address if it differs from the host of the game server.
 
+A player who has signed in gets a one-time token, which lets them into the game.
+
+## Local API
+
+The game server, or an adapter inside it, exchanges the tokens of players and hears of bans over HTTP on `127.0.0.1:7444`. Nothing listens there until the owner adds an adapter:
+
+```sh
+crustd adapter add my-game
+```
+
+The [documentation of the local API](../../docs/local-api.md) describes every request.
+
 ## Owner panel
 
 The node serves a web page for the owner: the players online, which Hubs show the server, checks that explain problems, the players who have signed in, and bans.
@@ -92,7 +107,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
-A ban applies to the key by which this server knows the player. It takes effect at the next sign-in and does not remove anybody from a running game yet. Someone who creates a new Crustline identity is a new player to the server.
+A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
 
 ## Another machine
 

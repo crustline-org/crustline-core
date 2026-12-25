@@ -10,6 +10,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Architecture plan](plan/README.md) | Every design decision with its reasons, tests and open questions |
 | [Technology](technology.md) | Which technologies were chosen, why, and what remains unproven |
 | [Install a node](installation.md) | How a server owner will install and run a node, for now only in tests |
+| [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
 | [Specification index](spec/README.md) | Which protocol documents are planned |
 | [Glossary](glossary.md) | What the project's terms mean |
@@ -33,6 +34,7 @@ docs/
 ├── technology.md     technology choices and their reasons
 ├── roadmap.md        stages and what each one proves
 ├── installation.md   guide for owners of game servers
+├── local-api.md      guide for game servers and adapters
 ├── glossary.md       terms
 ├── plan/             the full architecture plan, one file per section
 └── spec/
