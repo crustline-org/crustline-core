@@ -1,12 +1,15 @@
 [package]
 name = "crust-updater"
-version = "0.0.0"
 description = "Finds, verifies and installs signed Crustline releases"
-edition = "2024"
-rust-version = "1.89"
 license = "Apache-2.0"
-repository = "https://github.com/crustline-org/crustline-core"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
@@ -27,13 +30,3 @@ url = "2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
-
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-missing_errors_doc = "allow"
-
-# Standalone until the repository has a Cargo workspace.
-[workspace]

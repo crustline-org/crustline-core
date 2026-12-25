@@ -6,8 +6,8 @@
 # Needs `faketime` and an environment with the test suite installed.
 set -eu
 suite=$(cd "$1" && pwd)
-cd "$(dirname "$0")/.."
-cargo build --quiet --locked --example conformance
+cd "$(dirname "$0")/../../.."
+cargo build --quiet --locked --package crust-updater --example conformance
 client="$PWD/target/debug/examples/conformance"
-cp tests/conformance.xfails "$client.xfails"
+cp crates/crust-updater/tests/conformance.xfails "$client.xfails"
 exec pytest -q "$suite/tuf_conformance" --entrypoint "$client"
