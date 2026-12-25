@@ -10,6 +10,7 @@
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
 pub mod candidate;
+mod files;
 pub mod hello;
 pub mod hub;
 pub mod identity;

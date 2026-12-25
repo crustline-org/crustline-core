@@ -355,6 +355,12 @@ impl Identity {
         self.slots.get(slot).map(|known| known[0].body.generation)
     }
 
+    /// Whether a delegation for this slot could be taken in. If not, waiting
+    /// for one is pointless.
+    pub fn has_room_for(&self, slot: &str) -> bool {
+        self.slots.len() < MAX_SLOTS || self.slots.contains_key(slot)
+    }
+
     pub fn is_disputed(&self) -> bool {
         self.slots.values().any(|known| known.len() > 1)
     }
