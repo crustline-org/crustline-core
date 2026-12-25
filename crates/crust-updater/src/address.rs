@@ -92,6 +92,6 @@ async fn connect_to_hub(
 ) -> anyhow::Result<Source> {
     let hub = HubConnector::new(address.clone(), network);
     let client = hub.connect().await?;
-    let source = Source::new(&hub.url(&format!("mirror/{repository}/"))?)?;
-    Ok(source.client(client))
+    let base = hub.url(&format!("mirror/{repository}/"))?;
+    Ok(Source::with_client(&base, client)?)
 }

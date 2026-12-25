@@ -1,5 +1,6 @@
 use std::fmt;
 use std::fs::TryLockError;
+use std::io::Seek;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -220,14 +221,9 @@ impl Updater {
             });
         }
 
-        // Any source may hold the file, even one whose metadata is not current.
-        let (current, others): (Vec<_>, Vec<_>) = report
-            .sources
-            .iter()
-            .partition(|(_, status)| *status == SourceStatus::Current);
         let installation = self.installation();
         let mut attempts = Vec::new();
-        for (address, _) in current.into_iter().chain(others) {
+        for address in current_first(report) {
             let result = match self.source(address).await {
                 Ok(source) => installation.download(&source, &release.target).await,
                 Err(reason) => Err(reason),
@@ -242,6 +238,32 @@ impl Updater {
         }
         Err(Error::Download {
             version: version.clone(),
+            attempts,
+        })
+    }
+
+    /// Downloads the file of a release to `file` without installing it.
+    pub async fn fetch(
+        &self,
+        report: &Report,
+        release: &Release,
+        file: &mut std::fs::File,
+    ) -> Result<(), Error> {
+        let mut attempts = Vec::new();
+        for address in current_first(report) {
+            file.set_len(0)?;
+            file.rewind()?;
+            let result = match self.source(address).await {
+                Ok(source) => fetch_verified(&source, &release.target, file).await,
+                Err(reason) => Err(reason),
+            };
+            match result {
+                Ok(()) => return Ok(file.sync_all()?),
+                Err(reason) => attempts.push((address.clone(), reason)),
+            }
+        }
+        Err(Error::Download {
+            version: release.version.clone(),
             attempts,
         })
     }
@@ -374,6 +396,19 @@ impl Updater {
     fn installation(&self) -> Installation<'_> {
         Installation { root: &self.root }
     }
+}
+
+/// The sources in the order in which to ask for a file. Any of them may hold it,
+/// even one whose metadata is not current.
+fn current_first(report: &Report) -> impl Iterator<Item = &Address> {
+    let (current, others): (Vec<_>, Vec<_>) = report
+        .sources
+        .iter()
+        .partition(|(_, status)| *status == SourceStatus::Current);
+    current
+        .into_iter()
+        .chain(others)
+        .map(|(address, _)| address)
 }
 
 fn metadata_dir(root: &Path) -> PathBuf {

@@ -102,8 +102,7 @@ impl Installation<'_> {
         let prepared = tempfile::Builder::new()
             .prefix(".new-")
             .tempdir_in(&releases)?;
-        let name = format!("{COMPONENT}{}", std::env::consts::EXE_SUFFIX);
-        persist(file, &prepared.path().join(name))?;
+        persist(file, &prepared.path().join(program_name()))?;
         make_readable(prepared.path())?;
 
         let destination = releases.join(version.to_string());
@@ -116,6 +115,22 @@ impl Installation<'_> {
 
         self.record("active", version)
     }
+}
+
+/// The version to run and its program, or `None` if nothing is installed.
+///
+/// Needs only to read, so that the account of the service can call it.
+pub fn active_program(root: &Path) -> Result<Option<(Version, PathBuf)>, Error> {
+    let installation = Installation { root };
+    let Some(version) = installation.active()? else {
+        return Ok(None);
+    };
+    let directory = installation.releases().join(version.to_string());
+    Ok(Some((version, directory.join(program_name()))))
+}
+
+fn program_name() -> String {
+    format!("{COMPONENT}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// Streams a file into `output` and checks it against its verified description.

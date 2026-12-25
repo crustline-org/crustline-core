@@ -1,0 +1,68 @@
+# Installs a node on a clean machine, as an owner would.
+name: Installation
+
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - packaging/**
+      - release/**
+      - Cargo.lock
+      - .github/workflows/installation.yml
+  push:
+    branches: [main]
+    paths:
+      - crates/**
+      - packaging/**
+      - release/**
+      - Cargo.lock
+      - .github/workflows/installation.yml
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so that a new compiler release cannot fail an unrelated change.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  linux:
+    name: Linux and Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - run: >
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          --target x86_64-unknown-linux-musl
+      - name: Make a test network and installers
+        run: uv run --project release python packaging/tests/prepare.py "$RUNNER_TEMP/work" --image
+      - name: Use the container image
+        run: python3 packaging/tests/check_image.py "$RUNNER_TEMP/work"
+      - name: Install, update and remove
+        run: sudo python3 packaging/tests/check.py "$RUNNER_TEMP/work"
+      - if: failure()
+        run: sudo journalctl --unit crustline --no-pager | tail -100
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Make a test network and installers
+        run: uv run --project release python packaging/tests/prepare.py "$RUNNER_TEMP/work"
+      - name: Install, update and remove
+        run: python packaging/tests/check.py "$RUNNER_TEMP/work"
+      - if: failure()
+        run: cat "/c/Program Files/Crustline/data/"*.{log,txt} || true

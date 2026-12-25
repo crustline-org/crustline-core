@@ -7,12 +7,26 @@ use fs_err as fs;
 use tempfile::NamedTempFile;
 
 /// Replaces `path` so that a reader sees either the old or the new content.
+/// Every user of the machine may read the file.
 pub fn write_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
     let directory = path.parent().expect("a file path has a parent");
     fs::create_dir_all(directory)?;
-    let mut file = NamedTempFile::new_in(directory)?;
+    let mut file = readable_by_all().tempfile_in(directory)?;
     file.write_all(content)?;
     persist(file, path)
+}
+
+#[cfg(unix)]
+fn readable_by_all() -> tempfile::Builder<'static, 'static> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut builder = tempfile::Builder::new();
+    builder.permissions(std::fs::Permissions::from_mode(0o644));
+    builder
+}
+
+#[cfg(not(unix))]
+fn readable_by_all() -> tempfile::Builder<'static, 'static> {
+    tempfile::Builder::new()
 }
 
 /// Flushes a temporary file to disk and moves it to `path`.
