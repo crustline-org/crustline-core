@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::hub_state::HubBoard;
 use crate::status::{Reports, Status};
 
 /// How the node announces a server.
@@ -44,11 +45,13 @@ type Batch = Arc<Vec<Record>>;
 /// Announces the server until `stop` completes, then withdraws it from the
 /// catalogs. The name and the players come from `reports`. While there is no
 /// report, the server is not in the catalogs.
+/// `board` shows how each Hub, in the same order, has answered.
 pub async fn run(
     identity: &mut LocalIdentity,
     announcement: &Announcement,
     mut reports: Reports,
     hubs: Vec<HubClient>,
+    board: &Arc<HubBoard>,
     schedule: Schedule,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
@@ -57,8 +60,14 @@ pub async fn run(
     let mut old_game = old_game.filter(|game| *game != announcement.game);
     let (sender, receiver) = watch::channel(Batch::default());
     let mut tasks = JoinSet::new();
-    for hub in hubs {
-        tasks.spawn(serve_hub(hub, receiver.clone(), schedule.retry));
+    for (index, hub) in hubs.into_iter().enumerate() {
+        let board = board.clone();
+        tasks.spawn(serve_hub(
+            hub,
+            receiver.clone(),
+            schedule.retry,
+            (board, index),
+        ));
     }
     drop(receiver);
     // What the Hubs were told last, and when.
@@ -149,7 +158,12 @@ fn batch(identity: &LocalIdentity, records: Vec<Record>) -> Batch {
 
 /// Delivers each new batch, and repeats one that failed until there is a
 /// newer one.
-async fn serve_hub(hub: HubClient, mut batches: watch::Receiver<Batch>, retry: Duration) {
+async fn serve_hub(
+    hub: HubClient,
+    mut batches: watch::Receiver<Batch>,
+    retry: Duration,
+    (board, index): (Arc<HubBoard>, usize),
+) {
     let mut was_delivered = false;
     loop {
         let batch = batches.borrow_and_update().clone();
@@ -162,6 +176,10 @@ async fn serve_hub(hub: HubClient, mut batches: watch::Receiver<Batch>, retry: D
         }
         let result = deliver(&hub, &batch).await;
         let is_delivered = result.is_ok();
+        match &result {
+            Ok(()) => board.accepted(index, listed_until(&batch), system_clock()),
+            Err(error) => board.failed(index, format!("{error:#}"), system_clock()),
+        }
         match result {
             Ok(()) if !was_delivered => println!("{}: announced", hub.address()),
             Ok(()) => {}
@@ -182,6 +200,13 @@ async fn serve_hub(hub: HubClient, mut batches: watch::Receiver<Batch>, retry: D
             }
         }
     }
+}
+
+/// When the announcement in a batch ends. A withdrawal is always the last
+/// record.
+fn listed_until(batch: &[Record]) -> Option<u64> {
+    let last = batch.last().filter(|record| !record.is_deletion())?;
+    Some(last.expires())
 }
 
 async fn deliver(hub: &HubClient, batch: &[Record]) -> Result<()> {

@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8.9", default-features = false, features = ["http2"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
@@ -25,11 +25,18 @@ crustline-net = { path = "../crustline-net" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 encoding_rs = "0.8.35"
 hex = "0.4.3"
+http-body-util = "0.1.5"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 crustline-hub = { path = "../crustline-hub" }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util"] }
 axum = "0.8.9"

@@ -1,5 +1,6 @@
 //! A node, two independent Hubs and a client, connected over HTTP.
 
+use std::io::ErrorKind;
 use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::server::{Limits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
+use crustline_node::hub_state::HubBoard;
 use crustline_node::publisher::{Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::status::{self, Reports, Status};
@@ -160,7 +162,7 @@ impl RunningNode {
         hubs: &[&TestHub],
     ) -> Self {
         let (stop, stopped) = oneshot::channel();
-        let hubs = hubs.iter().map(|hub| hub.client()).collect();
+        let hubs: Vec<_> = hubs.iter().map(|hub| hub.client()).collect();
         let schedule = Schedule {
             renewal: Duration::from_secs(300),
             spacing: SPACING,
@@ -169,15 +171,19 @@ impl RunningNode {
         };
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
-            let result = run(
+            let addresses = hubs.iter().map(|hub| hub.address().to_string());
+            let board = Arc::new(HubBoard::new(addresses));
+            run(
                 &mut identity,
                 &announcement,
                 reports,
                 hubs,
+                &board,
                 schedule,
                 stopped,
-            );
-            result.await.unwrap();
+            )
+            .await
+            .unwrap();
             identity
         });
         Self { stop, task }
@@ -416,7 +422,13 @@ async fn players_who_come_and_go_do_not_flood_the_hubs() {
 /// Answers like a game server, with this name and so many players.
 async fn answer(game: &UdpSocket, name: &[u8], players: u16) {
     let mut question = [0; 64];
-    let (length, node) = game.recv_from(&mut question).await.unwrap();
+    let (length, node) = loop {
+        match game.recv_from(&mut question).await {
+            // Windows tells a socket here that nobody waited for its last answer.
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+            result => break result.unwrap(),
+        }
+    };
     let mut answer = question[..length].to_vec();
     assert_eq!((&answer[..4], &answer[10..]), (&b"SAMP"[..], &b"i"[..]));
     answer.push(0);

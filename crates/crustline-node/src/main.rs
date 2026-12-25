@@ -1,6 +1,7 @@
 use std::io::{IsTerminal, stdin, stdout};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -13,6 +14,10 @@ use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
+use crustline_node::hub_state::HubBoard;
+use crustline_node::panel::Panel;
+use crustline_node::panel::access;
+use crustline_node::panel::report::Server;
 use crustline_node::publisher::{Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::status::{self, Reports, Status};
@@ -39,6 +44,8 @@ enum Command {
     Restore(NetworkOption),
     /// Show the ServerID.
     Id,
+    /// Print a one-time link to the owner panel of the running node.
+    Panel,
     /// Announce the server until the program is stopped.
     Run(Box<RunOptions>),
 }
@@ -86,6 +93,13 @@ struct RunOptions {
     /// Database of the players who have signed in.
     #[arg(long, default_value = "accounts.db")]
     accounts: PathBuf,
+    /// Where to serve the owner panel. Only addresses of this machine are
+    /// possible. By default the port is random.
+    #[arg(long, default_value = "127.0.0.1:0", value_parser = parse_loopback)]
+    panel: SocketAddr,
+    /// Run without the owner panel.
+    #[arg(long, conflicts_with = "panel")]
+    no_panel: bool,
 }
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
@@ -128,6 +142,15 @@ fn reports(options: &RunOptions) -> Reports {
     reports
 }
 
+fn parse_loopback(text: &str) -> Result<SocketAddr> {
+    let address: SocketAddr = text.parse()?;
+    ensure!(
+        address.ip().is_loopback(),
+        "the panel is available only within this machine; from elsewhere, use an SSH tunnel"
+    );
+    Ok(address)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let options = Options::parse();
@@ -163,13 +186,21 @@ async fn main() -> Result<()> {
             println!("{}", hex::encode(identity.id().0));
             Ok(())
         }
+        Command::Panel => {
+            let link = access::request_link(&access::file_beside(&options.identity)).await?;
+            println!("{link}\n");
+            println!("Open it in a browser on this machine. It works once, within 5 minutes.");
+            Ok(())
+        }
         Command::Run(run_options) => {
             let run_options = *run_options;
             let reports = reports(&run_options);
             let mut identity = LocalIdentity::open(&options.identity)?;
             let hubs = run_options.hubs.into_iter();
             let hubs = hubs.map(|hub| HubClient::new(hub, identity.network()));
-            let hubs = hubs.collect();
+            let hubs: Vec<_> = hubs.collect();
+            let addresses = hubs.iter().map(|hub| hub.address().to_string());
+            let board = Arc::new(HubBoard::new(addresses));
             let accounts = Accounts::open(&run_options.accounts)?;
             let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
             let listener = TcpListener::bind(run_options.listen)
@@ -177,13 +208,17 @@ async fn main() -> Result<()> {
                 .with_context(|| format!("cannot listen on {}", run_options.listen))?;
             let listen_port = listener.local_addr()?.port();
             let (stopping, stopped) = oneshot::channel::<()>();
-            let players = tokio::spawn(endpoint.serve(listener, async { drop(stopped.await) }));
+            let players = tokio::spawn(
+                endpoint
+                    .clone()
+                    .serve(listener, async { drop(stopped.await) }),
+            );
             let (host, port) = run_options.address;
             let sign_in = run_options.sign_in_address;
             let (node_host, node_port) = sign_in.unwrap_or((host.clone(), listen_port));
             let announcement = Announcement {
-                // The changing part comes from the reports.
-                name: String::new(),
+                // The reports replace the name and the players.
+                name: run_options.name.unwrap_or_default(),
                 game: run_options.game,
                 endpoints: vec![
                     announcement::Endpoint {
@@ -202,23 +237,58 @@ async fn main() -> Result<()> {
                     },
                 ],
                 players: 0,
-                max_players: 0,
+                max_players: run_options.max_players,
             };
             println!("ServerID: {}", hex::encode(identity.id().0));
+            let panel = if run_options.no_panel {
+                None
+            } else {
+                let server = Server {
+                    id: identity.id(),
+                    announcement: announcement.clone(),
+                };
+                let panel = Panel::new(server, board.clone(), endpoint, system_clock)?;
+                let file = access::file_beside(&options.identity);
+                Some(tokio::spawn(serve_panel(panel, run_options.panel, file)))
+            };
             let result = run(
                 &mut identity,
                 &announcement,
                 reports,
                 hubs,
+                &board,
                 Schedule::default(),
                 shutdown_requested(),
             )
             .await;
+            if let Some(panel) = panel {
+                panel.abort();
+                let _ = panel.await; // Removes the access file.
+            }
             // Players may finish what they have begun.
             drop(stopping);
             players.await?;
             result
         }
+    }
+}
+
+/// The server stays online if its panel cannot be served.
+async fn serve_panel(panel: Arc<Panel>, address: SocketAddr, file: PathBuf) {
+    let serve = async {
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("cannot listen on {address}"))?;
+        if stdout().is_terminal() {
+            println!("Owner panel: {}", panel.link(listener.local_addr()?)?);
+        } else {
+            // The link does not belong in a log.
+            println!("Owner panel: run `crustd panel` to get a link");
+        }
+        panel.serve(listener, &file).await
+    };
+    if let Err(error) = serve.await {
+        eprintln!("the owner panel is not available: {error:#}");
     }
 }
 
