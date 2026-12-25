@@ -12,6 +12,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
 | [Specification index](spec/README.md) | Which protocol documents are planned |
 | [Glossary](glossary.md) | What the project's terms mean |
+| [Synchronization models](../model/README.md) | Which synchronization rules were checked on random histories, and what failed |
 
 ## Planned
 
