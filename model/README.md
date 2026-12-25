@@ -9,7 +9,9 @@ Small executable models of the rules that Hubs use to synchronize. They check th
 |---|---|
 | [`sync_model.py`](sync_model.py) | Acceptance rules: versions, delegations, expiry and clocks. Records are delivered in any order by an adversary. |
 | [`log_sync_model.py`](log_sync_model.py) | The delivery mechanism on top of those rules: change log, headers, cursors, cursor resets, crashes and conflict evidence. |
+| [`scope_model.py`](scope_model.py) | Partial replication on top of both: Hubs that store only some games. |
 | [`test_log_sync_model.py`](test_log_sync_model.py) | One named scenario per rule and per finding, and a check that both models make the same decisions. |
+| [`test_scope_model.py`](test_scope_model.py) | One named scenario per finding on partial replication. |
 
 Section numbers below and in the code refer to the architecture plan, revision 2.2.
 
@@ -143,6 +145,60 @@ G2 means that some Hubs keep serving conflict evidence that every Hub would now 
 
 The model found `pending_first` while checking the bounded list, and the plan has since adopted it. Requesting them after the log instead also gave no violations in 100,000 histories, as long as it happens while the cursor is held too.
 
+## Partial replication
+
+A Hub may store only some games (4.8). `scope_model.py` gives each Hub a scope, lets the owner move a server between two games, and lets operators change the scope of a running Hub. It starts from the adopted wording above.
+
+**Answer.** The rules on scope in section 4.8 are not enough. The serious case is R6: a Hub with a partial scope can miss a revocation and go on trusting a stolen key. With R5 to R8 no violation was found.
+
+| Code | Property |
+|---|---|
+| **K1** | No Hub lists a record whose key another Hub for the same game knows to be replaced or revoked |
+| **M1** | A server that has moved to another game is no longer listed under the old one |
+
+The other codes are as above, applied to each linked group of Hubs that store the same game. 100,000 histories per variant:
+
+| Rules | K1 | M1 | L1 | L1, tombstone | E1 | G1 | I1, S1, P1, P2 | Histories with a violation |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Plan** | 4,998 | 607 | 115 | 79 | 39 | 60 | 0 | 5,724 |
+| Plan, deletions filtered by the game in the body | 5,233 | 717 | 133 | 872 | 42 | 83 | 0 | 6,852 |
+| **Proposed** (R5 to R8) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| Proposed, R6 with identity on demand | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| without R5 | 0 | 599 | 7 | 0 | 0 | 27 | 0 | 610 |
+| without R6 | 6,239 | 0 | 16 | 0 | 1 | 1 | 0 | 6,252 |
+| without R7 | 0 | 0 | 87 | 1 | 31 | 32 | 0 | 109 |
+| without R8 | 0 | 0 | 24 | 0 | 5 | 5 | 0 | 26 |
+
+Checks made in the "proposed" run: E1: 10046, I1: 94783, K1: 152058, L1 after digests: 35995, L1 log only: 19988, L1-tombstone after digests: 18949, L1-tombstone log only: 10808. M1 has nothing to check there, because R5 turns a move into a deletion and a new record.
+
+### R5. A server that changes its game stays in the old list
+
+The game is a field of the record body, and the replacement key does not contain it. When a server moves from game X to game Y, the new version belongs to scope Y. A Hub that stores only X is never offered it and keeps the old version: 15 minutes for an announcement, up to 30 days for a profile.
+
+Deletions have a related problem. A deletion record has an empty body (CRUST-1), so it has no game. By the letter of 4.8 it then belongs to the common scope, and every Hub receives the deletions of every game. An implementation that filters by the game in the body loses them instead.
+
+**Proposed rule.** The game is part of the replacement key: `tag` holds the game identifier for `server.profile` and `server.announce`. A deletion then has the same scope as the record it deletes. When a server moves, its node publishes a deletion under the old key and a record under the new one.
+
+### R6. A revocation does not reach a partial Hub
+
+Identity records are replicated "for all subjects that have at least one record in the scope". When a Hub accepts a new delegation or a revocation, it removes the records signed under the old one (4.5). At that moment the subject has no records left there, so the Hub stops offering its identity, including the revocation itself. A neighbour that still holds the old records is never told. A thief with the old key can keep publishing to it.
+
+The same rule delays new servers. If the delegation entered the log before the first record in scope, the cursor has already passed it, and the record waits for the next digest comparison.
+
+**Proposed rule.** Identity records are replicated in full, whatever the scope. They are at most 512 bytes each and change rarely. An alternative also had no violations: identity headers are always offered, and a Hub takes those of subjects it already holds, and asks the neighbour for the identity when a record of an unknown subject arrives. It stores less, but a partial Hub then cannot compare identity digests by bucket, because its set differs from the neighbour's.
+
+### R7. A wider scope starts from the old cursor
+
+When an operator adds a game, the cursors have already passed the records of that game. Deletions and profiles are not published again soon.
+
+**Proposed rule.** A Hub that changes its scope discards its own cursors, as in R2, and ends open sync sessions, which would otherwise save a cursor for the old scope.
+
+### R8. A record dropped by policy cannot come back
+
+A Hub that narrows its scope drops records but keeps their highest versions seen. If the scope is widened again, the same record is refused as a duplicate, although it is no longer stored.
+
+**Proposed rule.** A record is a duplicate only if it is stored. If its version equals the highest seen and the record is missing, it is stored again. This applies to anything a Hub drops by local policy.
+
 ## How a history works
 
 Each history has 2 to 4 Hubs in a line, star, ring or triangle, one server identity, two announcement keys and one profile key.
@@ -158,7 +214,8 @@ One unit of model time is a minute. Long periods are scaled down with their orde
 
 ### Not covered
 
-- Partial replication, where a Hub stores only some games.
+- Digest buckets themselves. The model compares full lists, so it cannot show buckets that never match.
+- Several servers at once: identities of different servers do not affect each other in these rules.
 - Clocks set forward by mistake, several delegation slots, and root key rotation (profile B).
 - Traffic and delay. The second half of K-6 measures them on 10,000 records with real Hubs.
 
@@ -171,5 +228,6 @@ python3 -m unittest discover -s model              # scenarios, about a second
 python3 model/log_sync_model.py                    # every variant, 20,000 histories each, several minutes on 4 cores
 python3 model/log_sync_model.py --histories 100000 # the tables above, about 25 minutes
 python3 model/log_sync_model.py --only plan proposed
+python3 model/scope_model.py --histories 100000    # partial replication, several minutes
 python3 -I model/sync_model.py 100000 1            # the original acceptance model
 ```
