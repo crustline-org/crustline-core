@@ -101,4 +101,4 @@ The [documentation index](docs/README.md) lists what is still to come.
 
 ## License
 
-The node and Hub are licensed under the [Apache License 2.0](LICENSE). Licenses for the SDK, the protocol specification and the tests are proposed but not confirmed. See [Licensing](LICENSING.md).
+The node and Hub are licensed under the [Apache License 2.0](LICENSE). The SDK will be available under MIT or Apache-2.0, the protocol specification is under CC BY 4.0, and the conformance tests are under Apache-2.0. See [Licensing](LICENSING.md) for details and for what is not decided yet.
