@@ -373,7 +373,6 @@ function nodePage(overview) {
         detail('Version', overview.version),
         detail('Running since', time(overview.started)),
         detail('Sign-in methods', 'Crustline key'),
-        detail('Updates', 'Installed only when you start crust-updater yourself.'),
         detail('Panel access', 'This machine only'),
       ),
     ),
@@ -395,8 +394,8 @@ function field(title, control, hint) {
   );
 }
 
-function visibilityChoice(value, title, text, current) {
-  const input = h('input', { type: 'radio', name: 'visibility', value, checked: value === current });
+function choice(name, value, title, text, current) {
+  const input = h('input', { type: 'radio', name, value, required: true, checked: value === current });
   return h('label', { class: 'choice' }, input, h('span', {}, h('strong', {}, title), ` ${text}`));
 }
 
@@ -490,13 +489,14 @@ async function settingsPage() {
       'fieldset',
       {},
       h('legend', {}, 'Visibility'),
-      visibilityChoice(
+      choice(
+        'visibility',
         'public',
         'Public.',
         'Hubs show the server and its address to everybody.',
         settings.visibility,
       ),
-      visibilityChoice('private', 'Private.', 'No Hub is told anything.', settings.visibility),
+      choice('visibility', 'private', 'Private.', 'No Hub is told anything.', settings.visibility),
       warning,
     ),
     field('Hubs', hubs, 'One address per line, such as https://hub.example:8443#HUBID.'),
@@ -545,6 +545,214 @@ async function waitForRestart(started) {
   throw new Error('The settings are saved, but the node has not come back. Its log says why.');
 }
 
+// Updates
+
+const RELEASES = {
+  regular: ['', 'Regular'],
+  mandatory: ['notice', 'Mandatory'],
+  critical: ['problem', 'Critical'],
+};
+
+function waitText(wait) {
+  const texts = {
+    owner: () => 'It waits for you.',
+    delay: () => ['It is installed by itself after ', time(Date.parse(wait.until)), '.'],
+    window: () => `It is installed by itself during ${wait.hours}.`,
+    players: () => 'It is installed when no more players are online than you allow.',
+    stopped: () => 'It is installed soon. The node was stopped at the last look.',
+  };
+  return wait ? texts[wait.for]() : 'It is being installed.';
+}
+
+function newestVersion({ available, checked }) {
+  if (!available) return checked ? 'None' : 'Unknown';
+  return [
+    h('p', {}, `${available.version} `, pill(...RELEASES[available.kind])),
+    h('p', { class: 'hint' }, waitText(available.wait)),
+  ];
+}
+
+function lastChange({ at, from, to, failure }) {
+  const when = time(Date.parse(at));
+  if (!failure) return [`${from} was replaced by ${to}, `, when];
+  return [
+    h('p', {}, `${to} did not work, so ${from} came back, `, when),
+    h('p', { class: 'hint wrap-anywhere' }, failure),
+  ];
+}
+
+async function updatesPage(_, overview) {
+  let updates;
+  try {
+    updates = await api('updates');
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    const text =
+      'The installer does not manage the versions of this node. In a container, replace the image.';
+    return [
+      head('Updates', `This node runs version ${overview.version}.`),
+      empty('This node does not update itself', text),
+    ];
+  }
+  const command = 'crustline-setup update';
+  const isWaiting = updates.available && updates.available.wait;
+  return [
+    head('Updates', 'New versions of the node. Your game keeps running while one is installed.'),
+    h(
+      'section',
+      { class: 'card block updates' },
+      h('ul', { class: 'rows' }, overview.checks.filter((check) => check.title === 'Updates').map(checkRow)),
+      h(
+        'dl',
+        { class: 'rows details' },
+        detail('Installed version', updates.installed),
+        detail('Newer version', newestVersion(updates)),
+        detail('Last look', updates.checked ? time(Date.parse(updates.checked)) : 'None yet'),
+        updates.last && detail('Last change', lastChange(updates.last)),
+        isWaiting &&
+          detail(
+            'Install it now',
+            h('p', { class: 'hint' }, 'Run this on the machine of your server:'),
+            h(
+              'div',
+              { class: 'with-button' },
+              h('code', { class: 'mono' }, command),
+              copyButton(command, 'Command'),
+            ),
+          ),
+      ),
+    ),
+    policyForm(updates),
+  ];
+}
+
+/** When updates are installed. Nothing is preselected that the owner has not chosen. */
+function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
+  const urgent = (name) =>
+    h(
+      'select',
+      { name, required: true },
+      h('option', { value: '' }, 'Choose'),
+      Object.entries({
+        auto: 'Install it at once',
+        window: 'Install it in the hours below',
+        notify: 'Only tell me',
+      }).map(([value, text]) => h('option', { value, selected: value === chosen?.[name] }, text)),
+    );
+  const [from, to] = (chosen?.window ?? '02:00-05:00').split('-');
+  const [rule, limit] = (chosen?.with_players ?? 'never').split(':');
+  const players = h(
+    'select',
+    { name: 'players' },
+    Object.entries({
+      never: 'Only while nobody plays',
+      below: 'While fewer play than',
+      allowed: 'However many play',
+    }).map(([value, text]) => h('option', { value, selected: value === rule }, text)),
+  );
+  const delay = field(
+    'Days before a regular version',
+    h('input', {
+      name: 'delay_days',
+      type: 'number',
+      min: 0,
+      max: 365,
+      required: true,
+      value: chosen?.delay_days ?? 3,
+    }),
+    'Others notice mistakes in it first.',
+  );
+  const below = field(
+    'Number of players',
+    h('input', { name: 'limit', type: 'number', min: 1, required: true, value: limit ?? 5 }),
+  );
+  const automatic = h(
+    'fieldset',
+    {},
+    h(
+      'div',
+      { class: 'pair' },
+      field('Critical version', urgent('critical'), 'It closes a security hole.'),
+      field('Mandatory version', urgent('mandatory'), 'It is needed to stay compatible with others.'),
+      field('From', h('input', { name: 'from', type: 'time', required: true, value: from })),
+      field(
+        'Until',
+        h('input', { name: 'to', type: 'time', required: true, value: to }),
+        'Time of the server. The same time twice means the whole day.',
+      ),
+      delay,
+      field(
+        'With players online',
+        players,
+        seesPlayers
+          ? 'Only new sign-ins stop, for some seconds.'
+          : 'The node cannot see players of your game. Only the last choice lets it update itself.',
+      ),
+      below,
+    ),
+  );
+  const error = h('p', { class: 'field-error', role: 'alert' });
+  const button = h('button', { class: 'btn btn-primary' }, 'Save');
+  const modes = [
+    ['auto-delayed', 'By themselves.', 'Regular versions after some days, urgent ones as you choose.'],
+    ['auto-security', 'Only urgent ones by themselves.', 'You install regular versions.'],
+    ['manual', 'Only by me.', 'The panel tells you about new versions.'],
+    ['off', 'Do not look for updates.', 'You are not told about security holes that are closed.'],
+  ];
+  const form = h(
+    'form',
+    { class: 'card settings stack' },
+    h(
+      'fieldset',
+      {},
+      h('legend', {}, 'When to install new versions'),
+      modes.map(([value, title, text]) => choice('mode', value, title, text, chosen?.mode)),
+    ),
+    automatic,
+    error,
+    button,
+  );
+  /** Hidden fields are disabled, so that the browser does not ask for them. */
+  const showIf = (part, isNeeded) => {
+    part.hidden = !isNeeded;
+    for (const input of part.querySelectorAll('input, select')) input.disabled = !isNeeded;
+  };
+  const arrange = () => {
+    const mode = form.elements.mode.value;
+    showIf(automatic, mode.startsWith('auto'));
+    if (automatic.hidden) return;
+    showIf(delay, mode === 'auto-delayed');
+    showIf(below, players.value === 'below');
+  };
+  form.addEventListener('change', arrange);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const { elements } = form;
+    const body = {
+      mode: elements.mode.value,
+      delay_days: Number(elements.delay_days.value),
+      window: `${elements.from.value}-${elements.to.value}`,
+      with_players: players.value === 'below' ? `below:${elements.limit.value}` : players.value,
+      // Without a choice, nothing urgent is installed without the owner.
+      mandatory: elements.mandatory.value || 'notify',
+      critical: elements.critical.value || 'notify',
+    };
+    error.textContent = '';
+    button.disabled = true;
+    try {
+      await api('updates', { method: 'PUT', body: { revision, choice: body } });
+      toast('Saved. It applies from the next look, within half an hour.');
+      await show();
+    } catch (problem) {
+      if (problem instanceof SignedOut) askForCode();
+      else error.textContent = problem.message;
+    }
+    button.disabled = false;
+  });
+  arrange();
+  return form;
+}
+
 // Navigation
 
 const PAGES = {
@@ -552,6 +760,7 @@ const PAGES = {
   '#/players': { title: 'Players', render: playersPage },
   '#/bans': { title: 'Bans', render: bansPage },
   '#/settings': { title: 'Settings', render: settingsPage },
+  '#/updates': { title: 'Updates', render: updatesPage },
   '#/node': { title: 'Node', render: (_, overview) => nodePage(overview) },
 };
 

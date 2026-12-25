@@ -4,7 +4,6 @@
 //! listens on, are not among it, because the panel would be gone as well.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -13,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::home::Home;
 use crate::settings::{
     HostPort, QuerySettings, Settings, Visibility, default_encoding, parse_encoding,
 };
@@ -25,8 +25,7 @@ const MAX_PLAYERS: u64 = 100_000;
 
 /// The settings of an installed node.
 pub struct Config {
-    /// The settings file.
-    pub file: PathBuf,
+    pub home: Home,
     /// Is told when the node has to start again with new settings.
     pub changed: Arc<Notify>,
 }
@@ -66,7 +65,7 @@ impl<E: Into<anyhow::Error>> From<E> for Refusal {
 
 impl Config {
     pub fn read(&self) -> Result<Form> {
-        let settings = Settings::load(&self.file)?;
+        let settings = Settings::load(&self.home.settings())?;
         let sign_in_address = settings.sign_in_address.as_ref();
         let query = settings.query.as_ref();
         let encoding = query.map_or_else(default_encoding, |query| query.encoding);
@@ -87,17 +86,27 @@ impl Config {
     /// Saves the settings. The caller restarts the node with
     /// [`Self::changed`].
     pub fn write(&self, form: &Form) -> Result<(), Refusal> {
-        let mut settings = Settings::load(&self.file)?;
-        if revision(&settings)? != form.revision {
+        self.change(&form.revision, |settings| form.apply(settings))
+    }
+
+    /// Changes the settings, unless the owner saw other ones.
+    pub(super) fn change(
+        &self,
+        seen: &str,
+        apply: impl FnOnce(&mut Settings) -> Result<(), String>,
+    ) -> Result<(), Refusal> {
+        let file = self.home.settings();
+        let mut settings = Settings::load(&file)?;
+        if revision(&settings)? != seen {
             return Err(Refusal::Outdated);
         }
-        form.apply(&mut settings).map_err(Refusal::Invalid)?;
-        settings.save(&self.file)?;
+        apply(&mut settings).map_err(Refusal::Invalid)?;
+        settings.save(&file)?;
         Ok(())
     }
 }
 
-fn revision(settings: &Settings) -> Result<String> {
+pub(super) fn revision(settings: &Settings) -> Result<String> {
     Ok(hex::encode(Sha256::digest(toml::to_string(settings)?)))
 }
 
@@ -204,10 +213,11 @@ mod tests {
     "#;
 
     fn config(directory: &tempfile::TempDir) -> Config {
-        let file = directory.path().join("crustd.toml");
-        std::fs::write(&file, FILE).unwrap();
+        let home = Home::new(directory.path());
+        std::fs::create_dir(directory.path().join("config")).unwrap();
+        std::fs::write(home.settings(), FILE).unwrap();
         Config {
-            file,
+            home,
             changed: Arc::default(),
         }
     }
@@ -223,7 +233,7 @@ mod tests {
             .map(String::from)
             .into();
         config.write(&form).unwrap();
-        let settings = Settings::load(&config.file).unwrap();
+        let settings = Settings::load(&config.home.settings()).unwrap();
         assert_eq!(settings.name.as_deref(), Some("New name"));
         assert_eq!(settings.hubs.len(), 1);
         assert_eq!(settings.sign_in_address().host, "play.example.org");
@@ -240,7 +250,7 @@ mod tests {
         form.query_address = "127.0.0.1:7777".into();
         form.query_encoding = "windows-1251".into();
         config.write(&form).unwrap();
-        let settings = Settings::load(&config.file).unwrap();
+        let settings = Settings::load(&config.home.settings()).unwrap();
         assert_eq!(settings.name, None);
         let form = config.read().unwrap();
         assert_eq!(form.query_address, "127.0.0.1:7777");
@@ -252,9 +262,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = config(&directory);
         let form = config.read().unwrap();
-        std::fs::write(&config.file, FILE.replace("Test", "Other")).unwrap();
+        std::fs::write(config.home.settings(), FILE.replace("Test", "Other")).unwrap();
         assert!(matches!(config.write(&form), Err(Refusal::Outdated)));
-        let settings = Settings::load(&config.file).unwrap();
+        let settings = Settings::load(&config.home.settings()).unwrap();
         assert_eq!(settings.name.as_deref(), Some("Other"));
     }
 
@@ -279,6 +289,9 @@ mod tests {
             let result = config.write(&form);
             assert!(matches!(result, Err(Refusal::Invalid(_))), "{index}");
         }
-        assert_eq!(std::fs::read_to_string(&config.file).unwrap(), FILE);
+        assert_eq!(
+            std::fs::read_to_string(config.home.settings()).unwrap(),
+            FILE
+        );
     }
 }
