@@ -34,7 +34,7 @@ less install.sh
 sh install.sh
 ```
 
-The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server, shows the recovery phrase, and starts the node. At the end, it tells you which Hubs list your server.
+The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server, shows the recovery phrase, and starts the node. If your game is SA-MP or open.mp, start the game server first: the installer takes the name and the number of players from it. At the end, it tells you which Hubs list your server.
 
 ## Windows
 
@@ -56,7 +56,7 @@ The volume holds the identity, settings and data, and has to be on a local disk.
 docker load --input crustline.tar
 ```
 
-The [panel](../crates/crustline-node/README.md#owner-panel) can be opened only if the container shares the network of the machine, with `--network host` in place of `-p`.
+The container needs `--network host` in place of `-p` for two things: to ask an SA-MP or open.mp server on the same machine for its name and players, and to open the [panel](../crates/crustline-node/README.md#owner-panel). Use it with `configure` as well.
 
 A container never updates itself. Replace the image and start a new container with the same volume.
 
@@ -75,7 +75,7 @@ On Linux and Windows, run these as administrator. On Windows, the program is in 
 
 Updates are installed only when you ask for them.
 
-**Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Restart the service after a change. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
+**Settings** are in `config/crustd.toml` in the installation directory, which is `/opt/crustline` on Linux and `C:\Program Files\Crustline` on Windows. Most of them can also be changed in the panel, which applies them at once. After editing the file, restart the service. [The node's README](../crates/crustline-node/README.md#settings-of-an-installed-node) explains them.
 
 **Messages** are shown by `journalctl -u crustline` on Linux and `docker logs crustline` in Docker. On Windows, they are in `data\crustd.log`.
 
@@ -108,7 +108,7 @@ sudo ./crustline-setup-linux-x86_64 install --repo-id <RepoID> \
     --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt
 ```
 
-`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private.
+`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private. For SA-MP and open.mp, leave out `--name` and `--max-players`, and add `--query-encoding windows-1251` if the name has Cyrillic letters.
 
 ## Not included yet
 
