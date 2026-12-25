@@ -8,6 +8,7 @@
 //! - [`hub`] sends requests to a Hub that has proven its identity.
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
+mod files;
 pub mod hello;
 pub mod hub;
 pub mod identity;

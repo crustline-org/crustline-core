@@ -203,7 +203,8 @@ fn read_header(value: Value) -> Option<Header> {
             Value::Uint(ts),
             Value::Bytes(hash),
             Value::Bool(evidence),
-        ] => Some(Header {
+            // No record has longer names, and headers are kept for a while.
+        ] if kind.len() <= 64 && tag.len() <= 64 => Some(Header {
             kind,
             subject: SubjectId(subject.try_into().ok()?),
             tag,
@@ -280,7 +281,18 @@ mod tests {
             Value::Null,
         ]);
         let wrong_key = Value::Map(vec![(Value::Uint(1), Value::Null)]);
-        for value in [too_many, wrong_key, Value::Null, map([Value::Null])] {
+        let long_tag = Header {
+            tag: vec![0; 65],
+            ..header()
+        };
+        let long_tag = map([Value::Uint(1), write_headers(&[long_tag]), Value::Null]);
+        for value in [
+            too_many,
+            long_tag,
+            wrong_key,
+            Value::Null,
+            map([Value::Null]),
+        ] {
             let body = cbor::encode(&value);
             assert_eq!(read_heads(&body), None);
             assert_eq!(read_log(&body), None);

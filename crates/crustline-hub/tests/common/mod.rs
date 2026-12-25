@@ -43,8 +43,17 @@ impl Server {
     }
 
     pub fn delegation_with(&self, caps: &[&str], days: u64) -> Record {
+        self.delegate("node", caps, days)
+    }
+
+    /// Gives the working key another slot.
+    pub fn delegation_of(&self, slot: &str) -> Record {
+        self.delegate(slot, &["announce"], 90)
+    }
+
+    fn delegate(&self, slot: &str, caps: &[&str], days: u64) -> Record {
         let delegation = NewDelegation {
-            slot: "node".into(),
+            slot: slot.into(),
             generation: self.generation,
             key: Some(PublicKey::ed25519(&self.key.verifying_key())),
             caps: caps.iter().map(|cap| cap.to_string()).collect(),

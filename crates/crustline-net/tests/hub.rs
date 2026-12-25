@@ -16,7 +16,7 @@ use crustline_net::server::{Limits, SenderLimits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::{Certificate, connect};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
@@ -229,6 +229,25 @@ async fn a_hub_with_little_time_is_not_overrun() {
     // One place is taken by the connector, so one of these gets no answer.
     let _first = connect(("127.0.0.1", hub.port)).await.unwrap();
     assert!(connect(("127.0.0.1", hub.port)).await.is_err());
+}
+
+/// Ten connections are all that this Hub has.
+#[tokio::test]
+async fn idle_connections_do_not_keep_others_out() {
+    let hub = TestHub::new(1).await;
+    let mut idle = Vec::new();
+    for _ in 0..10 {
+        let socket = TcpSocket::new_v4().unwrap();
+        // Another network than that of the connector.
+        socket.bind(([127, 0, 1, 1], 0).into()).unwrap();
+        let address = ([127, 0, 0, 1], hub.port).into();
+        idle.push(socket.connect(address).await.unwrap());
+    }
+    // Shorter than the time after which such connections end by themselves.
+    let limit = Duration::from_secs(3);
+    let connector = hub.connector();
+    let answer = tokio::time::timeout(limit, connector.get("greeting", &[]));
+    assert!(answer.await.expect("the Hub has room").unwrap().is_some());
 }
 
 #[test]

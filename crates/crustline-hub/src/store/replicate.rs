@@ -356,6 +356,7 @@ impl Store {
             }
         }
         tx.commit()?;
+        self.make_room()?;
         Ok(is_complete)
     }
 }

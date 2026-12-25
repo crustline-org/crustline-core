@@ -2,9 +2,11 @@
 //!
 //! - `accept` decides about records and stores them.
 //! - `replicate` serves changes to neighbours and takes in theirs.
+//! - `room` limits how much is stored.
 
 mod accept;
 mod replicate;
+mod room;
 mod run_file;
 mod scope;
 
@@ -20,6 +22,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use accept::Admission;
 pub use accept::Outcome;
 pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position};
+pub use room::MAX_RECORDS;
 use run_file::{Run, RunFile};
 pub use scope::Scope;
 
@@ -94,6 +97,7 @@ pub struct Store {
     system_clock: u64,
     t_max: u64,
     saved_t_max: u64,
+    max_size: u64,
 }
 
 impl Store {
@@ -128,6 +132,7 @@ impl Store {
             SCHEMA_VERSION => false,
             other => bail!("the database has unknown schema version {other}"),
         };
+        tx.execute_batch(room::INDEXES)?;
         let (stored, t_max, run_id, is_clean, recovering) = tx.query_row(
             "SELECT network, t_max, run_id, is_clean, recovering FROM meta",
             [],
@@ -154,6 +159,7 @@ impl Store {
             admission: Admission {
                 network,
                 scope: Scope::load(&db)?,
+                is_full: false,
             },
             db,
             run_file,
@@ -162,6 +168,7 @@ impl Store {
             system_clock: t_max,
             t_max,
             saved_t_max: t_max,
+            max_size: room::MAX_SIZE,
         };
         if !is_as_left {
             store.begin_recovery()?;
@@ -170,6 +177,13 @@ impl Store {
         // different run identifiers and recovers.
         store.save_clock()?;
         Ok(store)
+    }
+
+    /// Uses another limit for the size of the database, in bytes.
+    #[must_use]
+    pub fn max_size(mut self, bytes: u64) -> Self {
+        self.max_size = bytes;
+        self
     }
 
     /// Saves the state and marks it as complete. Without this, the next start
@@ -263,6 +277,7 @@ impl Store {
             })
             .collect::<Result<_>>()?;
         tx.commit()?;
+        self.make_room()?;
         Ok(results)
     }
 
