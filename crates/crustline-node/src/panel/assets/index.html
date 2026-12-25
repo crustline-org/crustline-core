@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a1426" />
+    <title>Crustline panel</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="stylesheet" href="/panel.css" />
+    <script type="module" src="/panel.js"></script>
+  </head>
+  <body>
+    <noscript>The panel needs JavaScript.</noscript>
+
+    <main id="sign-in" class="sign-in" hidden>
+      <form class="card sign-in-card" id="code-form">
+        <img src="/logo.png" alt="Crustline" width="167" height="32" />
+        <h1>Open your panel</h1>
+        <p class="muted" id="sign-in-reason">
+          The panel opens with a one-time code. Run this on the machine of your server:
+        </p>
+        <pre class="command">crustd panel</pre>
+        <label for="code">Code</label>
+        <input id="code" name="code" autocomplete="off" spellcheck="false" required />
+        <p class="field-error" id="code-error" role="alert"></p>
+        <button class="btn btn-primary">Open panel</button>
+      </form>
+    </main>
+
+    <div id="panel" hidden>
+      <a class="skip-link" href="#content" id="skip">Skip to content</a>
+      <header class="top-bar">
+        <a class="brand" href="#/"><img src="/logo.png" alt="Crustline panel" width="136" height="26" /></a>
+        <span class="server-name" id="server-name"></span>
+        <span class="pill" id="server-state"></span>
+        <button class="btn btn-ghost btn-small" id="sign-out" type="button">Sign out</button>
+      </header>
+      <div class="frame">
+        <nav class="side" aria-label="Panel">
+          <a href="#/">Overview</a>
+          <a href="#/players">Players</a>
+          <a href="#/bans">Bans</a>
+          <a href="#/node">Node</a>
+        </nav>
+        <main id="content" tabindex="-1"></main>
+      </div>
+    </div>
+
+    <dialog id="ban-dialog" aria-labelledby="ban-title">
+      <form id="ban-form">
+        <h2 id="ban-title">Ban this player</h2>
+        <p class="mono wrap-anywhere muted" id="ban-player"></p>
+        <label for="ban-reason">Reason</label>
+        <input id="ban-reason" name="reason" maxlength="200" autocomplete="off" />
+        <p class="hint">The player sees it when they try to sign in.</p>
+        <label for="ban-days">Length</label>
+        <select id="ban-days" name="days">
+          <option value="1">1 day</option>
+          <option value="7" selected>7 days</option>
+          <option value="30">30 days</option>
+          <option value="">Until I lift it</option>
+        </select>
+        <p class="field-error" id="ban-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" type="button" id="ban-cancel">Cancel</button>
+          <button class="btn btn-danger">Ban player</button>
+        </div>
+      </form>
+    </dialog>
+
+    <p class="toast" id="toast" role="status"></p>
+  </body>
+</html>
