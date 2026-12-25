@@ -1,0 +1,32 @@
+[package]
+name = "crustline-node"
+description = "The Crustline node: runs beside a game server and announces it"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "crustd"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crustline-client = { path = "../crustline-client" }
+crustline-core = { path = "../crustline-core" }
+ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
+getrandom = "0.4"
+hex = "0.4.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+axum = "0.8.9"
+crustline-hub = { path = "../crustline-hub" }
+tempfile = "3"
+tokio = { version = "1", features = ["net"] }

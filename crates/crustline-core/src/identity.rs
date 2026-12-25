@@ -130,6 +130,7 @@ pub struct NewDelegation {
     pub not_after: u64,
 }
 
+#[derive(Clone)]
 pub(crate) struct InceptionBody {
     root_pub: PublicKey,
 }

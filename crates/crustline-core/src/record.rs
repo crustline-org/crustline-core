@@ -134,6 +134,7 @@ impl Draft {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Body {
     Inception(InceptionBody),
     Delegation(DelegationBody),
@@ -141,6 +142,7 @@ pub(crate) enum Body {
 }
 
 /// A record whose format has been checked, but not its signature.
+#[derive(Clone)]
 pub struct Record {
     wire: Vec<u8>,
     payload: Vec<u8>,

@@ -392,6 +392,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustline-client"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crustline-core",
+ "hex",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "crustline-core"
 version = "0.0.0"
 dependencies = [
@@ -433,6 +445,23 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "crustline-node"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "crustline-client",
+ "crustline-core",
+ "crustline-hub",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hex",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1491,6 +1520,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
