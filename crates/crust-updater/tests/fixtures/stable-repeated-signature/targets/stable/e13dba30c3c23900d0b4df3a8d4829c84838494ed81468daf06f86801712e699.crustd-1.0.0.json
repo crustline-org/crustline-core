@@ -1,0 +1,8 @@
+{
+  "component": "crustd",
+  "version": "1.0.0",
+  "release": {
+    "type": "REGULAR"
+  },
+  "requires": {}
+}

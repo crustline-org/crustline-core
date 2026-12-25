@@ -3,6 +3,7 @@
 //! ```text
 //! <root>/releases/<version>/crustd   one directory per version, never modified
 //! <root>/state/active                the version to run
+//! <root>/state/min-secure-version    the highest minimum any release declared
 //! ```
 
 use std::io::{self, Write};
@@ -27,7 +28,7 @@ pub enum Installed {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Active {
+struct Recorded {
     version: Version,
 }
 
@@ -41,14 +42,44 @@ impl Installation<'_> {
     }
 
     pub(crate) fn active(&self) -> Result<Option<Version>, Error> {
-        let path = self.root.join("state/active");
+        self.recorded("active")
+    }
+
+    pub(crate) fn min_secure_version(&self) -> Result<Option<Version>, Error> {
+        self.recorded("min-secure-version")
+    }
+
+    /// Remembers `minimum` unless a higher one is known. It never goes down, so a
+    /// source cannot undo it by withholding the release that declared it.
+    pub(crate) fn raise_min_secure_version(&self, minimum: &Version) -> Result<(), Error> {
+        if self
+            .min_secure_version()?
+            .is_none_or(|known| known < *minimum)
+        {
+            self.record("min-secure-version", minimum)?;
+        }
+        Ok(())
+    }
+
+    fn recorded(&self, name: &str) -> Result<Option<Version>, Error> {
+        let path = self.root.join("state").join(name);
         let Some(content) = read_optional(&path)? else {
             return Ok(None);
         };
-        match serde_json::from_slice::<Active>(&content) {
-            Ok(active) => Ok(Some(active.version)),
+        match serde_json::from_slice::<Recorded>(&content) {
+            Ok(recorded) => Ok(Some(recorded.version)),
             Err(_) => Err(Error::DamagedState(path)),
         }
+    }
+
+    fn record(&self, name: &str, version: &Version) -> io::Result<()> {
+        let recorded = Recorded {
+            version: version.clone(),
+        };
+        write_atomically(
+            &self.root.join("state").join(name),
+            &serde_json::to_vec(&recorded)?,
+        )
     }
 
     /// Downloads a file to disk. It is returned only if its length and hash match.
@@ -83,13 +114,7 @@ impl Installation<'_> {
         fs::rename(prepared.keep(), &destination)?;
         sync_directory(&releases)?;
 
-        let active = Active {
-            version: version.clone(),
-        };
-        write_atomically(
-            &self.root.join("state/active"),
-            &serde_json::to_vec(&active)?,
-        )
+        self.record("active", version)
     }
 }
 
@@ -139,4 +164,23 @@ fn make_executable(_: &NamedTempFile) -> io::Result<()> {
 #[cfg(not(unix))]
 fn make_readable(_: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_minimum_secure_version_never_goes_down() {
+        let directory = tempfile::tempdir().unwrap();
+        let installation = Installation {
+            root: directory.path(),
+        };
+        for minimum in ["1.2.0", "1.1.0"] {
+            let minimum = minimum.parse().unwrap();
+            installation.raise_min_secure_version(&minimum).unwrap();
+        }
+        let known = installation.min_secure_version().unwrap();
+        assert_eq!(known, Some(Version::new(1, 2, 0)));
+    }
 }

@@ -19,6 +19,10 @@ pub enum Behaviour {
     EndlessFiles,
     /// Never stops sending metadata.
     EndlessMetadata,
+    /// Flips one byte of every release description.
+    ChangesDescriptions,
+    /// Does not have the release descriptions.
+    LacksDescriptions,
 }
 
 pub struct Server {
@@ -107,14 +111,17 @@ async fn respond(
     path: &str,
     behaviour: Behaviour,
 ) -> std::io::Result<()> {
-    let is_file = path.starts_with("/targets/");
-    let Ok(mut body) = std::fs::read(directory.join(&path[1..])) else {
+    let is_description = path.starts_with("/targets/") && path.ends_with(".json");
+    let is_file = path.starts_with("/targets/") && !is_description;
+    let missing = is_description && behaviour == Behaviour::LacksDescriptions;
+    let content = std::fs::read(directory.join(&path[1..])).ok();
+    let Some(mut body) = content.filter(|_| !missing) else {
         let head = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
         return stream.write_all(head.as_bytes()).await;
     };
     let endless = match behaviour {
         Behaviour::EndlessFiles => is_file,
-        Behaviour::EndlessMetadata => !is_file,
+        Behaviour::EndlessMetadata => path.starts_with("/metadata/"),
         _ => false,
     };
     if endless {
@@ -125,7 +132,9 @@ async fn respond(
             stream.write_all(&[b' '; 4096]).await?;
         }
     }
-    if is_file && behaviour == Behaviour::ChangesFiles {
+    if (is_file && behaviour == Behaviour::ChangesFiles)
+        || (is_description && behaviour == Behaviour::ChangesDescriptions)
+    {
         body[0] ^= 1;
     }
     let head = format!(

@@ -29,3 +29,7 @@ The drafts come with [test vectors](vectors/README.md).
 - conformance tests that treat an implementation as a black box.
 
 A person who has never seen the reference code should be able to build a compatible implementation from these documents alone.
+
+## License
+
+The specification and its test vectors are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), with a [patent pledge](../../LICENSING.md#patent-pledge) for implementations.

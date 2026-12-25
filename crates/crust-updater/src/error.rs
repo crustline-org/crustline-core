@@ -38,6 +38,12 @@ pub enum Error {
         requested: Version,
     },
 
+    #[error("version {requested} is not secure, at least {minimum} is needed")]
+    Insecure {
+        requested: Version,
+        minimum: Version,
+    },
+
     /// The release exists, but no source delivered its file intact.
     #[error("release {version} exists but could not be downloaded{}", list(.attempts))]
     Download {
@@ -70,6 +76,11 @@ pub enum SourceStatus {
     /// from time to time, so this is not a sign of an attack.
     #[error("behind other sources")]
     Behind,
+
+    /// Its metadata is current, but it did not deliver a release description
+    /// that the metadata lists.
+    #[error("incomplete: {0}")]
+    Incomplete(String),
 
     #[error("its metadata has expired")]
     Expired,

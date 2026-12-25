@@ -49,7 +49,7 @@ uv run crust-release publish $dirs --online-key demo/keys/online-1.pem
 uv run crust-release status $dirs
 ```
 
-`demo/repo` can now be offered by any static file server.
+`status` shows the release, and `demo/repo` can now be offered by any static file server.
 
 ## Commands
 
@@ -73,17 +73,45 @@ uv run crust-release status $dirs
 | Each channel names files only in its own directory: `stable/`, `stable-priority/` | A client learns the type of a release from its path, because TUF clients do not report which role signed a file |
 | `MANDATORY` and `CRITICAL` releases go only to `stable-priority` | They need a higher threshold |
 | A version is published once and never changes | Two nodes that run the same version run the same file |
+| Every release has a [description](#release-descriptions) of at most 4096 bytes | An updater must know what a release requires before installing it |
 | A key counts once, and its identifier must belong to it | A repeated key would lower the threshold |
 | Metadata of one role stays within 8192 bytes | Some networks stall a connection after a small amount of data |
 | `timestamp.json` is written last | Clients start from it, so they never see a half-published release |
 
-With three platforms per release, each release adds about 750 bytes to its channel. Old releases are removed with `add-release --drop VERSION`.
+## Release descriptions
+
+All platforms of a release share one small file, which `add-release` writes:
+
+```text
+stable/crustd-1.2.0-linux-x86_64
+stable/crustd-1.2.0-windows-x86_64
+stable/crustd-1.2.0.json
+```
+
+```json
+{
+  "component": "crustd",
+  "version": "1.2.0",
+  "release": {
+    "type": "REGULAR"
+  },
+  "requires": {
+    "min_secure_version": "1.1.3"
+  }
+}
+```
+
+The metadata lists the description like any other file, by size and hash, so the signatures of the channel cover it. Mirrors must carry it: an updater does not install a release whose description it cannot verify.
+
+`--min-secure-version` declares that everything older is insecure. Updaters remember the highest value they have seen and never install anything below it.
+
+Keeping these fields out of the metadata leaves room for more releases. A release for three platforms adds about 560 bytes to its channel. Old releases are removed with `add-release --drop VERSION`.
 
 ## Not included yet
 
 - hardware keys;
 - replacing keys or changing thresholds, and renewing root and targets metadata before they expire;
-- release requirements such as database schema and protocol versions;
+- requirements other than `min_secure_version`, such as database schema and protocol versions;
 - hashes of file fragments for resumable downloads.
 
 ## Development

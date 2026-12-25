@@ -13,11 +13,14 @@ Only signatures. The operator chooses a repository once, by its RepoID, and ever
 |---|---|
 | A channel lacks signatures | Refuses that channel, and keeps using the other |
 | An urgent release is not in `stable-priority/` | Treats it as a regular release |
+| A release has no verified description, or requires something this version does not know | Does not offer it, and says so |
+| A source lacks a description | Marks the source as incomplete and asks the next one |
 | A source serves older metadata | Marks the source as behind and uses a fresher one |
 | All metadata has expired | Installs nothing. The installed version keeps working |
 | A file is changed, endless or stalls | Tries the next source |
 | No source delivers the file | Reports that the release exists but could not be downloaded |
 | The requested version is older than the installed one | Refuses |
+| The requested version is below the highest minimum secure version seen so far | Refuses, even if that release is no longer offered |
 
 ## Use
 
@@ -34,6 +37,7 @@ A source is the address of a directory that contains `metadata/` and `targets/`.
 /opt/crustline/
 ├── releases/1.0.0/crustd   one directory per version
 ├── state/active            the version to run
+├── state/min-secure-version
 └── trust/                  the first root and the latest verified metadata
 ```
 

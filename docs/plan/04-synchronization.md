@@ -77,6 +77,8 @@ A sequence conflict in ordinary records is not a question of trust: both version
 1. Of all conflicts of a key, the newest is taken: the one with the highest pair `(gen, ts)`.
 2. Of the records in this conflict, the two with the lowest hashes are kept. The third and any further signatures for the same time are not kept.
 3. The pair is kept until `ts + TTLmax(type) + Δ`, that is, as long as the key's `hwm` ([4.6](#46-expiry-deletion-and-tombstones)), and is **not deleted when a newer version of the key appears**. Otherwise a new version would hide the fact of double signing. The `equivocated` mark is removed together with the pair.
+4. The pair is **served** to neighbors (in the log, in `sync/heads`, in the digests and through `sync/fetch`) only while both of its records are valid under class 1. It is kept longer than it is served. Reason: a neighbor will not accept a pair whose records have already expired, and if the pair stayed in the digests, they would differ until the end of the retention period.
+5. **Accepting a pair below `hwm`.** The general acceptance rule in [4.3](#43-replacement-rule) would reject such a pair as `stale`. An exception applies to a pair with the evidence flag: both records are checked under class 1, they are checked to have equal `(gen, ts)` and different hashes, and the pair is then stored under items 1–3. `Store_H` and `hwm` do not change.
 
 The same rule of the two lowest hashes applies to the pair of evidence for a delegation dispute ([3.8](03-records-and-identity.md#38-identity-conflicts)). Its retention period is set in [4.5](#45-identity-records).
 
@@ -170,10 +172,10 @@ Synchronization is always a request by the receiver. Every record received goes 
    - A header with the `ev` flag and an unknown hash is always requested, **including when its version is lower than `hwm(K)`**. The `sync/fetch` response to such a hash contains both records of the pair. Otherwise a newer version of the key would hide the `equivocated` mark from those who have not seen the pair.
    - For identity records (`id.*`) the comparison by `ts` is not applied: any unknown hash whose generation is not lower than the slot's `floor_H` is requested. Two delegations of one generation with different content may have different `ts`, and every Hub needs both so that the `disputed` state ([3.8](03-records-and-identity.md#38-identity-conflicts), condition V8) becomes the same everywhere.
 2. Requests the missing bodies in a batch by hash (`sync/fetch`). Identity records are requested first.
-3. Applies the full acceptance rule in [4.3](#43-replacement-rule) to each body. A header is a hint: a false header leads only to an extra or a missed request.
+3. Applies the full acceptance rule in [4.3](#43-replacement-rule) to each body, and the exception in [4.4](#44-duplicates-and-sequence-conflicts), item 5, to a pair of evidence. A header is a hint: a false header leads only to an extra or a missed request.
 4. If the neighbor answers "no" (the record has already been displaced by a newer one), the receiver does nothing: the header of the new version will come later in the log.
 5. Moves the cursor only after the whole batch has been processed. A failure in the middle leads to a repeated request, which is harmless.
-6. **Postponed headers.** A record may be rejected for a reason that will pass by itself: `future_ts` (the neighbor's clock is slightly ahead) or a signature by the key of a delegation the receiver does not know yet. Such a header is not lost: it is stored next to the cursor and requested again until the record is accepted, displaced or finally rejected. Headers with `ts` not higher than `now_H + 2Δ` are postponed. If a batch contains a header with a higher `ts`, the neighbor's clock is ahead by more than `Δ`, and the cursor for this neighbor does not move: the batch is requested again after the usual delay. The number of postponed headers per neighbor is limited. The argument "the next announcement will replace the missed one" does not work here: the next announcement of the same server through the same neighbor is ahead of the clock in the same way.
+6. **Postponed headers.** A record may be rejected for a reason that will pass by itself: `future_ts` (the neighbor's clock is slightly ahead) or a signature by the key of a delegation the receiver does not know yet. Such a header is not lost: it is stored next to the cursor and requested again until the record is accepted, displaced or finally rejected. Headers with `ts` not higher than `now_H + 2Δ` are postponed. If a batch contains a header with a higher `ts`, the neighbor's clock is ahead by more than `Δ`, and the cursor for this neighbor does not move: the batch is requested again after the usual delay. The number of postponed headers per neighbor is limited. When the list overflows, the cursor does not move: a header for which there was no room is not silently dropped. The same rule applies to the comparison after `cursor_reset`: if the `sync/heads` response or a digest comparison contains a header with `ts` higher than `now_H + 2Δ`, the new cursor is not saved, the `recovering` state ([4.10](#410-recovery)) is not cleared, and the comparison is repeated later. A temporary refusal under local policy (a quota, a reachability check that has not finished yet) postpones a header in the same way, with the same limit. **Postponed headers are requested before the log is read, including while the cursor is held.** Otherwise a full list would hold the cursor, and the held cursor would keep the list from emptying. The argument "the next announcement will replace the missed one" does not work here: the next announcement of the same server through the same neighbor is ahead of the clock in the same way.
 
 **Evidence in the log.** Both records of a pair that results in `equivocated` or `disputed` are entered in the log as separate headers and are included in the `sync/heads` response and in the digests. A record kept as evidence is served through `sync/fetch` in the same way as a current one, and a request for either hash of the pair returns both records. Revision 2.1 did not specify this, because the log returned bodies. The correction was made after the cross-check of revision 2.2: the first wording of step 1 ("not newer than `hwm`") hid the second record of the pair.
 
@@ -197,7 +199,7 @@ Without `log_id`, after a neighbor was restored from a copy the receiver would c
 | Records | After `cursor_reset` | Regularly |
 |---|---|---|
 | Long-lived: identity, profiles, Hub announcements, statements, lists | Digest comparison | Digest comparison. On a mismatch, "key, hash" pairs are transferred first, then the missing records |
-| Short-lived: server announcements with a 15-minute lifetime | One-time list of headers (`sync/heads`) | **Conditionally, until the result of check K-6:** no regular comparison by buckets. A missed announcement is replaced by the next one, which the server publishes every 5 minutes |
+| Short-lived: server announcements with a 15-minute lifetime | One-time list of headers (`sync/heads`) | **Conditionally, until the second half of check K-6:** no regular comparison by buckets. Delivery is ensured by the log and the postponed headers (step 6), not by the server's next publication |
 
 Reason for the second row: live announcements change constantly, their buckets differ almost always, and the comparison turns into a constant transfer (`tech/02-networking.md`, 5.1). The tombstone of an announcement is passed on through the log, like any version.
 
@@ -213,7 +215,21 @@ Reason for the second row: live announcements change constantly, their buckets d
 
 Conclusion: regular comparison of announcements can be dropped **only together with** step 6 and the rule on cursors in [4.10](#410-recovery). Both rules have been added to the plan as mandatory. Regardless of the comparison, the model showed two more errors in the text: a newer version hid the `equivocated` mark, and the choice of the stored evidence pair was not deterministic. They have been corrected in [4.4](#44-duplicates-and-sequence-conflicts) and in step 1.
 
-The row remains conditional: the second half of K-6, a measurement on 10,000 records in the PoC, has not been done. The model does not contain partial replication or temporary refusals under local policy (a quota, a reachability check that has not finished yet). Such a refusal loses an announcement in the same way as `future_ts`. **[ASSUMPTION, not modeled]**: for announcements the loss is made up by the server's next publication, because the reason for the refusal is not related to the announcement itself. This is checked when the model is extended before gate P0.
+The row remains conditional: the second half of K-6, a measurement on 10,000 records in the PoC, has not been done. A temporary refusal under policy loses a record in the same way as `future_ts`. The server's next publication cannot be relied on here: a tombstone may have no next publication. Step 6 has therefore been extended to such refusals.
+
+**Check of the accepted wording.** After the rules were added, the model's authors compared the text of this section and of section [4.4](#44-duplicates-and-sequence-conflicts) with the model and found six inaccuracies, all of which have been corrected. The result is from the authors' report (the section on the accepted wording in the model's README), with 100,000 histories per variant, and was not rechecked in this document:
+
+| Variant | Histories with violations |
+|---|---|
+| The plan's wording in full | 0 |
+| Without applying step 6 in the comparison after `cursor_reset` | 142 |
+| Without holding the cursor when the postponed list overflows | 26 |
+| Without requesting postponed headers before reading the log | 8 |
+| Serving evidence pairs whose records are no longer valid | 6,065 |
+| Temporary refusals under policy without step 6 | 2,400 |
+| Temporary refusals under policy with step 6 | 0 |
+
+Partial replication has not been modeled. It remains a condition of gate P0.
 
 **Digest comparison.** For each pair (scope, type) of long-lived records, the records are distributed into 256 buckets by the first byte of `SHA-256(K)`. The digest of a bucket is the SHA-256 of the sorted list of pairs `(K, h)`. The receiver compares digests and requests the buckets that differ. A digest is an optimization: a false digest from a neighbor leads only to an extra or a missed download, never to accepting something invalid.
 
