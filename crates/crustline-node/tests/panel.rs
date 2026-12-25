@@ -72,6 +72,7 @@ impl Node {
                 endpoints: Vec::new(),
                 players: 0,
                 max_players: 50,
+                compat: None,
             },
             visibility: Visibility::Public,
             query: Some("127.0.0.1:7777".parse().unwrap()),
@@ -366,6 +367,7 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
             endpoints: Vec::new(),
             players: 0,
             max_players: 0,
+            compat: None,
         },
         visibility: Visibility::Public,
         query: None,
@@ -417,6 +419,7 @@ async fn the_name_and_the_players_come_from_the_game() {
         name: "From the game".into(),
         players: 7,
         max_players: 200,
+        ..Status::default()
     }));
     let overview = node.read(&session, "/api/overview").await;
     assert_eq!(overview["game_state"], "answers");

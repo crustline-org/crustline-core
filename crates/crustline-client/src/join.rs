@@ -7,8 +7,9 @@ use anyhow::{Context, Result, bail};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::cbor::Value;
+use crustline_core::compat::Descriptor;
 use crustline_core::identity::ENDPOINT;
-use crustline_core::join::{Attempt, player_key};
+use crustline_core::join::{Attempt, Place, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
@@ -38,6 +39,8 @@ pub struct Joined {
     pub is_new: bool,
     /// Lets the player into the game. An older node gives none.
     pub token: Option<Token>,
+    /// What the server needs from the game of the player.
+    pub compat: Descriptor,
     /// Everybody in the test room.
     pub present: Vec<[u8; 32]>,
     /// The identity records that the server showed.
@@ -104,6 +107,7 @@ async fn join_at(
         player,
         is_new: accepted.is_new,
         token: accepted.token,
+        compat: started.compat,
         present: accepted.present,
         identity: started.identity,
     })
@@ -117,6 +121,7 @@ pub struct NodeConnection(Connection);
 pub struct Started {
     pub attempt: Attempt,
     pub identity: Vec<Vec<u8>>,
+    pub compat: Descriptor,
 }
 
 /// The answer of the server to a player who has signed in.
@@ -159,6 +164,10 @@ impl NodeConnection {
         let answer = self
             .post("begin", vec![Value::Bytes(client_nonce.into())])
             .await?;
+        let compat = match fields(answer.clone()) {
+            Ok([_, _, _, _, compat]) => Descriptor::from_value(&compat),
+            _ => Descriptor::default(),
+        };
         let [server_nonce, expires, identity, signature] = fields(answer)?;
         let (Value::Uint(expires), Value::Array(identity)) = (expires, identity) else {
             bail!(MALFORMED);
@@ -169,6 +178,7 @@ impl NodeConnection {
         });
         let identity = identity.collect::<Result<Vec<_>>>()?;
         let attempt = Attempt {
+            place: Place::Node,
             network: target.network,
             server: target.server,
             client_nonce,
@@ -180,7 +190,11 @@ impl NodeConnection {
         if !attempt.is_signed_by_node(&key, &sized(signature)?) {
             bail!(Impostor::Proof);
         }
-        Ok(Started { attempt, identity })
+        Ok(Started {
+            attempt,
+            identity,
+            compat,
+        })
     }
 
     pub async fn finish(
@@ -212,6 +226,23 @@ impl NodeConnection {
     async fn post(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {
         let path = format!("/crustline/v1/join/{step}");
         self.0.post(&path, items, MAX_ANSWER).await
+    }
+}
+
+/// Checks that a game is connected to the expected server, which has signed
+/// `attempt` for this connection.
+pub fn verify_game_server(
+    target: &Target<'_>,
+    attempt: &Attempt,
+    shown: &[Vec<u8>],
+    signature: &[u8; 64],
+    now: u64,
+) -> Result<(), Impostor> {
+    let key = server_key(target, shown, now).map_err(Impostor::Identity)?;
+    if attempt.is_signed_by_node(&key, signature) {
+        Ok(())
+    } else {
+        Err(Impostor::Proof)
     }
 }
 

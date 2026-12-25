@@ -4,6 +4,7 @@
 //! 11.2 of the architecture plan.
 
 use crate::cbor::Value;
+use crate::compat::Descriptor;
 use crate::record::Record;
 
 pub const KIND: &str = "server.announce";
@@ -20,6 +21,8 @@ pub struct Announcement {
     pub endpoints: Vec<Endpoint>,
     pub players: u64,
     pub max_players: u64,
+    /// What the game of a player has to be like.
+    pub compat: Option<Descriptor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,12 +53,15 @@ impl Announcement {
     /// The body of the record. The game belongs in the tag.
     pub fn to_body(&self) -> Value {
         let endpoints = self.endpoints.iter().map(Endpoint::to_value).collect();
-        Value::fields([
-            (0, Value::text(&self.name)),
-            (1, Value::Array(endpoints)),
-            (2, Value::Uint(self.players)),
-            (3, Value::Uint(self.max_players)),
-        ])
+        let mut fields = vec![
+            (Value::Uint(0), Value::text(&self.name)),
+            (Value::Uint(1), Value::Array(endpoints)),
+            (Value::Uint(2), Value::Uint(self.players)),
+            (Value::Uint(3), Value::Uint(self.max_players)),
+        ];
+        let compat = self.compat.as_ref().map(Descriptor::to_value);
+        fields.extend(compat.map(|compat| (Value::Uint(4), compat)));
+        Value::Map(fields)
     }
 
     /// Reads the announcement in a record. `None` if it is of another type,
@@ -75,6 +81,7 @@ impl Announcement {
             },
             players: uint(body, 2)?,
             max_players: uint(body, 3)?,
+            compat: field(body, 4).map(Descriptor::from_value),
         })
     }
 }
@@ -166,6 +173,10 @@ mod tests {
             }],
             players: 3,
             max_players: 16,
+            compat: Some(Descriptor {
+                engine: Some("engine".into()),
+                ..Descriptor::default()
+            }),
         }
     }
 

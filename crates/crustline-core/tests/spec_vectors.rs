@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crustline_core::identity::{ENDPOINT, RootKeys};
-use crustline_core::join::{Attempt, player_key};
+use crustline_core::join::{Attempt, Place, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_core::verifier::Verifier;
@@ -219,6 +219,7 @@ fn sign_in_messages() {
     }
     for case in &file.attempts {
         let attempt = Attempt {
+            place: Place::Node,
             network: Network(array(&case.net)),
             server: SubjectId(array(&case.server_id)),
             client_nonce: array(&case.client_nonce),

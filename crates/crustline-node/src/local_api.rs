@@ -6,6 +6,7 @@
 //! describes every request. No answer contains a key.
 
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use crustline_core::compat::Descriptor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -24,11 +26,11 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::adapters::{Adapters, Right};
-use crate::endpoint::Endpoint;
+use crate::endpoint::{Endpoint, Proof, Refused};
 use crate::events::{BanNotice, News};
 use crate::loopback::{bearer, local_host};
 use crate::status::Told;
-use crate::tokens::Redeemed;
+use crate::tokens::{Redeemed, Visitor};
 
 /// Grows when something is added. Nothing is removed within `/local/v1`.
 const LEVEL: u32 = 1;
@@ -38,6 +40,8 @@ const MAX_CHECKED: usize = 1000;
 /// Longest wait for an event, in seconds. Shorter than the patience of most
 /// HTTP clients.
 const MAX_WAIT: u64 = 25;
+/// Of the secret that names a connection of the game, in bytes.
+const BINDING: RangeInclusive<usize> = 16..=1024;
 const MAX_NAME: usize = 128;
 const MAX_PLAYERS: u64 = 100_000;
 
@@ -107,6 +111,8 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/local/v1/info", get(info))
         .route("/local/v1/status", put(status))
         .route("/local/v1/token/verify", post(verify_token))
+        .route("/local/v1/auth/begin", post(begin_auth))
+        .route("/local/v1/auth/finish", post(finish_auth))
         .route("/local/v1/session/end", post(end_session))
         .route("/local/v1/players/check", post(check_players))
         .route("/local/v1/events", get(events))
@@ -151,6 +157,7 @@ enum Failure {
     Malformed(String),
     Unknown,
     TokenInvalid,
+    Unproven(&'static str),
     Banned(BanNotice),
     Internal(anyhow::Error),
 }
@@ -180,6 +187,7 @@ impl IntoResponse for Failure {
                 "token_invalid",
                 "the token is unknown, used or too old".into(),
             ),
+            Self::Unproven(message) => (StatusCode::FORBIDDEN, "unproven", message.into()),
             Self::Banned(BanNotice {
                 reason, expires, ..
             }) => {
@@ -240,6 +248,7 @@ struct NewStatus {
     name: Option<String>,
     players: u64,
     max_players: u64,
+    compat: Option<Descriptor>,
 }
 
 async fn status(State(shared): Api, headers: HeaderMap, body: Body<NewStatus>) -> Answer {
@@ -259,10 +268,15 @@ async fn status(State(shared): Api, headers: HeaderMap, body: Body<NewStatus>) -
             "at most {MAX_PLAYERS} players are possible"
         )));
     }
+    if let Some(Err(message)) = new.compat.as_ref().map(Descriptor::check) {
+        return Err(Failure::Malformed(message.into()));
+    }
+    shared.api.endpoint.set_compat(new.compat.clone());
     shared.api.told.send_replace(Some(Told {
         name,
         players: new.players,
         max_players: new.max_players,
+        compat: new.compat,
         at: Instant::now(),
     }));
     done()
@@ -280,6 +294,16 @@ struct Welcome {
     is_new: bool,
 }
 
+impl From<Visitor> for Welcome {
+    fn from(visitor: Visitor) -> Self {
+        Self {
+            player: hex::encode(visitor.player),
+            nickname: visitor.nickname,
+            is_new: visitor.is_new,
+        }
+    }
+}
+
 /// Never waits for the disk, because games call this while everything else in
 /// them stands still.
 async fn verify_token(
@@ -290,13 +314,66 @@ async fn verify_token(
     shared.authorize(&headers, Some(Right::Auth))?;
     let Json(Token { token }) = body?;
     match shared.api.endpoint.redeem(&token) {
-        Redeemed::Welcome(visitor) => Ok(Json(Welcome {
-            player: hex::encode(visitor.player),
-            nickname: visitor.nickname,
-            is_new: visitor.is_new,
-        })),
+        Redeemed::Welcome(visitor) => Ok(Json(visitor.into())),
         Redeemed::Banned(ban) => Err(Failure::Banned((&ban).into())),
         Redeemed::Invalid => Err(Failure::TokenInvalid),
+    }
+}
+
+#[derive(Deserialize)]
+struct Hello {
+    client_nonce: String,
+    binding: String,
+}
+
+/// The game passes the answer to the player over the connection that `binding`
+/// names.
+async fn begin_auth(State(shared): Api, headers: HeaderMap, body: Body<Hello>) -> Answer {
+    shared.authorize(&headers, Some(Right::Auth))?;
+    let Json(hello) = body?;
+    let nonce = parse("client_nonce", &hello.client_nonce)?;
+    let binding = hex::decode(&hello.binding).ok();
+    let binding = binding
+        .filter(|binding| BINDING.contains(&binding.len()))
+        .ok_or_else(|| Failure::Malformed("binding has 16 to 1024 bytes in hexadecimal".into()))?;
+    let challenge = shared.api.endpoint.begin_in_game(nonce, &binding);
+    let challenge = challenge.map_err(Failure::Internal)?;
+    let identity: Vec<_> = challenge.identity.iter().map(hex::encode).collect();
+    Ok(Json(json!({
+        "server_nonce": hex::encode(challenge.server_nonce),
+        "expires": challenge.expires,
+        "identity": identity,
+        "signature": hex::encode(challenge.signature),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProofText {
+    server_nonce: String,
+    player: String,
+    signature: String,
+    nickname: Option<String>,
+}
+
+async fn finish_auth(
+    State(shared): Api,
+    headers: HeaderMap,
+    body: Body<ProofText>,
+) -> Answer<Welcome> {
+    shared.authorize(&headers, Some(Right::Auth))?;
+    let Json(proof) = body?;
+    let proof = Proof {
+        server_nonce: parse("server_nonce", &proof.server_nonce)?,
+        player: parse("player", &proof.player)?,
+        signature: parse("signature", &proof.signature)?,
+        nickname: proof.nickname,
+    };
+    let task = move || shared.api.endpoint.finish_in_game(&proof);
+    match blocking(task).await? {
+        Ok(visitor) => Ok(Json(visitor.into())),
+        Err(Refused::Unproven(reason)) => Err(Failure::Unproven(reason)),
+        Err(Refused::Banned(ban)) => Err(Failure::Banned((&ban).into())),
+        Err(Refused::Internal(error)) => Err(Failure::Internal(error)),
     }
 }
 
@@ -308,7 +385,7 @@ struct Leaving {
 async fn end_session(State(shared): Api, headers: HeaderMap, body: Body<Leaving>) -> Answer {
     shared.authorize(&headers, Some(Right::Auth))?;
     let Json(Leaving { player }) = body?;
-    let player = parse_player(&player)?;
+    let player = parse("player", &player)?;
     let task = move || shared.api.endpoint.leave(&player);
     blocking(task).await?;
     done()
@@ -327,7 +404,7 @@ async fn check_players(State(shared): Api, headers: HeaderMap, body: Body<Presen
             "at most {MAX_CHECKED} players can be checked at once"
         )));
     }
-    let players = players.iter().map(|player| parse_player(player));
+    let players = players.iter().map(|player| parse("player", player));
     let players = players.collect::<Result<Vec<_>, _>>()?;
     let task = move || shared.api.endpoint.active_bans(&players);
     let bans = blocking(task).await?.map_err(Failure::Internal)?;
@@ -362,11 +439,11 @@ async fn events(
     Ok(Json(events.since(after.as_deref())))
 }
 
-fn parse_player(text: &str) -> Result<[u8; 32], Failure> {
-    let mut player = [0; 32];
-    hex::decode_to_slice(text, &mut player)
-        .map_err(|_| Failure::Malformed("a player is a key of 64 hexadecimal digits".into()))?;
-    Ok(player)
+fn parse<const N: usize>(field: &str, text: &str) -> Result<[u8; N], Failure> {
+    let mut bytes = [0; N];
+    hex::decode_to_slice(text, &mut bytes)
+        .map_err(|_| Failure::Malformed(format!("{field} has {} hexadecimal digits", 2 * N)))?;
+    Ok(bytes)
 }
 
 async fn blocking<T: Send + 'static>(

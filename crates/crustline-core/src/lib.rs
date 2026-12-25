@@ -12,6 +12,7 @@
 pub mod announcement;
 pub mod cbor;
 mod code;
+pub mod compat;
 pub mod hello;
 pub mod identity;
 pub mod join;

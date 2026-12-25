@@ -15,7 +15,8 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use crustline_core::cbor::{self, Value};
-use crustline_core::join::Attempt;
+use crustline_core::compat::Descriptor;
+use crustline_core::join::{Attempt, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::identity::LocalIdentity;
 use crustline_net::random;
@@ -42,6 +43,7 @@ const MAX_NICKNAME: usize = 24;
 /// Most players that the test room shows.
 const MAX_LISTED: usize = 100;
 
+type Room = Vec<[u8; 32]>;
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 
 pub struct Endpoint {
@@ -57,8 +59,10 @@ pub struct Endpoint {
     /// With which players enter the game.
     tokens: Mutex<Tokens>,
     events: Events,
+    /// What the game has said that it needs.
+    compat: Mutex<Option<Descriptor>>,
     /// The built-in test room: players who signed in, with the latest last.
-    room: Mutex<Vec<[u8; 32]>>,
+    room: Mutex<Room>,
 }
 
 impl Endpoint {
@@ -78,6 +82,7 @@ impl Endpoint {
             accounts: Mutex::new(accounts),
             tokens: Mutex::default(),
             events: Events::new()?,
+            compat: Mutex::default(),
             room: Mutex::default(),
         }))
     }
@@ -97,66 +102,116 @@ impl Endpoint {
         serve(listener, certificate, router, limits, stop).await;
     }
 
-    fn begin(&self, client_nonce: [u8; 32]) -> Result<Value, Failure> {
+    /// Proves to a player that one of our connections ends here.
+    fn open(&self, place: Place, client_nonce: [u8; 32], channel: [u8; 32]) -> Result<Challenge> {
         let now = (self.clock)();
         let attempt = Attempt {
+            place,
             network: self.network,
             server: self.server,
             client_nonce,
-            server_nonce: random().map_err(Failure::Internal)?,
-            channel: self.certificate.channel(),
+            server_nonce: random()?,
+            channel,
             expires: now + ATTEMPT_LIFETIME,
         };
-        let signature = attempt.sign_as_node(&self.key);
-        let answer = Value::Map(vec![
-            (Value::Uint(0), Value::Bytes(attempt.server_nonce.into())),
-            (Value::Uint(1), Value::Uint(attempt.expires)),
-            (
-                Value::Uint(2),
-                Value::Array(self.identity.iter().cloned().map(Value::Bytes).collect()),
-            ),
-            (Value::Uint(3), Value::Bytes(signature.into())),
-        ]);
+        let challenge = Challenge {
+            server_nonce: attempt.server_nonce,
+            expires: attempt.expires,
+            identity: self.identity.clone(),
+            signature: attempt.sign_as_node(&self.key),
+        };
         lock(&self.attempts).insert(attempt.server_nonce, attempt);
-        Ok(answer)
+        Ok(challenge)
     }
 
-    fn finish(
+    fn begin(&self, client_nonce: [u8; 32]) -> Result<Value, Failure> {
+        let challenge = self.open(Place::Node, client_nonce, self.certificate.channel());
+        let challenge = challenge.map_err(Failure::Internal)?;
+        let mut answer = vec![
+            (Value::Uint(0), Value::Bytes(challenge.server_nonce.into())),
+            (Value::Uint(1), Value::Uint(challenge.expires)),
+            (
+                Value::Uint(2),
+                Value::Array(challenge.identity.into_iter().map(Value::Bytes).collect()),
+            ),
+            (Value::Uint(3), Value::Bytes(challenge.signature.into())),
+        ];
+        let compat = lock(&self.compat).as_ref().map(Descriptor::to_value);
+        answer.extend(compat.map(|compat| (Value::Uint(4), compat)));
+        Ok(Value::Map(answer))
+    }
+
+    /// Admits a player who has proven who they are. Returns the visitor and
+    /// everybody in the test room.
+    fn admit(
         &self,
-        server_nonce: [u8; 32],
-        player: [u8; 32],
-        signature: &[u8; 64],
-        nickname: Option<&str>,
-    ) -> Result<Value, Failure> {
-        let now = (self.clock)();
+        place: Place,
+        answer: &Proof,
+        now: u64,
+    ) -> Result<(Visitor, MutexGuard<'_, Room>), Refused> {
         // Removed before anything else, so that an attempt counts only once.
-        let attempt = lock(&self.attempts).remove(&server_nonce);
+        let attempt = lock(&self.attempts).remove(&answer.server_nonce);
         let attempt = attempt
-            .filter(|attempt| attempt.expires > now)
-            .ok_or_else(|| Failure::refused("this attempt is unknown, used or too old"))?;
-        if !attempt.is_signed_by_player(&player, signature) {
-            return Err(Failure::refused("the signature is wrong"));
+            .filter(|attempt| attempt.place == place && attempt.expires > now)
+            .ok_or(Refused::Unproven(
+                "this attempt is unknown, used or too old",
+            ))?;
+        let (player, nickname) = (answer.player, answer.nickname.as_deref());
+        if !attempt.is_signed_by_player(&player, &answer.signature) {
+            return Err(Refused::Unproven("the signature is wrong"));
+        }
+        if !nickname.is_none_or(is_nickname) {
+            return Err(Refused::Unproven("this nickname is not possible"));
         }
         // The room is locked first, so that a ban cannot come in between.
         let mut room = lock(&self.room);
         let is_new = match lock(&self.accounts).sign_in(&player, nickname, now) {
             Ok(SignIn::New) => true,
             Ok(SignIn::Known) => false,
-            Ok(SignIn::Banned(ban)) => return Err(Failure::Refused(refusal(&ban, now))),
-            Err(error) => return Err(Failure::Internal(error)),
+            Ok(SignIn::Banned(ban)) => return Err(Refused::Banned(ban)),
+            Err(error) => return Err(Refused::Internal(error)),
         };
-        let visitor = Visitor {
-            player,
-            nickname: nickname.map(Into::into),
-            is_new,
-        };
-        let issued = lock(&self.tokens).issue(visitor, now);
-        let (token, expires) = issued.map_err(Failure::Internal)?;
         room.retain(|known| *known != player);
         if room.len() >= MAX_LISTED {
             room.remove(0);
         }
         room.push(player);
+        let visitor = Visitor {
+            player,
+            nickname: answer.nickname.clone(),
+            is_new,
+        };
+        Ok((visitor, room))
+    }
+
+    /// Begins a sign-in inside a connection of the game. `binding` is what only
+    /// the two ends of that connection know.
+    pub fn begin_in_game(&self, client_nonce: [u8; 32], binding: &[u8]) -> Result<Challenge> {
+        self.open(Place::Game, client_nonce, game_channel(binding))
+    }
+
+    /// Completes a sign-in inside a connection of the game. Waits for the disk.
+    pub fn finish_in_game(&self, answer: &Proof) -> Result<Visitor, Refused> {
+        let admitted = self.admit(Place::Game, answer, (self.clock)());
+        admitted.map(|(visitor, _room)| visitor)
+    }
+
+    pub fn set_compat(&self, compat: Option<Descriptor>) {
+        *lock(&self.compat) = compat;
+    }
+
+    fn finish(&self, answer: &Proof) -> Result<Value, Failure> {
+        let now = (self.clock)();
+        let admitted = self.admit(Place::Node, answer, now);
+        let (visitor, room) = admitted.map_err(|refused| match refused {
+            Refused::Unproven(reason) => Failure::Refused(reason.into()),
+            Refused::Banned(ban) => Failure::Refused(refusal(&ban, now)),
+            Refused::Internal(error) => Failure::Internal(error),
+        })?;
+        let is_new = visitor.is_new;
+        // While the room is locked, so that a ban finds the token.
+        let issued = lock(&self.tokens).issue(visitor, now);
+        let (token, expires) = issued.map_err(Failure::Internal)?;
         let present = room.iter().map(|player| Value::Bytes(player.to_vec()));
         Ok(Value::Map(vec![
             (Value::Uint(0), Value::Bool(is_new)),
@@ -234,6 +289,29 @@ impl Endpoint {
     }
 }
 
+/// What a player gets at the beginning.
+pub struct Challenge {
+    pub server_nonce: [u8; 32],
+    pub expires: u64,
+    pub identity: Vec<Vec<u8>>,
+    pub signature: [u8; 64],
+}
+
+/// What a player returns.
+pub struct Proof {
+    pub server_nonce: [u8; 32],
+    pub player: [u8; 32],
+    pub signature: [u8; 64],
+    pub nickname: Option<String>,
+}
+
+pub enum Refused {
+    /// The reason is for people.
+    Unproven(&'static str),
+    Banned(Ban),
+    Internal(anyhow::Error),
+}
+
 /// What a banned player is told.
 fn refusal(ban: &Ban, now: u64) -> String {
     let mut text = String::from("you are banned from this server");
@@ -263,12 +341,6 @@ enum Failure {
     Malformed,
     Refused(String),
     Internal(anyhow::Error),
-}
-
-impl Failure {
-    fn refused(reason: &str) -> Self {
-        Self::Refused(reason.into())
-    }
 }
 
 impl IntoResponse for Failure {
@@ -331,14 +403,18 @@ async fn finish(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Re
     };
     let nickname = match nickname {
         None => None,
-        Some(Value::Text(text)) if is_nickname(&text) => Some(text),
-        Some(_) => return Err(Failure::refused("this nickname is not possible")),
+        Some(Value::Text(text)) => Some(text),
+        Some(_) => return Err(Failure::Malformed),
     };
     let [server_nonce, player, signature] = byte_strings(items)?;
-    let (server_nonce, player) = (sized(server_nonce)?, sized(player)?);
-    let signature = sized(signature)?;
+    let proof = Proof {
+        server_nonce: sized(server_nonce)?,
+        player: sized(player)?,
+        signature: sized(signature)?,
+        nickname,
+    };
     // Waits for the disk.
-    let task = move || endpoint.finish(server_nonce, player, &signature, nickname.as_deref());
+    let task = move || endpoint.finish(&proof);
     let result = tokio::task::spawn_blocking(task).await;
     let value = result.map_err(|error| Failure::Internal(error.into()))??;
     Ok(answer(&value))
@@ -369,6 +445,7 @@ mod tests {
         let key = player_key(&secret, endpoint.server);
         let finish = |server_nonce| {
             let attempt = Attempt {
+                place: Place::Node,
                 network: endpoint.network,
                 server: endpoint.server,
                 client_nonce: [0; 32],
@@ -378,7 +455,12 @@ mod tests {
             };
             let player = key.verifying_key().to_bytes();
             let signature = attempt.sign_as_player(&key);
-            endpoint.finish(server_nonce, player, &signature, None)
+            endpoint.finish(&Proof {
+                server_nonce,
+                player,
+                signature,
+                nickname: None,
+            })
         };
         let oldest = begin();
         for _ in 1..MAX_ATTEMPTS {

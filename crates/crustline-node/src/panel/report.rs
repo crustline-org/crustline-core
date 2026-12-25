@@ -116,14 +116,15 @@ impl Overview {
         let addresses: Vec<_> = addresses.collect();
         let status = server.reports.borrow().clone();
         let game_state = match (&server.query, &status) {
-            (None, _) => GameState::NotAsked,
-            (Some(_), Some(_)) => GameState::Answers,
-            (Some(_), None) => GameState::Silent,
+            (_, None) => GameState::Silent,
+            (None, Some(status)) if !status.is_told => GameState::NotAsked,
+            (_, Some(_)) => GameState::Answers,
         };
         let status = status.unwrap_or_else(|| Status {
             name: announcement.name.clone(),
             players: 0,
             max_players: announcement.max_players,
+            ..Status::default()
         });
         let game = check_game(game_state, server.query.as_ref());
         let checks = match server.visibility {
@@ -229,16 +230,27 @@ fn check_hubs(hubs: &[HubView], game: GameState) -> Check {
 }
 
 fn check_game(state: GameState, query: Option<&HostPort>) -> Check {
-    let address = query.map_or_else(String::new, HostPort::to_string);
-    let (level, text) = match state {
-        GameState::NotAsked => (
+    let (level, text) = match (state, query) {
+        (GameState::NotAsked, _) => (
             Level::Notice,
             "The node does not ask the game, so the number of players is unknown. For open.mp \
              and SA-MP, enter the query address in the settings."
                 .into(),
         ),
-        GameState::Answers => (Level::Good, format!("The game answers at {address}.")),
-        GameState::Silent => (
+        (GameState::Answers, None) => (
+            Level::Good,
+            "The game tells the node about its players.".into(),
+        ),
+        (GameState::Answers, Some(address)) => {
+            (Level::Good, format!("The game answers at {address}."))
+        }
+        (GameState::Silent, None) => (
+            Level::Problem,
+            "The game no longer tells the node about its players. Check that it runs. Hubs \
+             show a public server only while its game does."
+                .into(),
+        ),
+        (GameState::Silent, Some(address)) => (
             Level::Problem,
             format!(
                 "The game does not answer at {address}. Check that it runs and allows queries. \
