@@ -319,7 +319,8 @@ impl Installation {
             };
             println!("Service:    {state}");
         }
-        println!("Server:     {}", settings.name);
+        let name = settings.name.as_deref();
+        println!("Server:     {}", name.unwrap_or("named by the game"));
         println!("ServerID:   {}", hex::encode(identity.id().0));
         println!("Address:    {}", settings.address);
         println!("Settings:   {}", self.home.settings().display());

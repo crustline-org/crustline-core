@@ -96,7 +96,8 @@ pub fn choose_settings(
         answers.hubs.clone()
     };
     Ok(Settings {
-        name,
+        name: Some(name),
+        query: None,
         game,
         address,
         max_players,
@@ -326,7 +327,7 @@ mod tests {
     fn the_questions_lead_to_settings() {
         let (settings, _) = ask("My server\n1\n198.51.100.7\n\n50\n1\n");
         let settings = settings.unwrap();
-        assert_eq!(settings.name, "My server");
+        assert_eq!(settings.name.as_deref(), Some("My server"));
         assert_eq!(settings.game, "org.example.game");
         assert_eq!(settings.address.to_string(), "198.51.100.7:27015");
         assert_eq!(settings.max_players, 50);
