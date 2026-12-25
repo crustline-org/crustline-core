@@ -27,6 +27,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `POST /crustline/v1/records` | Publish up to 64 records |
 | `GET /crustline/v1/records/{type}/{subject}` | Records of one subject |
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |
+| `GET /crustline/v1/servers?game=&after=` | Servers with a valid announcement, and what is needed to verify them |
 | `GET /crustline/v1/sync/log?since=` | Changes after a position |
 | `GET /crustline/v1/sync/heads?after=` | Headers of everything |
 | `POST /crustline/v1/sync/fetch` | Records by hash |

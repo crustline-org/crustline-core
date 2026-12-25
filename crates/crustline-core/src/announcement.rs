@@ -1,0 +1,217 @@
+//! The body of a `server.announce` record.
+//!
+//! Provisional: CRUST-3 will define it. The fields follow sections 5.3 and
+//! 11.2 of the architecture plan.
+
+use crate::cbor::Value;
+use crate::record::Record;
+
+pub const KIND: &str = "server.announce";
+/// How long an announcement is valid, in milliseconds.
+pub const LIFETIME_MS: u64 = 15 * 60_000;
+
+/// What a server says about itself. All of it is the word of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announcement {
+    pub name: String,
+    /// Identifies the game, for example `org.example.game`.
+    pub game: String,
+    pub endpoints: Vec<Endpoint>,
+    pub players: u64,
+    pub max_players: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub purpose: Purpose,
+    pub transport: Transport,
+    pub host: String,
+    pub port: u16,
+    /// Lower values are tried first.
+    pub priority: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The Crustline node beside the game server.
+    Node,
+    Game,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Udp,
+    Tcp,
+    Quic,
+}
+
+impl Announcement {
+    pub fn to_body(&self) -> Value {
+        let endpoints = self.endpoints.iter().map(Endpoint::to_value).collect();
+        Value::fields([
+            (0, Value::text(&self.name)),
+            (1, Value::text(&self.game)),
+            (2, Value::Array(endpoints)),
+            (3, Value::Uint(self.players)),
+            (4, Value::Uint(self.max_players)),
+        ])
+    }
+
+    /// Reads the announcement in a record. `None` if it is of another type,
+    /// is a deletion, or needs capabilities that this version does not have.
+    pub fn from_record(record: &Record) -> Option<Self> {
+        if record.kind() != KIND || record.is_deletion() || !record.must().is_empty() {
+            return None;
+        }
+        let body = record.body()?;
+        Some(Self {
+            name: text(body, 0)?,
+            game: text(body, 1)?,
+            endpoints: match field(body, 2)? {
+                // Endpoints of a later version may be of unknown kinds.
+                Value::Array(items) => items.iter().filter_map(Endpoint::from_value).collect(),
+                _ => return None,
+            },
+            players: uint(body, 3)?,
+            max_players: uint(body, 4)?,
+        })
+    }
+}
+
+impl Endpoint {
+    fn to_value(&self) -> Value {
+        let transport = match self.transport {
+            Transport::Udp => "udp",
+            Transport::Tcp => "tcp",
+            Transport::Quic => "quic",
+        };
+        let purpose = match self.purpose {
+            Purpose::Node => "node",
+            Purpose::Game => "game",
+        };
+        Value::fields([
+            (0, Value::text("direct")),
+            (1, Value::text(transport)),
+            (2, Value::text(&self.host)),
+            (3, Value::Uint(self.port.into())),
+            (5, Value::text(purpose)),
+            (6, Value::Uint(self.priority)),
+        ])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        // A relay is an ordinary address to connect to (plan, section 5.3).
+        if !matches!(text(value, 0)?.as_str(), "direct" | "relay") {
+            return None;
+        }
+        Some(Self {
+            transport: match text(value, 1)?.as_str() {
+                "udp" => Transport::Udp,
+                "tcp" => Transport::Tcp,
+                "quic" => Transport::Quic,
+                _ => return None,
+            },
+            host: text(value, 2)?,
+            port: uint(value, 3)?.try_into().ok().filter(|port| *port != 0)?,
+            purpose: match text(value, 5)?.as_str() {
+                "node" => Purpose::Node,
+                "game" => Purpose::Game,
+                _ => return None,
+            },
+            priority: uint(value, 6)?,
+        })
+    }
+}
+
+fn field(map: &Value, key: u64) -> Option<&Value> {
+    let Value::Map(entries) = map else {
+        return None;
+    };
+    let entry = entries.iter().find(|(found, _)| *found == Value::Uint(key));
+    entry.map(|(_, value)| value)
+}
+
+fn text(map: &Value, key: u64) -> Option<String> {
+    match field(map, key)? {
+        Value::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn uint(map: &Value, key: u64) -> Option<u64> {
+    match field(map, key)? {
+        Value::Uint(number) => Some(*number),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::SigningKey;
+
+    use super::*;
+    use crate::record::{Draft, Network, Signer, SubjectId};
+
+    fn announcement() -> Announcement {
+        Announcement {
+            name: "A server".into(),
+            game: "org.example.game".into(),
+            endpoints: vec![Endpoint {
+                purpose: Purpose::Node,
+                transport: Transport::Tcp,
+                host: "192.0.2.1".into(),
+                port: 443,
+                priority: 0,
+            }],
+            players: 3,
+            max_players: 16,
+        }
+    }
+
+    fn record(body: Value, must: &[&str]) -> Record {
+        let draft = Draft {
+            network: Network([1; 8]),
+            kind: KIND.into(),
+            subject: SubjectId([2; 32]),
+            tag: Vec::new(),
+            ts: 1_000_000,
+            expires: 1_000_000 + LIFETIME_MS,
+            deleted: false,
+            signer: Signer::Slot {
+                slot: "node".into(),
+                generation: 1,
+            },
+            must: must.iter().map(|must| must.to_string()).collect(),
+            body,
+        };
+        draft.sign(&SigningKey::from_bytes(&[3; 32])).unwrap()
+    }
+
+    #[test]
+    fn survives_a_record() {
+        let record = record(announcement().to_body(), &[]);
+        assert_eq!(Announcement::from_record(&record), Some(announcement()));
+    }
+
+    #[test]
+    fn unknown_fields_and_endpoints_are_skipped() {
+        let Value::Map(mut body) = announcement().to_body() else {
+            unreachable!();
+        };
+        let Value::Array(endpoints) = &mut body[2].1 else {
+            unreachable!();
+        };
+        endpoints.push(Value::Map(vec![(Value::Uint(0), Value::text("new"))]));
+        body.push((Value::Uint(99), Value::Null));
+        let record = record(Value::Map(body), &[]);
+        assert_eq!(Announcement::from_record(&record), Some(announcement()));
+    }
+
+    #[test]
+    fn a_body_that_needs_more_is_not_interpreted() {
+        let demanding = record(announcement().to_body(), &["new"]);
+        assert_eq!(Announcement::from_record(&demanding), None);
+        let empty = record(Value::Map(Vec::new()), &[]);
+        assert_eq!(Announcement::from_record(&empty), None);
+    }
+}

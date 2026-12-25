@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use common::{NET, NOW, Server};
+use crustline_core::announcement::Announcement;
 use crustline_core::cbor::{self, Value};
 use crustline_core::record::Record;
 use crustline_hub::http::{Hub, router};
@@ -222,4 +223,38 @@ async fn the_largest_permitted_batch_fits() {
     let hub = TestHub::new();
     let response = hub.post(batch(vec![vec![0xff; 8193]; 64])).await;
     assert_eq!(read(response).await, texts(&["too_large"; 64]));
+}
+
+#[tokio::test]
+async fn the_catalog_carries_the_identity_of_each_server() {
+    let hub = TestHub::new();
+    let server = Server::new(1);
+    let mut draft = server.draft(NOW, "");
+    draft.body = Announcement {
+        name: "A server".into(),
+        game: "chess".into(),
+        endpoints: Vec::new(),
+        players: 0,
+        max_players: 8,
+    }
+    .to_body();
+    let records = [
+        server.inception(),
+        server.delegation(),
+        draft.sign(&server.key).unwrap(),
+    ];
+    hub.publish(&records.iter().collect::<Vec<_>>()).await;
+    let entry = Value::Array(records.iter().map(bytes).collect());
+    for (query, expected) in [
+        ("", vec![entry.clone()]),
+        ("?game=chess", vec![entry]),
+        ("?game=go", vec![]),
+    ] {
+        let page = read(hub.get(&format!("/crustline/v1/servers{query}")).await).await;
+        assert_eq!(
+            page,
+            map([(0, Value::Array(expected)), (1, Value::Null)]),
+            "{query}"
+        );
+    }
 }

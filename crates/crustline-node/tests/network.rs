@@ -1,0 +1,249 @@
+//! A node, two independent Hubs and a client, connected over HTTP.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use crustline_client::catalog::{Catalog, merge};
+use crustline_client::hub::{Entry, HubClient};
+use crustline_client::system_clock;
+use crustline_core::Code;
+use crustline_core::announcement::Announcement;
+use crustline_core::phrase::Entropy;
+use crustline_core::record::Network;
+use crustline_hub::http::{Hub, router};
+use crustline_hub::store::Store;
+use crustline_node::identity::ServerIdentity;
+use crustline_node::publisher::{Schedule, run};
+use tempfile::TempDir;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const NET: Network = Network(*b"nodetest");
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A Hub that can be switched off and on.
+struct TestHub {
+    client: HubClient,
+    is_on: Arc<AtomicBool>,
+}
+
+impl TestHub {
+    async fn start() -> Self {
+        let hub = Hub::new(Store::in_memory(NET).unwrap(), system_clock);
+        let is_on = Arc::new(AtomicBool::new(true));
+        let router = router(Arc::new(hub)).layer(from_fn_with_state(is_on.clone(), switch));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let client = HubClient::new(&address).unwrap();
+        Self { client, is_on }
+    }
+
+    fn client(&self) -> HubClient {
+        HubClient::new(self.client.address()).unwrap()
+    }
+
+    fn switch(&self, is_on: bool) {
+        self.is_on.store(is_on, Ordering::Relaxed);
+    }
+
+    async fn servers(&self) -> Vec<Entry> {
+        self.client.servers(None).await.unwrap()
+    }
+
+    /// Waits until the Hub lists exactly these many servers.
+    async fn wait_for(&self, count: usize) {
+        let wait = async {
+            while self.servers().await.len() != count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait).await.unwrap();
+    }
+}
+
+async fn switch(State(is_on): State<Arc<AtomicBool>>, request: Request, next: Next) -> Response {
+    if is_on.load(Ordering::Relaxed) {
+        next.run(request).await
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    }
+}
+
+struct RunningNode {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<ServerIdentity>,
+}
+
+impl RunningNode {
+    fn start(mut identity: ServerIdentity, name: &str, hubs: &[&TestHub]) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let announcement = announcement(name);
+        let hubs = hubs.iter().map(|hub| hub.client()).collect();
+        let schedule = Schedule {
+            renewal: Duration::from_secs(300),
+            retry: Duration::from_millis(50),
+            farewell: Duration::from_secs(1),
+        };
+        let task = tokio::spawn(async move {
+            let stopped = async { drop(stopped.await) };
+            run(&mut identity, &announcement, hubs, schedule, stopped)
+                .await
+                .unwrap();
+            identity
+        });
+        Self { stop, task }
+    }
+
+    async fn stop(self) -> ServerIdentity {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap()
+    }
+}
+
+fn announcement(name: &str) -> Announcement {
+    Announcement {
+        name: name.into(),
+        game: "org.example.game".into(),
+        endpoints: Vec::new(),
+        players: 0,
+        max_players: 8,
+    }
+}
+
+fn entropy() -> Entropy {
+    Entropy::new([7; 32])
+}
+
+fn new_identity(dir: &TempDir) -> ServerIdentity {
+    let path = dir.path().join("server.identity");
+    ServerIdentity::create(&path, NET, &entropy(), system_clock()).unwrap()
+}
+
+fn names(catalog: &Catalog) -> Vec<&str> {
+    let servers = catalog.servers.iter();
+    servers
+        .map(|server| server.announcement.name.as_str())
+        .collect()
+}
+
+/// Experiments E1 and E2 of the roadmap, on one machine.
+#[tokio::test]
+async fn a_server_is_found_through_two_hubs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    let identity = new_identity(&dir);
+    let id = identity.id();
+    let node = RunningNode::start(identity, "one", &[&a, &b]);
+    a.wait_for(1).await;
+    b.wait_for(1).await;
+    let answers = [a.servers().await, b.servers().await];
+    let catalog = merge(NET, &answers, system_clock());
+    assert_eq!(names(&catalog), ["one"]);
+    assert_eq!(catalog.servers[0].id, id);
+    assert_eq!(catalog.servers[0].hubs.len(), 2);
+    assert_eq!(catalog.refused, []);
+    assert_eq!(a.client.server(id).await.unwrap(), answers[0][0]);
+
+    // The server leaves both catalogs as soon as it stops.
+    node.stop().await;
+    a.wait_for(0).await;
+    b.wait_for(0).await;
+}
+
+#[tokio::test]
+async fn a_hub_that_is_down_does_not_delay_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    a.switch(false);
+    let node = RunningNode::start(new_identity(&dir), "one", &[&a, &b]);
+    b.wait_for(1).await;
+    a.switch(true);
+    a.wait_for(1).await;
+    a.switch(false);
+    // Stopping ends in time although one Hub does not answer.
+    tokio::time::timeout(PATIENCE, node.stop()).await.unwrap();
+    b.wait_for(0).await;
+}
+
+/// The second half of experiment E2.
+#[tokio::test]
+async fn a_hub_cannot_change_a_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = TestHub::start().await;
+    let _node = RunningNode::start(new_identity(&dir), "one", &[&hub]);
+    hub.wait_for(1).await;
+    let honest = hub.servers().await;
+    let mut forged = honest.clone();
+    let wire = &mut forged[0].announcements[0];
+    let place = wire.windows(3).position(|part| part == b"one").unwrap();
+    wire[place..place + 3].copy_from_slice(b"two");
+    let catalog = merge(NET, &[forged, honest], system_clock());
+    assert_eq!(names(&catalog), ["one"]);
+    assert_eq!(catalog.refused, [(0, Code::BadSignature)]);
+}
+
+/// Experiment E4: the phrase alone brings the ServerID to a new machine, and
+/// the old machine loses its right to speak for the server.
+#[tokio::test]
+async fn the_phrase_moves_a_server_to_another_machine() {
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    let path = old.path().join("server.identity");
+    let hour_ago = system_clock() - 3_600_000;
+    let first = ServerIdentity::create(&path, NET, &entropy(), hour_ago).unwrap();
+    let id = first.id();
+    let phrase = entropy().to_phrase();
+    drop(first);
+    let first = ServerIdentity::open(&path).unwrap();
+    assert_eq!(first.id(), id);
+    let _old_node = RunningNode::start(first, "old", &[&a, &b]);
+    a.wait_for(1).await;
+    b.wait_for(1).await;
+    let before = b.servers().await;
+
+    let restored = Entropy::from_phrase(&phrase).unwrap();
+    let path = new.path().join("server.identity");
+    let second = ServerIdentity::create(&path, NET, &restored, system_clock()).unwrap();
+    assert_eq!(second.id(), id);
+    let _new_node = RunningNode::start(second, "new", &[&a]);
+    let wait = async {
+        while names(&merge(NET, &[a.servers().await], system_clock())) != ["new"] {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, wait).await.unwrap();
+
+    // Hub b has not heard of the new key yet, and still lists the old one.
+    let catalog = merge(NET, &[before, a.servers().await], system_clock());
+    assert_eq!(names(&catalog), ["new"]);
+    assert_eq!(catalog.refused, [(0, Code::BadChain)]);
+}
+
+#[test]
+fn one_moment_is_never_signed_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut identity = new_identity(&dir);
+    let now = system_clock();
+    let first = identity.announce(Some(&announcement("one")), now).unwrap();
+    drop(identity);
+    let mut identity = ServerIdentity::open(&dir.path().join("server.identity")).unwrap();
+    let second = identity.announce(None, now).unwrap();
+    assert_eq!((first.ts(), second.ts()), (now, now + 1));
+    let an_hour_back = now - 3_600_000;
+    assert!(identity.announce(None, an_hour_back).is_err());
+}
+
+#[test]
+fn an_identity_is_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    new_identity(&dir);
+    let path = dir.path().join("server.identity");
+    let other = ServerIdentity::create(&path, NET, &Entropy::new([8; 32]), system_clock());
+    assert!(other.is_err());
+}

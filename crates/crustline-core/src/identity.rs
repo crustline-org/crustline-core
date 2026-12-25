@@ -130,6 +130,7 @@ pub struct NewDelegation {
     pub not_after: u64,
 }
 
+#[derive(Clone)]
 pub(crate) struct InceptionBody {
     root_pub: PublicKey,
 }
@@ -313,6 +314,24 @@ impl Identity {
             return Err(Code::Expired);
         }
         Ok(valid_until)
+    }
+
+    /// The working key of a slot, for signatures that are not records.
+    pub fn working_key(&self, slot: &str, now: u64) -> Result<&[u8; 32], Code> {
+        let delegation = match self.slots.get(slot).map(Vec::as_slice) {
+            None => return Err(Code::BadChain),
+            Some([known]) => &known.body,
+            Some(_) => return Err(Code::Disputed),
+        };
+        if now + DELTA_MS < delegation.not_before * 1000 {
+            return Err(Code::FutureTs);
+        }
+        if now > delegation.not_after * 1000 {
+            return Err(Code::Expired);
+        }
+        // A delegation without a key withdraws the slot.
+        let key = delegation.key.as_ref().ok_or(Code::BadChain)?;
+        key.as_ed25519().ok_or(Code::UnsupportedVersion)
     }
 
     /// The hashes of the delegations kept for a slot. More than one means

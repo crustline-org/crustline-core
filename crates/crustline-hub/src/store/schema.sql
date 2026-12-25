@@ -38,8 +38,11 @@ CREATE TABLE records (
     hash        BLOB    NOT NULL,
     valid_until INTEGER NOT NULL,
     wire        BLOB    NOT NULL,
+    game        TEXT,              -- only for servers in the catalog
     UNIQUE (type, subject, tag)
 ) STRICT;
+CREATE INDEX records_in_catalog ON records (row) WHERE game IS NOT NULL;
+CREATE INDEX records_by_game ON records (game, row) WHERE game IS NOT NULL;
 CREATE INDEX records_by_hash ON records (hash);
 CREATE INDEX records_by_slot ON records (subject, slot);
 CREATE INDEX records_by_end ON records (valid_until);
