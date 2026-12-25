@@ -424,13 +424,28 @@ dependencies = [
  "clap",
  "crustline-core",
  "ed25519-dalek",
+ "getrandom 0.4.4",
  "hex",
  "http-body-util",
+ "reqwest",
  "rusqlite",
  "serde",
  "tempfile",
  "tokio",
  "tower",
+]
+
+[[package]]
+name = "crustline-sync-cost"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crustline-core",
+ "crustline-hub",
+ "ed25519-dalek",
+ "reqwest",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use crustline_core::record::Network;
+use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
+use crustline_hub::sync::pull;
 use tokio::net::TcpListener;
+use tokio::time::MissedTickBehavior;
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -27,6 +30,12 @@ struct Options {
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
+    /// Hub to synchronize with, such as http://192.0.2.1:8080. Can be repeated.
+    #[arg(long = "peer", value_name = "URL")]
+    peers: Vec<String>,
+    /// Seconds between two synchronizations with the same Hub.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+    sync_interval: u64,
 }
 
 fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
@@ -51,10 +60,21 @@ async fn main() -> Result<()> {
     println!("listening on http://{}", listener.local_addr()?);
 
     tokio::spawn(purge_regularly(hub.clone()));
+    let interval = Duration::from_secs(options.sync_interval);
+    for address in options.peers {
+        let peer = HttpPeer::new(&address)?;
+        tokio::spawn(pull_regularly(
+            hub.clone(),
+            address,
+            peer,
+            options.network,
+            interval,
+        ));
+    }
     axum::serve(listener, router(hub.clone()))
         .with_graceful_shutdown(shutdown_requested())
         .await?;
-    hub.with_store(|store, _| store.save_clock()).await
+    hub.close().await
 }
 
 async fn purge_regularly(hub: Arc<Hub>) {
@@ -63,6 +83,34 @@ async fn purge_regularly(hub: Arc<Hub>) {
         interval.tick().await;
         if let Err(error) = hub.with_store(|store, now| store.purge(now)).await {
             eprintln!("cannot delete old records: {error:#}");
+        }
+    }
+}
+
+async fn pull_regularly(
+    hub: Arc<Hub>,
+    address: String,
+    peer: HttpPeer,
+    network: Network,
+    interval: Duration,
+) {
+    let mut interval = tokio::time::interval(interval);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut is_same_network = false;
+    loop {
+        interval.tick().await;
+        let result = async {
+            if !is_same_network {
+                ensure!(
+                    peer.network().await? == network,
+                    "it belongs to another network"
+                );
+                is_same_network = true;
+            }
+            pull(&hub, &address, &peer).await
+        };
+        if let Err(error) = result.await {
+            eprintln!("cannot synchronize with {address}: {error:#}");
         }
     }
 }

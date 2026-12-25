@@ -156,6 +156,7 @@ async fn info_reports_network_time_and_limits() {
             (0, Value::Bytes(NET.0.to_vec())),
             (1, Value::Uint(now)),
             (2, Value::Uint(64)),
+            (3, Value::text("ok")),
         ])
     };
     assert_eq!(
@@ -206,6 +207,10 @@ async fn malformed_requests_are_refused() {
         "/crustline/v1/id/00".to_owned(),
         "/crustline/v1/id/zz".to_owned(),
         format!("{}?after=x", records_path(&server)),
+        "/crustline/v1/sync/log?since=00:1".to_owned(),
+        format!("/crustline/v1/sync/log?since={}:-1", "00".repeat(16)),
+        "/crustline/v1/sync/heads?after=1".to_owned(),
+        "/crustline/v1/sync/heads?after=256:1".to_owned(),
     ] {
         let response = hub.get(&path).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
