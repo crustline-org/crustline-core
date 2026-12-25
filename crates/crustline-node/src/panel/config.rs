@@ -1,0 +1,238 @@
+//! What the owner can change in the panel: a part of the settings file.
+//!
+//! Settings that could keep the node from starting, such as the ports it
+//! listens on, are not among it, because the panel would be gone as well.
+
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use crustline_net::hub::HubAddress;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::Notify;
+
+use crate::settings::{HostPort, Settings, Visibility};
+
+const MAX_NAME: usize = 64;
+/// The game is the tag of a record.
+const MAX_GAME: usize = 64;
+const MAX_HUBS: usize = 16;
+const MAX_PLAYERS: u64 = 100_000;
+
+/// The settings of an installed node.
+pub struct Config {
+    /// The settings file.
+    pub file: PathBuf,
+    /// Is told when the node has to start again with new settings.
+    pub changed: Arc<Notify>,
+}
+
+/// What the page shows and sends back, as people write it.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Form {
+    /// Identifies the settings that the owner saw before the change.
+    revision: String,
+    name: String,
+    game: String,
+    address: String,
+    /// Empty for the host of `address`.
+    sign_in_address: String,
+    max_players: u64,
+    visibility: Visibility,
+    hubs: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum Refusal {
+    Invalid(String),
+    /// The file has changed since the owner opened the page.
+    Outdated,
+    Internal(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Refusal {
+    fn from(error: E) -> Self {
+        Self::Internal(error.into())
+    }
+}
+
+impl Config {
+    pub fn read(&self) -> Result<Form> {
+        let settings = Settings::load(&self.file)?;
+        let sign_in_address = settings.sign_in_address.as_ref();
+        Ok(Form {
+            revision: revision(&settings)?,
+            address: settings.address.to_string(),
+            sign_in_address: sign_in_address.map_or_else(String::new, HostPort::to_string),
+            max_players: settings.max_players,
+            visibility: settings.visibility,
+            hubs: settings.hubs.iter().map(HubAddress::to_full_text).collect(),
+            name: settings.name,
+            game: settings.game,
+        })
+    }
+
+    /// Saves the settings. The caller restarts the node with
+    /// [`Self::changed`].
+    pub fn write(&self, form: &Form) -> Result<(), Refusal> {
+        let mut settings = Settings::load(&self.file)?;
+        if revision(&settings)? != form.revision {
+            return Err(Refusal::Outdated);
+        }
+        form.apply(&mut settings).map_err(Refusal::Invalid)?;
+        settings.save(&self.file)?;
+        Ok(())
+    }
+}
+
+fn revision(settings: &Settings) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(toml::to_string(settings)?)))
+}
+
+impl Form {
+    fn apply(&self, settings: &mut Settings) -> Result<(), String> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+            return Err(format!("The name must have 1 to {MAX_NAME} characters."));
+        }
+        let game = self.game.trim();
+        let is_game = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        if game.is_empty() || game.len() > MAX_GAME || !game.chars().all(is_game) {
+            return Err(
+                "The game must be an identifier such as org.example.game, with letters, digits, \
+                 dots and dashes."
+                    .into(),
+            );
+        }
+        if self.max_players > MAX_PLAYERS {
+            return Err(format!("At most {MAX_PLAYERS} players are possible."));
+        }
+        let address = parse_address("The game address", &self.address)?;
+        let sign_in_address = match self.sign_in_address.trim() {
+            "" => None,
+            text => Some(parse_address("The sign-in address", text)?),
+        };
+        settings.hubs = parse_hubs(&self.hubs)?;
+        settings.name = name.into();
+        settings.game = game.into();
+        settings.address = address;
+        settings.sign_in_address = sign_in_address;
+        settings.max_players = self.max_players;
+        settings.visibility = self.visibility;
+        Ok(())
+    }
+}
+
+fn parse_address(title: &str, text: &str) -> Result<HostPort, String> {
+    let address: Option<HostPort> = text.trim().parse().ok();
+    address
+        .filter(|address| is_host(&address.host))
+        .ok_or_else(|| format!("{title} must look like 192.0.2.7:27015 or play.example.org:27015."))
+}
+
+fn is_host(host: &str) -> bool {
+    let is_label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    host.parse::<IpAddr>().is_ok() || (host.len() <= 253 && host.split('.').all(is_label))
+}
+
+fn parse_hubs(lines: &[String]) -> Result<Vec<HubAddress>, String> {
+    let mut hubs = Vec::new();
+    for line in lines.iter().map(|line| line.trim()) {
+        if line.is_empty() {
+            continue;
+        }
+        let hub: HubAddress = line
+            .parse()
+            .map_err(|error| format!("The Hub {line} is not valid: {error:#}."))?;
+        if !hubs.contains(&hub) {
+            hubs.push(hub);
+        }
+    }
+    if hubs.len() > MAX_HUBS {
+        return Err(format!("At most {MAX_HUBS} Hubs are possible."));
+    }
+    Ok(hubs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+        name = "Test"
+        game = "org.example.game"
+        address = "192.0.2.7:27015"
+        visibility = "private"
+        listen = "0.0.0.0:7000"
+
+        [later]
+        answer = 42
+    "#;
+
+    fn config(directory: &tempfile::TempDir) -> Config {
+        let file = directory.path().join("crustd.toml");
+        std::fs::write(&file, FILE).unwrap();
+        Config {
+            file,
+            changed: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn a_change_keeps_what_the_panel_does_not_show() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(&directory);
+        let mut form = config.read().unwrap();
+        form.name = "  New name ".into();
+        form.sign_in_address = "play.example.org:7000".into();
+        form.hubs = ["https://192.0.2.1:8443", "", "https://192.0.2.1:8443"]
+            .map(String::from)
+            .into();
+        config.write(&form).unwrap();
+        let settings = Settings::load(&config.file).unwrap();
+        assert_eq!(settings.name, "New name");
+        assert_eq!(settings.hubs.len(), 1);
+        assert_eq!(settings.sign_in_address().host, "play.example.org");
+        assert_eq!(settings.listen.port(), 7000);
+        assert_eq!(settings.unknown["later"]["answer"].as_integer(), Some(42));
+    }
+
+    #[test]
+    fn a_change_made_elsewhere_is_not_lost() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(&directory);
+        let form = config.read().unwrap();
+        std::fs::write(&config.file, FILE.replace("Test", "Other")).unwrap();
+        assert!(matches!(config.write(&form), Err(Refusal::Outdated)));
+        assert_eq!(Settings::load(&config.file).unwrap().name, "Other");
+    }
+
+    #[test]
+    fn mistakes_change_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = config(&directory);
+        let mistakes: [fn(&mut Form); 9] = [
+            |form| form.name = " ".into(),
+            |form| form.name = "x".repeat(65),
+            |form| form.name = "a\nb".into(),
+            |form| form.game = "two words".into(),
+            |form| form.address = "192.0.2.7".into(),
+            |form| form.address = "http://example.org:80".into(),
+            |form| form.sign_in_address = "-".into(),
+            |form| form.max_players = 100_001,
+            |form| form.hubs = vec!["http://hub.example".into()],
+        ];
+        for (index, mistake) in mistakes.into_iter().enumerate() {
+            let mut form = config.read().unwrap();
+            mistake(&mut form);
+            let result = config.write(&form);
+            assert!(matches!(result, Err(Refusal::Invalid(_))), "{index}");
+        }
+        assert_eq!(std::fs::read_to_string(&config.file).unwrap(), FILE);
+    }
+}

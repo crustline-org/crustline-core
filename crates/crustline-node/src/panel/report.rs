@@ -9,11 +9,13 @@ use serde::Serialize;
 
 use crate::accounts::{Account, Ban, Totals};
 use crate::hub_state::HubState;
+use crate::settings::Visibility;
 
 /// What does not change while the node runs.
 pub struct Server {
     pub id: SubjectId,
     pub announcement: Announcement,
+    pub visibility: Visibility,
 }
 
 #[derive(Serialize)]
@@ -22,6 +24,7 @@ pub struct Overview {
     version: &'static str,
     name: String,
     game: String,
+    visibility: Visibility,
     /// `None` as long as no game reports to the node.
     players: Option<u64>,
     max_players: u64,
@@ -96,14 +99,21 @@ impl Overview {
             port: endpoint.port,
         });
         let addresses: Vec<_> = addresses.collect();
+        let checks = match server.visibility {
+            Visibility::Public => {
+                vec![check_hubs(&hubs), check_game(), check_addresses(&addresses)]
+            }
+            Visibility::Private => vec![private(), check_game()],
+        };
         Self {
             server_id: hex::encode(server.id.0),
             version: env!("CARGO_PKG_VERSION"),
             name: announcement.name.clone(),
             game: announcement.game.clone(),
+            visibility: server.visibility,
             players: None,
             max_players: announcement.max_players,
-            checks: vec![check_hubs(&hubs), check_game(), check_addresses(&addresses)],
+            checks,
             addresses,
             started,
             now,
@@ -133,11 +143,24 @@ impl HubView {
     }
 }
 
+fn private() -> Check {
+    Check {
+        level: Level::Good,
+        title: "Server list",
+        text: "Your server is private. No Hub is told about it.".into(),
+    }
+}
+
 fn check_hubs(hubs: &[HubView]) -> Check {
     let count = |state| hubs.iter().filter(|hub| hub.state == state).count();
     let (total, listed) = (hubs.len(), count(Listing::Listed));
     let shown = listed + count(Listing::Unreachable);
-    let (level, text) = if listed == total {
+    let (level, text) = if total == 0 {
+        (
+            Level::Problem,
+            "Your server is public, but has no Hub to publish to.".into(),
+        )
+    } else if listed == total {
         (
             Level::Good,
             format!("{listed} of {total} Hubs show your server."),
@@ -287,6 +310,7 @@ mod tests {
         assert_eq!(level(&[hub(Some(11), true)]), Level::Notice);
         assert_eq!(level(&[hub(None, false)]), Level::Notice);
         assert_eq!(level(&[hub(None, true)]), Level::Problem);
+        assert_eq!(level(&[]), Level::Problem);
     }
 
     #[test]

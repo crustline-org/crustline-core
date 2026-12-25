@@ -1,8 +1,10 @@
 //! The owner panel, over HTTP as a browser would use it.
 
+use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crustline_client::join::{Target, join};
 use crustline_core::announcement::{Announcement, Endpoint as Address, Purpose, Transport};
@@ -14,13 +16,23 @@ use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
 use crustline_node::hub_state::HubBoard;
 use crustline_node::panel::Panel;
-use crustline_node::panel::access::{file_beside, request_link};
+use crustline_node::panel::access::{Access, file_beside, request_link};
+use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
+use crustline_node::settings::{Settings, Visibility};
 use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
+
+const SETTINGS: &str = r#"
+    name = "Test"
+    game = "org.example.game"
+    address = "192.0.2.7:27015"
+    visibility = "private"
+"#;
 
 const NET: Network = Network(*b"nodetest");
 
@@ -29,6 +41,9 @@ struct Node {
     sign_in_port: u16,
     panel: SocketAddr,
     file: PathBuf,
+    settings: PathBuf,
+    changed: Arc<Notify>,
+    stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
     client: Client,
     _dir: TempDir,
@@ -55,14 +70,28 @@ impl Node {
                 players: 0,
                 max_players: 50,
             },
+            visibility: Visibility::Public,
         };
         let hubs = Arc::new(HubBoard::new(["https://hub.example".into()]));
-        let panel = Panel::new(server, hubs, endpoint, system_clock).unwrap();
+        let access = Arc::new(Access::new().unwrap());
+        let settings = dir.path().join("crustd.toml");
+        fs::write(&settings, SETTINGS).unwrap();
+        let changed = Arc::new(Notify::new());
+        let config = Config {
+            file: settings.clone(),
+            changed: changed.clone(),
+        };
+        let panel = Panel::new(server, hubs, endpoint, access, system_clock).with_config(config);
+        let (stop, stopped) = oneshot::channel::<()>();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let file = file_beside(&path);
         let access_file = file.clone();
-        let task = tokio::spawn(async move { panel.serve(listener, &access_file).await.unwrap() });
+        let task = tokio::spawn(async move {
+            let stopped = async { drop(stopped.await) };
+            let served = Arc::new(panel).serve(listener, &access_file, stopped);
+            served.await.unwrap()
+        });
         while !file.exists() {
             tokio::task::yield_now().await;
         }
@@ -71,6 +100,9 @@ impl Node {
             sign_in_port,
             panel: address,
             file,
+            settings,
+            changed,
+            stop,
             task,
             client: Client::builder().no_proxy().build().unwrap(),
             _dir: dir,
@@ -169,6 +201,8 @@ async fn nothing_is_shown_or_changed_without_a_session() {
         (Method::GET, "/api/overview"),
         (Method::GET, "/api/players"),
         (Method::GET, "/api/bans"),
+        (Method::GET, "/api/settings"),
+        (Method::PUT, "/api/settings"),
         (Method::POST, "/api/bans"),
         (Method::DELETE, ban.as_str()),
         (Method::POST, "/api/code"),
@@ -289,8 +323,13 @@ async fn the_access_file_is_private_and_disappears_with_the_panel() {
         let mode = node.file.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
-    node.task.abort();
-    assert!(node.task.await.unwrap_err().is_cancelled());
+    // The client keeps its connection open, as browsers do.
+    node.session().await;
+    drop(node.stop);
+    tokio::time::timeout(Duration::from_secs(5), node.task)
+        .await
+        .expect("an idle connection does not keep the panel")
+        .unwrap();
     assert!(!node.file.exists());
     assert!(request_link(&node.file).await.is_err());
 }
@@ -311,9 +350,38 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
             players: 0,
             max_players: 0,
         },
+        visibility: Visibility::Public,
     };
     let hubs = Arc::new(HubBoard::new([]));
-    let panel = Panel::new(server, hubs, endpoint, system_clock).unwrap();
+    let access = Arc::new(Access::new().unwrap());
+    let panel = Arc::new(Panel::new(server, hubs, endpoint, access, system_clock));
     let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-    assert!(panel.serve(listener, &file_beside(&path)).await.is_err());
+    let file = file_beside(&path);
+    let result = panel.serve(listener, &file, std::future::pending()).await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn new_settings_are_saved_and_restart_the_node() {
+    let node = Node::start().await;
+    let session = node.session().await;
+    let old = node.read(&session, "/api/settings").await;
+    let save = |settings: &Value| {
+        let request = node.request(Method::PUT, "/api/settings");
+        let request = request.header(header::CONTENT_TYPE, "application/json");
+        status(request.bearer_auth(&session).body(settings.to_string()))
+    };
+    let mut wrong = old.clone();
+    wrong["address"] = json!("nowhere");
+    assert_eq!(save(&wrong).await, StatusCode::BAD_REQUEST);
+    let early = tokio::time::timeout(Duration::from_millis(50), node.changed.notified());
+    assert!(early.await.is_err(), "a mistake restarts the node");
+
+    let mut new = old.clone();
+    new["name"] = json!("New name");
+    assert_eq!(save(&new).await, StatusCode::NO_CONTENT);
+    node.changed.notified().await;
+    assert_eq!(Settings::load(&node.settings).unwrap().name, "New name");
+    // Another tab still shows the old settings.
+    assert_eq!(save(&old).await, StatusCode::CONFLICT);
 }

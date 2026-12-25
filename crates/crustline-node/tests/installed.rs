@@ -12,6 +12,9 @@ use crustline_core::record::Network;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::system_clock;
 use crustline_node::home::Home;
+use crustline_node::panel::access;
+use reqwest::Method;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const NET: Network = Network(*b"nodetest");
@@ -130,4 +133,55 @@ async fn a_private_server_tells_no_hub() {
     assert!(output.contains("private: no Hub is told"), "{output}");
     let identity = LocalIdentity::open(&installation.home.server_identity()).unwrap();
     assert_eq!(identity.last_game(), None, "nothing was signed");
+}
+
+/// The owner stays signed in at the same address while the node starts again.
+#[tokio::test]
+async fn the_owner_changes_the_settings_in_the_panel() {
+    let installation = install("private");
+    let node = start(&installation.home);
+    let file = access::file_beside(&installation.home.server_identity());
+    let begin = Instant::now();
+    let link = loop {
+        match access::request_link(&file).await {
+            Ok(link) => break link,
+            Err(error) if begin.elapsed() > PATIENCE => panic!("no panel: {error:#}"),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    };
+    let (address, code) = link.split_once("/#code=").unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let send = |method: Method, path: &str, session: &str, body: Value| {
+        let request = client.request(method, format!("{address}/api/{path}"));
+        let request = request.header("content-type", "application/json");
+        let request = request.bearer_auth(session).body(body.to_string());
+        async move {
+            let answer = request.send().await?.error_for_status()?.bytes().await?;
+            anyhow::Ok(serde_json::from_slice::<Value>(&answer).unwrap_or(Value::Null))
+        }
+    };
+    let answer = send(Method::POST, "session", "", json!({ "code": code })).await;
+    let answer = answer.unwrap();
+    let session = answer["session"].as_str().unwrap();
+    let mut settings = send(Method::GET, "settings", session, Value::Null)
+        .await
+        .unwrap();
+    settings["name"] = json!("New name");
+    settings["visibility"] = json!("public");
+    let saved = send(Method::PUT, "settings", session, settings).await;
+    saved.unwrap();
+
+    let begin = Instant::now();
+    while announcements(&installation).await == 0 {
+        assert!(begin.elapsed() < PATIENCE, "the server is not listed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let overview = send(Method::GET, "overview", session, Value::Null).await;
+    assert_eq!(overview.unwrap()["name"], "New name");
+    let output = stop(node);
+    assert!(
+        output.contains("starting again with new settings"),
+        "{output}"
+    );
+    assert!(!file.exists());
 }

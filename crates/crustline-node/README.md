@@ -27,6 +27,10 @@ hubs = ["https://192.0.2.1:8443#<HubID>"]
 
 [hub]
 enabled = false
+
+[panel]
+enabled = true
+listen = "127.0.0.1:0"
 ```
 
 `visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself.
@@ -52,7 +56,9 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 - **Only this machine.** The panel listens on a loopback address with a random port and refuses others. To open it from elsewhere, choose a port with `--panel 127.0.0.1:7480` and use an SSH tunnel: `ssh -L 7480:127.0.0.1:7480 your-server`.
 - **No secrets.** The panel never shows or asks for the recovery phrase or a key.
 - **Way in.** While the node runs, `server.panel` beside the identity lets `crustd panel` ask for links. Only the user of the node can read it. On Windows, the permissions of the directory decide.
-- `--no-panel` turns the panel off.
+- `--no-panel`, or `enabled = false` under `[panel]`, turns the panel off. `listen` there sets the address, like `--panel`.
+
+On an installed node, the owner can change the name, game, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
 A ban applies to the key by which this server knows the player. It takes effect at the next sign-in and does not remove anybody from a running game yet. Someone who creates a new Crustline identity is a new player to the server.
 

@@ -10,6 +10,10 @@
 //!
 //! [hub]
 //! enabled = false
+//!
+//! [panel]
+//! enabled = true
+//! listen = "127.0.0.1:0"
 //! ```
 
 use std::fmt;
@@ -52,6 +56,8 @@ pub struct Settings {
     pub sign_in_address: Option<HostPort>,
     #[serde(default)]
     pub hub: HubSettings,
+    #[serde(default)]
+    pub panel: PanelSettings,
     /// What this version does not know. A newer version may have written it, so
     /// it is kept when the file is saved.
     #[serde(flatten)]
@@ -80,6 +86,24 @@ impl Default for HubSettings {
         Self {
             enabled: false,
             listen: (Ipv4Addr::UNSPECIFIED, HUB_PORT).into(),
+        }
+    }
+}
+
+/// The web page for the owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelSettings {
+    pub enabled: bool,
+    /// Only addresses of this machine are possible. Port 0 is a random one.
+    pub listen: SocketAddr,
+}
+
+impl Default for PanelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: (Ipv4Addr::LOCALHOST, 0).into(),
         }
     }
 }
