@@ -84,7 +84,7 @@ check = "tpm2"
 roots = "tpm-roots"
 ```
 
-`roots` is a directory with the root certificates (`*.der`) of the chip manufacturers the owner trusts. Until a list ships with the node, the owner collects them.
+`roots` is a directory with the certificates of the chip manufacturers the owner trusts: files in DER form that end with `.der`, `.cer` or `.crt`. Whatever one of them has issued passes, so a certificate of a software or virtual chip must never be put there. A subdirectory `between` may hold certificates that manufacturers issued below those. Computers do not always send every certificate between their chip and a root, and the node fills the gap from there; these are not trusted by themselves. Until a list ships with the node, the owner collects all of them.
 
 The check is **off unless turned on**. The decision is that it will be on by default, but the program for players cannot answer the check yet, so turning it on today keeps every player out.
 

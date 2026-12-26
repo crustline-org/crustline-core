@@ -29,6 +29,8 @@ const MAX_BETWEEN: usize = 8;
 #[derive(Debug, Clone)]
 pub struct ManufacturerRoots {
     roots: Vec<Vec<u8>>,
+    /// Certificates between the roots and what computers send.
+    between: Vec<Vec<u8>>,
 }
 
 impl ManufacturerRoots {
@@ -46,7 +48,24 @@ impl ManufacturerRoots {
                 Ok(der.to_vec())
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { roots })
+        Ok(Self {
+            roots,
+            between: Vec::new(),
+        })
+    }
+
+    /// Adds certificates that the manufacturers issued below their roots.
+    ///
+    /// A computer does not always have every certificate between its chip
+    /// and a root. These are used as if the computer had sent them: they
+    /// are not trusted, and count only if they lead to a root.
+    #[must_use]
+    pub fn with_certificates_between<'a>(
+        mut self,
+        between: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Self {
+        self.between.extend(between.into_iter().map(<[u8]>::to_vec));
+        self
     }
 }
 
@@ -81,11 +100,9 @@ pub fn verify_endorsement_certificate(
 ) -> Result<EndorsementKey, Error> {
     let certificate = Certificate::parse(certificate).ok_or(Error::UntrustedChip)?;
     // A certificate that cannot be read cannot be on the way either.
-    let between: Vec<Certificate<'_>> = intermediates
-        .iter()
-        .take(MAX_BETWEEN)
-        .filter_map(|der| Certificate::parse(der))
-        .collect();
+    let sent = intermediates.iter().take(MAX_BETWEEN).copied();
+    let known = roots.between.iter().map(Vec::as_slice);
+    let between: Vec<Certificate<'_>> = sent.chain(known).filter_map(Certificate::parse).collect();
     let roots: Vec<Certificate<'_>> = roots
         .roots
         .iter()
