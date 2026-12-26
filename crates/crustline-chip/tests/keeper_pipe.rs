@@ -48,7 +48,8 @@ fn windows_tells_the_keeper_who_asks() {
     // or for the people who have signed in.
     let output = Command::new("icacls").arg(&players).output().unwrap();
     let access = String::from_utf8_lossy(&output.stdout).into_owned();
-    for name in ["Everyone", "Users", "INTERACTIVE", "(I)"] {
+    // With the colon, because the path of the directory is in the text too.
+    for name in ["Everyone:", "\\Users:", "\\INTERACTIVE:", "(I)"] {
         assert!(!access.contains(name), "{access}");
     }
 }
