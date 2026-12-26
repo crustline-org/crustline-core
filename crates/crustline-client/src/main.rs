@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_chip::keeper::{Keeper, Player as _};
 use crustline_client::catalog::Server;
+use crustline_client::door;
 use crustline_client::gather::Question;
 use crustline_client::hub_list::HubList;
 use crustline_client::hubs::{HubChoice, Hubs};
@@ -77,6 +78,11 @@ enum Command {
         /// What to be called in the game.
         #[arg(long)]
         nickname: Option<String>,
+        /// Open the way into the game through the node of the server, and keep
+        /// it open until this program is stopped. Prints the address for the
+        /// game. Works only if the server has such a door.
+        #[arg(long)]
+        door: bool,
     },
     /// Sign in to a server and start San Andreas Multiplayer there. The game
     /// gets a one-time token in place of the nickname, never the secret.
@@ -229,12 +235,24 @@ async fn main() -> Result<ExitCode> {
             restore_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Join { visit, nickname } => {
-            let (visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
+        Command::Join {
+            visit,
+            nickname,
+            door,
+        } => {
+            let (mut visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
             if let Some(token) = &visited.joined.token {
                 println!("  token for the game, valid once: {}", token.text);
             }
             hubs.remember(visited.joined.hubs).await;
+            if door {
+                let door = visited.joined.door.take();
+                let door = door.context("the server has no door for players")?;
+                let passage = door::open(door).await?;
+                println!("  address for the game: {}", passage.address());
+                passage.closed().await;
+                anyhow::bail!("the server has ended the visit");
+            }
             return Ok(ExitCode::SUCCESS);
         }
         Command::Launch {

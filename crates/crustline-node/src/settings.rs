@@ -56,6 +56,7 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -76,6 +77,8 @@ use crate::updates::UpdateSettings;
 
 /// The port for players who sign in.
 pub const SIGN_IN_PORT: u16 = 7443;
+/// The port for players who enter the game through the node (UDP).
+pub const DOOR_PORT: u16 = 7446;
 /// The port for the game server on the same machine.
 pub const LOCAL_API_PORT: u16 = 7444;
 /// The port of a Hub.
@@ -128,6 +131,9 @@ pub struct Settings {
     /// For a game with an encrypted connection of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_certificate: Option<CertificateSettings>,
+    /// For a game server that knows nothing of Crustline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorSettings>,
     /// For an owner with several servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectSettings>,
@@ -310,6 +316,26 @@ pub struct CertificateSettings {
     pub file: PathBuf,
     /// The name in the certificate.
     pub name: String,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+/// A UDP port of the node through which players who have signed in reach the
+/// game. All of it is optional, an empty table is enough.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoorSettings {
+    /// By default [`DOOR_PORT`] at the address where players sign in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<SocketAddr>,
+    /// If players reach the door through another port, for example at a router.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_port: Option<NonZeroU16>,
+    /// Where this machine reaches the game (UDP). By default 127.0.0.1 with the
+    /// port of the public address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<HostPort>,
     /// What this version does not know, see [`Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
@@ -631,6 +657,10 @@ impl Settings {
             return Ok(());
         }
         ensure!(
+            self.door.is_none(),
+            "a protected server cannot have a [door], because relays do not lead to it"
+        );
+        ensure!(
             !self.relays.is_empty(),
             "a protected server needs at least one relay"
         );
@@ -652,6 +682,18 @@ impl Settings {
             Visibility::Protected => (Ipv4Addr::LOCALHOST, self.listen.port()).into(),
             Visibility::Public | Visibility::Private => self.listen,
         }
+    }
+
+    /// Where the door listens and where it leads, if there is one.
+    pub fn door(&self) -> Option<(SocketAddr, HostPort)> {
+        let door = self.door.as_ref()?;
+        let listen = door.listen;
+        let listen = listen.unwrap_or_else(|| (self.sign_in_listen().ip(), DOOR_PORT).into());
+        let default = || HostPort {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port: self.address.port,
+        };
+        Some((listen, door.game.clone().unwrap_or_else(default)))
     }
 
     /// Replaces the file in one step. Comments in it are lost.
@@ -677,6 +719,7 @@ impl Settings {
                 "game_certificate",
                 self.game_certificate.as_ref().map(|it| &it.unknown),
             ),
+            ("door", self.door.as_ref().map(|door| &door.unknown)),
             (
                 "project",
                 self.project.as_ref().map(|project| &project.about.unknown),
@@ -935,6 +978,24 @@ mod tests {
         assert!(read().unwrap_err().to_string().contains("not in PEM"));
         fs::write(dir.path().join("a.der"), [0x30, 0x82, 0, 0]).unwrap();
         assert_eq!(read().unwrap().certificate, [0x30, 0x82, 0, 0]);
+    }
+
+    #[test]
+    fn a_door_needs_only_its_table() {
+        let read = |door: &str| {
+            let settings: Settings = toml::from_str(&format!("{MINIMAL}\n{door}")).unwrap();
+            settings.check().unwrap();
+            settings
+                .door()
+                .map(|(listen, game)| (listen.to_string(), game.to_string()))
+        };
+        assert_eq!(read(""), None);
+        let (listen, game) = read("[door]").unwrap();
+        assert_eq!(listen, "0.0.0.0:7446");
+        assert!(game.starts_with("127.0.0.1:"), "{game}");
+        let door = "[door]\nlisten = \"[::]:9\"\npublic_port = 10\ngame = \"192.0.2.7:11\"";
+        let expected = ("[::]:9".to_owned(), "192.0.2.7:11".to_owned());
+        assert_eq!(read(door), Some(expected));
     }
 
     #[test]
