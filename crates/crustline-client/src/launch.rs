@@ -88,6 +88,7 @@ pub async fn helper(
         game: announcement.game,
         name: announcement.name,
         nickname: nickname.map(Into::into),
+        language: None,
     };
     Ok(Helper::new(Visit {
         network: profile.network(),

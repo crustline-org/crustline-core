@@ -168,7 +168,7 @@ fn refusal(body: &Value) -> Error {
     let text = |field: &str| body[field].as_str().unwrap_or_default();
     let kind = match text("error") {
         "malformed" => Kind::Argument,
-        "no_access" | "missing_right" | "forbidden" => Kind::NoAccess,
+        "no_access" | "missing_right" | "forbidden" | "not_offered" => Kind::NoAccess,
         "token_invalid" | "unproven" | "refused" => Kind::Refused,
         "banned" => Kind::Banned,
         _ => Kind::Internal,

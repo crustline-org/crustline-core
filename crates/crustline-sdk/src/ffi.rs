@@ -305,6 +305,30 @@ pub unsafe extern "C" fn crust_client_prove(
     })
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crust_client_servers(
+    client: *const Client,
+    servers: *mut *mut c_char,
+) -> c_int {
+    guard(|| {
+        let out = unsafe { Out::new(servers) }?;
+        out.put_result(unsafe { object(client) }?.servers())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crust_client_choose(
+    client: *const Client,
+    server_id: *const c_char,
+    info: *mut *mut c_char,
+) -> c_int {
+    guard(|| {
+        let out = unsafe { Out::new(info) }?;
+        let (client, server_id) = unsafe { (object(client)?, text(server_id)?) };
+        out.put_result(client.choose(server_id))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

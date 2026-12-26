@@ -115,6 +115,21 @@ char *info;
 crust_client_info(client, &info);   /* {"name": ..., "addresses": [{"host": ..., "port": ...}]} */
 ```
 
+### A list of servers inside the game
+
+A launcher can let the game show its list, so that players change the server without leaving the game:
+
+```c
+char *servers, *info;
+crust_client_servers(client, &servers);          /* {"servers": [{"server_id": ..., "name": ..., "players": ..., "fit": "yes"}]} */
+crust_client_choose(client, server_id, &info);   /* the same as crust_client_info, for the new server */
+```
+
+- Close the connection to the old server, call `crust_client_choose`, then connect and sign in as before. Tokens and proofs are for the new server from that moment.
+- `CRUST_ERR_REFUSED` means that the player cannot join there, for example because of a ban or a game that does not fit. Nothing has changed then.
+- `CRUST_ERR_NO_ACCESS` means that the program that started the game has no list. `crustline launch` has none.
+- Take the language of your list from `language` in `crust_client_info`. It is what the player chose in the launcher. If it is `null`, follow the system.
+
 ## Sign in with a token (L1)
 
 ```mermaid
@@ -246,7 +261,6 @@ Background problems arrive as the event `problem`, once for each change.
 
 | Missing | Until then |
 |---|---|
-| A server browser inside the game | The client lists servers: `crustline servers --game org.example.game` |
 | Links to accounts of your game | Keep a table from `player` to your accounts |
 | Bindings for C#, Python and other languages | Call the C interface, or the [local API](local-api.md) |
 | Unix sockets and named pipes to `crustd` | It uses `127.0.0.1` with a token |

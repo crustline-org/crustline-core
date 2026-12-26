@@ -142,10 +142,11 @@ void crust_client_close(crust_client *client);
 /* About the server that the player has chosen, as JSON:
  *
  *   {"server_id": "...", "game": "org.example.game", "name": "My server",
- *    "nickname": "Alice",
+ *    "nickname": "Alice", "language": "en",
  *    "addresses": [{"transport": "udp", "host": "192.0.2.7", "port": 27015}]}
  *
- * The best address comes first. */
+ * The best address comes first. `language` is what the player reads, or null
+ * if the game should follow the system. */
 int crust_client_info(crust_client *client, char **info);
 
 /* Signs in and gets a token for crust_token_verify. It works once and for five
@@ -164,6 +165,26 @@ int crust_client_hello(crust_client *client, char **hello);
 int crust_client_prove(crust_client *client, const char *challenge,
                        const uint8_t *binding, size_t binding_length,
                        char **proof);
+
+/* For a list of servers inside the game. Only a launcher offers it: from
+ * another program both calls return CRUST_ERR_NO_ACCESS.
+ *
+ *   {"servers": [{"server_id": "...", "name": "My server", "players": 12,
+ *                 "max_players": 100, "languages": ["en"], "mode": "Roleplay",
+ *                 "fit": "yes", "reasons": [], "ban": null,
+ *                 "is_favourite": false, "is_current": true}]}
+ *
+ * `fit` is "yes", "no" or "unknown". `ban` is null or {"reason", "expires"}.
+ * Names and reasons are the word of the server: show them as plain text.
+ *
+ * crust_client_choose moves the player to another server of the list. Close
+ * the connection to the old server first. Afterwards crust_client_info, tokens
+ * and proofs are for the new server, and `info` is what crust_client_info
+ * returns. CRUST_ERR_REFUSED means that the player cannot join there, and
+ * nothing has changed. Both calls can take several seconds. */
+int crust_client_servers(crust_client *client, char **servers);
+int crust_client_choose(crust_client *client, const char *server_id,
+                        char **info);
 
 #ifdef __cplusplus
 }
