@@ -43,6 +43,18 @@ CREATE TABLE IF NOT EXISTS device_bans (
     PRIMARY KEY (ban, device)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS device_bans_by_device ON device_bans (device);
+-- Login keys of chips that passed the device check, by the name of the key.
+CREATE TABLE IF NOT EXISTS device_keys (
+    name      BLOB    PRIMARY KEY,
+    device    BLOB    NOT NULL,
+    login_key BLOB    NOT NULL,     -- public area of the key
+    enrolled  INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+-- What the node has to keep to itself.
+CREATE TABLE IF NOT EXISTS secrets (
+    name  TEXT PRIMARY KEY,
+    value BLOB NOT NULL
+) STRICT, WITHOUT ROWID;
 ";
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -236,6 +248,48 @@ impl Accounts {
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// The secret with which this server names computers. `fresh` becomes
+    /// the secret if there is none yet. Without it, the names in this store
+    /// mean nothing, and with another one, no computer is recognised.
+    pub fn device_salt(&mut self, fresh: [u8; 32]) -> Result<[u8; 32]> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO secrets (name, value) VALUES ('device_salt', ?1)",
+            [fresh],
+        )?;
+        let salt = self.0.query_row(
+            "SELECT value FROM secrets WHERE name = 'device_salt'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(salt)
+    }
+
+    /// Remembers the login key of a chip that passed the device check.
+    pub fn enroll_device(
+        &mut self,
+        name: &[u8],
+        device: &[u8; 32],
+        login_key: &[u8],
+        now: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO device_keys (name, device, login_key, enrolled)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![name, device, login_key, now],
+        )?;
+        Ok(())
+    }
+
+    /// The computer and the public area of an enrolled login key.
+    pub fn device_key(&self, name: &[u8]) -> Result<Option<([u8; 32], Vec<u8>)>> {
+        let key = self
+            .0
+            .prepare_cached("SELECT device, login_key FROM device_keys WHERE name = ?1")?
+            .query_row([name], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        Ok(key)
     }
 
     /// Lets one computer back in without ending the ban of the player: for
@@ -604,6 +658,24 @@ mod tests {
                 .is_some()
         );
         assert_eq!(accounts.active_device_ban(&LAPTOP, 5_500).unwrap(), None);
+    }
+
+    #[test]
+    fn the_secret_for_naming_computers_is_chosen_once() {
+        let mut accounts = Accounts::in_memory().unwrap();
+        assert_eq!(accounts.device_salt([1; 32]).unwrap(), [1; 32]);
+        assert_eq!(accounts.device_salt([2; 32]).unwrap(), [1; 32]);
+    }
+
+    #[test]
+    fn an_enrolled_login_key_is_found_by_its_name() {
+        let mut accounts = Accounts::in_memory().unwrap();
+        assert_eq!(accounts.device_key(b"name").unwrap(), None);
+        accounts
+            .enroll_device(b"name", &LAPTOP, b"public", 5)
+            .unwrap();
+        let found = accounts.device_key(b"name").unwrap();
+        assert_eq!(found, Some((LAPTOP, b"public".to_vec())));
     }
 
     #[test]
