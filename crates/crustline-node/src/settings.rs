@@ -18,6 +18,10 @@
 //! title = "Welcome"
 //! picture = "join.jpg"
 //!
+//! [game_certificate]
+//! file = "cert.der"
+//! name = "my-server"
+//!
 //! [hub]
 //! enabled = false
 //!
@@ -57,6 +61,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
+use crustline_core::join::GameCertificate;
 use crustline_core::picture::{Picture, Size};
 use crustline_core::profile::{Colour, JoinScreen};
 use crustline_core::project::Project;
@@ -120,6 +125,9 @@ pub struct Settings {
     /// How the server looks while a player waits to come in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<JoinSettings>,
+    /// For a game with an encrypted connection of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_certificate: Option<CertificateSettings>,
     /// For an owner with several servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectSettings>,
@@ -291,6 +299,46 @@ impl JoinSettings {
             background: self.background.as_deref().map(read_colour).transpose()?,
             accent: self.accent.as_deref().map(read_colour).transpose()?,
         })
+    }
+}
+
+/// By what the game of a player recognizes the game server. Players get it when
+/// they sign in, so they need no file from the owner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CertificateSettings {
+    /// In DER. A relative path starts at the settings.
+    pub file: PathBuf,
+    /// The name in the certificate.
+    pub name: String,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl CertificateSettings {
+    /// Reads the file. A relative path starts at `directory`.
+    pub fn read(&self, directory: &Path) -> Result<GameCertificate> {
+        let path = directory.join(&self.file);
+        let file = fs::File::open(&path)
+            .with_context(|| format!("cannot open the certificate {}", path.display()))?;
+        let mut certificate = Vec::new();
+        // Not more than needed to see that it is too large.
+        file.take(GameCertificate::MAX_CERTIFICATE as u64 + 1)
+            .read_to_end(&mut certificate)
+            .with_context(|| format!("cannot read the certificate {}", path.display()))?;
+        let read = GameCertificate {
+            certificate,
+            name: self.name.clone(),
+        };
+        ensure!(
+            read.is_plausible(),
+            "{} with the name {:?} cannot be the certificate of the game. It has to be in DER, \
+             not in PEM, with up to {} KiB",
+            path.display(),
+            self.name,
+            GameCertificate::MAX_CERTIFICATE / 1024
+        );
+        Ok(read)
     }
 }
 
@@ -626,6 +674,10 @@ impl Settings {
             ("about", Some(&self.about.unknown)),
             ("join", self.join.as_ref().map(|join| &join.unknown)),
             (
+                "game_certificate",
+                self.game_certificate.as_ref().map(|it| &it.unknown),
+            ),
+            (
                 "project",
                 self.project.as_ref().map(|project| &project.about.unknown),
             ),
@@ -869,6 +921,20 @@ mod tests {
             let error = read(mistake).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn the_certificate_of_the_game_has_to_be_in_der() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{MINIMAL}\n[game_certificate]\nfile = \"a.der\"\nname = \"a.b\"");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let settings = settings.game_certificate.unwrap();
+        let read = || settings.read(dir.path());
+        assert!(read().unwrap_err().to_string().contains("cannot open"));
+        fs::write(dir.path().join("a.der"), "-----BEGIN CERTIFICATE-----").unwrap();
+        assert!(read().unwrap_err().to_string().contains("not in PEM"));
+        fs::write(dir.path().join("a.der"), [0x30, 0x82, 0, 0]).unwrap();
+        assert_eq!(read().unwrap().certificate, [0x30, 0x82, 0, 0]);
     }
 
     #[test]

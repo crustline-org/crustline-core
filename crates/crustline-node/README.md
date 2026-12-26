@@ -95,6 +95,18 @@ accent = "#ff8000"                       # for what stands out, such as the prog
 
 All of it is optional. A server gives only a picture, texts and colours, never code or a layout. The program of the player always draws the step, the place in the queue, errors and the button to cancel. Without `[join]`, players see its usual screen.
 
+### The certificate of your game server
+
+Some games encrypt their own connection and accept only a server whose certificate they know. The node can hand it to players when they sign in, so you need not send anybody a file:
+
+```toml
+[game_certificate]
+file = "cert.der"   # in DER, not PEM. A relative path starts at the directory of crustd.toml
+name = "my-server"  # the name in the certificate
+```
+
+Give only the certificate, never its private key. The node reads the file again for each player, so a new certificate needs no restart.
+
 ### Several servers as one project
 
 An owner with several servers can show them as one project. One server leads it, and its settings have the name of the project and the ServerIDs of the others:

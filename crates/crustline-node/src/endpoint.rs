@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use crustline_core::cbor::{self, Value};
 use crustline_core::compat::Descriptor;
-use crustline_core::join::{Attempt, Place, game_channel};
+use crustline_core::join::{Attempt, GameCertificate, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
 use crustline_device::{KeyRole, PublicArea, verify_login_signature};
 use crustline_net::hub::HubAddress;
@@ -55,6 +55,7 @@ const MAX_LISTED: usize = 100;
 type Room = Vec<[u8; 32]>;
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 type HubSource = Box<dyn Fn() -> Vec<HubAddress> + Send + Sync>;
+type CertificateSource = Box<dyn Fn() -> Option<GameCertificate> + Send + Sync>;
 
 pub struct Endpoint {
     network: Network,
@@ -74,6 +75,7 @@ pub struct Endpoint {
     /// The built-in test room: players who signed in, with the latest last.
     room: Mutex<Room>,
     hubs: OnceLock<HubSource>,
+    game_certificate: OnceLock<CertificateSource>,
     /// Set if only computers with a hardware chip may come in.
     devices: OnceLock<DeviceCheck>,
 }
@@ -98,6 +100,7 @@ impl Endpoint {
             compat: Mutex::default(),
             room: Mutex::default(),
             hubs: OnceLock::new(),
+            game_certificate: OnceLock::new(),
             devices: OnceLock::new(),
         }))
     }
@@ -106,6 +109,15 @@ impl Endpoint {
     /// told about none.
     pub fn show_hubs(&self, source: impl Fn() -> Vec<HubAddress> + Send + Sync + 'static) {
         let _ = self.hubs.set(Box::new(source));
+    }
+
+    /// Where to get the certificate of the game server. It may change while the
+    /// node runs.
+    pub fn show_game_certificate(
+        &self,
+        source: impl Fn() -> Option<GameCertificate> + Send + Sync + 'static,
+    ) {
+        let _ = self.game_certificate.set(Box::new(source));
     }
 
     /// From now on, only computers that pass the device check come in. Cannot
@@ -121,6 +133,7 @@ impl Endpoint {
             .route("/crustline/v1/join/begin", post(begin))
             .route("/crustline/v1/join/finish", post(finish))
             .route("/crustline/v1/hubs", get(hubs))
+            .route("/crustline/v1/game-certificate", get(game_certificate))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .route(
                 "/crustline/v1/device/begin",
@@ -530,6 +543,15 @@ async fn hubs(State(endpoint): State<Arc<Endpoint>>) -> Response {
     let hubs = hubs.take(MAX_HUBS);
     let hubs = hubs.map(|hub| Value::Text(hub.to_full_text()));
     answer(&Value::Array(hubs.collect()))
+}
+
+/// Nothing in it is secret: the game server shows it to everybody.
+async fn game_certificate(State(endpoint): State<Arc<Endpoint>>) -> Response {
+    let source = endpoint.game_certificate.get();
+    match source.and_then(|source| source()) {
+        Some(certificate) => answer(&certificate.to_value()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn begin(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {

@@ -405,6 +405,7 @@ impl Node {
                     unknown: toml::Table::new(),
                 },
                 join: None,
+                game_certificate: None,
                 project: None,
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
@@ -539,6 +540,16 @@ impl Node {
         let directory = self.home.as_ref().map(Home::settings);
         let directory = directory.as_deref().and_then(Path::parent);
         let directory = directory.unwrap_or(Path::new(""));
+        if let Some(game) = settings.game_certificate.clone() {
+            // Without it, no player could come in, so the owner sees it now.
+            game.read(directory)?;
+            let directory = directory.to_owned();
+            endpoint.show_game_certificate(move || {
+                let read = game.read(&directory);
+                read.inspect_err(|error| eprintln!("players cannot come in: {error:#}"))
+                    .ok()
+            });
+        }
         let mut pictures = Vec::new();
         announcement.about.picture = {
             let path = settings.about.picture.as_deref();

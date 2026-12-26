@@ -158,6 +158,7 @@ pub fn choose_settings(
         sign_in_address: None,
         about: AboutSettings::default(),
         join: None,
+        game_certificate: None,
         project: None,
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
