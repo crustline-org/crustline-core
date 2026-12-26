@@ -9,6 +9,10 @@
 //! hubs = ["https://192.0.2.1:8443#<HubID>"]
 //! publish_to = 5
 //!
+//! [about]
+//! languages = ["en"]
+//! mode = "Roleplay"
+//!
 //! [hub]
 //! enabled = false
 //!
@@ -47,6 +51,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, ensure};
+use crustline_core::announcement::About;
 use crustline_net::hub::HubAddress;
 use crustline_relay::address::RelayAddress;
 use encoding_rs::Encoding;
@@ -100,6 +105,9 @@ pub struct Settings {
     /// How to ask the game for its name and players.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<QuerySettings>,
+    /// What helps people to choose the server.
+    #[serde(default, skip_serializing_if = "AboutSettings::is_empty")]
+    pub about: AboutSettings,
     #[serde(default)]
     pub hub: HubSettings,
     #[serde(default)]
@@ -138,6 +146,56 @@ pub struct QuerySettings {
     /// What this version does not know, see [`Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
+}
+
+/// What launchers show beside the name. All of it is optional.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AboutSettings {
+    /// Codes such as `en`, the main one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    /// How it is played, in a word or two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl AboutSettings {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn to_about(&self) -> About {
+        About {
+            languages: self.languages.clone(),
+            mode: self.mode.clone(),
+        }
+    }
+
+    /// Others would leave out what is not allowed, and the owner would wonder.
+    fn check(&self) -> Result<()> {
+        ensure!(
+            self.languages.len() <= About::MAX_LANGUAGES,
+            "[about] has more than {} languages",
+            About::MAX_LANGUAGES
+        );
+        for code in &self.languages {
+            ensure!(
+                About::is_language(code),
+                "[about] has the language {code:?}, but expected a code such as \"en\""
+            );
+        }
+        let length = self.mode.as_ref().map_or(0, |mode| mode.chars().count());
+        ensure!(
+            length <= About::MAX_MODE,
+            "the mode in [about] has {length} characters, but at most {} are allowed",
+            About::MAX_MODE
+        );
+        Ok(())
+    }
 }
 
 pub fn default_encoding() -> &'static Encoding {
@@ -274,6 +332,7 @@ impl Settings {
     /// What does not fit together. A server that should be hidden must not start
     /// if something would show its address.
     pub fn check(&self) -> Result<()> {
+        self.about.check()?;
         if self.visibility != Visibility::Protected {
             return Ok(());
         }
@@ -318,6 +377,7 @@ impl Settings {
         let mut names: Vec<_> = self.unknown.keys().cloned().collect();
         let tables = [
             ("query", self.query.as_ref().map(|query| &query.unknown)),
+            ("about", Some(&self.about.unknown)),
             ("hub", Some(&self.hub.unknown)),
             ("panel", Some(&self.panel.unknown)),
             ("local_api", Some(&self.local_api.unknown)),
@@ -506,6 +566,23 @@ mod tests {
             ),
         ] {
             let error = format!("{:#}", load(&mistake).unwrap_err());
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn mistakes_about_the_server_are_named() {
+        let check = |about: &str| {
+            let text = format!("{MINIMAL}\n[about]\n{about}");
+            toml::from_str::<Settings>(&text).unwrap().check()
+        };
+        assert!(check("languages = [\"en\", \"pl\"]\nmode = \"Гонки\"").is_ok());
+        let long = format!("mode = \"{}\"", "x".repeat(25));
+        for (mistake, expected) in [
+            ("languages = [\"English\"]", "\"English\""),
+            (long.as_str(), "25 characters"),
+        ] {
+            let error = check(mistake).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
     }

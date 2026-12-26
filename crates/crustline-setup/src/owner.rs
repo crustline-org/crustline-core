@@ -14,8 +14,8 @@ use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings, QuerySettings, Settings,
-    Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings,
+    QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::updates::{Mode, UpdateSettings, Window, WithPlayers};
 use crustline_relay::address::RelayAddress;
@@ -156,6 +156,7 @@ pub fn choose_settings(
         publish_to: PUBLISH_TO,
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
+        about: AboutSettings::default(),
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
         update: None,
