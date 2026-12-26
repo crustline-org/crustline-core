@@ -1,16 +1,14 @@
-//! Which Hubs the command line asks: those that the user names, and others that
-//! it finds or remembers.
+//! Which Hubs a program asks: those that the user names, and others that it
+//! finds or remembers.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::catalog::{Catalog, merge};
+use crate::finder::{Finder, Search};
+use crate::gather::{Answer, Outcome, Question, gather};
+use crate::hub::HubClient;
+use crate::hub_list::HubList;
 use anyhow::{Result, ensure};
-use clap::Args;
-use crustline_client::catalog::{Catalog, merge};
-use crustline_client::finder::{Finder, Search};
-use crustline_client::gather::{Answer, Outcome, Question, gather};
-use crustline_client::hub::HubClient;
-use crustline_client::hub_list::HubList;
 use crustline_core::record::Network;
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::AddressRange;
@@ -19,31 +17,30 @@ use crustline_net::system_clock;
 /// After this time, the Hubs that have not finished are no longer waited for.
 const PATIENCE: Duration = Duration::from_secs(4);
 
-#[derive(Args)]
-pub struct HubOptions {
-    /// Hub to ask, such as https://192.0.2.1:8443#HUBID. Repeat it for
-    /// several Hubs. Without the HubID, whoever answers is accepted. Not
-    /// needed once the list has Hubs.
-    #[arg(long = "hub", value_name = "ADDRESS")]
-    named: Vec<HubAddress>,
-    /// How many Hubs to ask. If fewer are named, others are found.
-    #[arg(long, value_name = "NUMBER", default_value_t = 3)]
-    ask: usize,
-    /// File with the Hubs that have answered before. Another file of this kind
-    /// can be used as well, one address per line.
-    #[arg(long = "hub-list", value_name = "FILE", default_value = "hubs.txt")]
-    list: PathBuf,
-    /// Local network in which servers and Hubs may be, such as 192.168.1.0/24.
-    /// Other addresses that are not public are refused, except those of --hub.
-    #[arg(long = "allow-network", value_name = "NETWORK")]
+/// Which Hubs to use.
+pub struct HubChoice {
+    /// Always asked.
+    pub named: Vec<HubAddress>,
+    /// How many to ask. If fewer are named, others are found.
+    pub wanted: usize,
+    /// Hubs that have answered before.
+    pub list: HubList,
+    /// Networks that are not public, but in which servers and Hubs may be.
     pub allowed: Vec<AddressRange>,
 }
+
+/// Hears what went wrong with single Hubs. The others make up for it, so it is
+/// not an error.
+pub type OnNote = fn(&str);
 
 pub struct Hubs {
     /// Those that are asked.
     asked: Vec<HubClient>,
     finder: Finder,
     wanted: usize,
+    network: Network,
+    allowed: Vec<AddressRange>,
+    on_note: OnNote,
 }
 
 pub struct Found {
@@ -55,24 +52,38 @@ pub struct Found {
 }
 
 impl Hubs {
-    pub fn new(options: HubOptions, network: Network) -> Result<Self> {
-        let list = HubList::open(&options.list)?;
-        let named = options.named.into_iter();
-        Ok(Self {
+    pub fn new(choice: HubChoice, network: Network, on_note: OnNote) -> Self {
+        let named = choice.named.into_iter();
+        Self {
             asked: named.map(|hub| HubClient::new(hub, network)).collect(),
-            finder: Finder::new(network, options.allowed, list),
-            wanted: options.ask,
-        })
+            finder: Finder::new(network, choice.allowed.clone(), choice.list),
+            wanted: choice.wanted,
+            network,
+            allowed: choice.allowed,
+            on_note,
+        }
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn allowed(&self) -> &[AddressRange] {
+        &self.allowed
+    }
+
+    pub(crate) fn note(&self, text: &str) {
+        (self.on_note)(text);
     }
 
     /// Asks all Hubs at once. One that fails does not affect the others. If all
     /// of them fail, others are looked for.
-    pub async fn ask(&mut self, network: Network, question: &Question) -> Result<Found> {
+    pub async fn ask(&mut self, question: &Question) -> Result<Found> {
         self.find(question, self.wanted.saturating_sub(self.asked.len()))
             .await?;
         ensure!(
             !self.asked.is_empty(),
-            "no Hub is known or answers; name one with --hub"
+            "no Hub is known or answers; name another one"
         );
         let mut answers = self.gather(0, question).await;
         if !is_any_useful(&answers) {
@@ -82,10 +93,10 @@ impl Hubs {
         }
         ensure!(is_any_useful(&answers), "no Hub could be read");
         let entries: Vec<_> = answers.into_iter().map(|answer| answer.entries).collect();
-        let mut catalog = merge(network, &entries, system_clock());
+        let mut catalog = merge(self.network, &entries, system_clock());
         for (hub, code) in &catalog.refused {
             let address = self.asked[*hub].address();
-            eprintln!("{address}: refused an announcement: {code}");
+            self.note(&format!("{address}: refused an announcement: {code}"));
         }
         if let Question::Server(id) = question {
             // A Hub may answer with other servers than the one asked for.
@@ -122,9 +133,9 @@ impl Hubs {
             let address = hub.address();
             match &answer.outcome {
                 Outcome::Complete => {}
-                Outcome::Failed(error) => eprintln!("{address}: {error:#}"),
+                Outcome::Failed(error) => self.note(&format!("{address}: {error:#}")),
                 Outcome::Unfinished => {
-                    eprintln!("{address}: too slow, some servers may be missing");
+                    self.note(&format!("{address}: too slow, some servers may be missing"));
                 }
             }
         }
@@ -133,13 +144,13 @@ impl Hubs {
 
     /// Prepares for the day when the Hubs of today are gone. Comes last,
     /// because the user already has what they asked for.
-    pub async fn remember(mut self, hints: Vec<HubAddress>) {
+    pub async fn remember(&mut self, hints: Vec<HubAddress>) {
         let mut result = self.finder.remember(&self.asked);
         if result.is_ok() && self.finder.knows_few() {
             result = self.finder.learn(&self.asked, hints).await;
         }
         if let Err(error) = result {
-            eprintln!("cannot remember the Hubs: {error:#}");
+            self.note(&format!("cannot remember the Hubs: {error:#}"));
         }
     }
 }

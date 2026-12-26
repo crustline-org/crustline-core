@@ -1,9 +1,9 @@
 # Crustline client
 
-Asks several Hubs for servers, verifies every record, merges the results and signs the player in. The library is also what the [node](../crustline-node/README.md) uses to publish.
+Asks several Hubs for servers, verifies every record, merges the results and signs the player in. The library is also what the [node](../crustline-node/README.md) uses to publish and what the [launcher](https://github.com/crustline-org/crustline-launcher) is built on.
 
 > [!WARNING]
-> This is an experiment. It stores the secret of the player without a password.
+> This is an experiment. The program stores the secret of the player without a password. A program that uses the library can [encrypt it](src/profile.rs) with `Profile::create_protected`.
 
 ```sh
 crustline servers --network 0011223344556677 --hub 'https://127.0.0.1:8443#<HubID>' --hub 'https://127.0.0.1:8444#<HubID>'

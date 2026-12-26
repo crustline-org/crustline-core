@@ -4,12 +4,13 @@
 //! other end is proven afterwards, by a signature over the key of the
 //! certificate. That proof is up to the caller.
 
+use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use crustline_core::cbor::{self, Value};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
@@ -174,15 +175,27 @@ impl Connection {
             .await
             .map_err(|error| anyhow::anyhow!("cannot read the answer: {error}"))?
             .to_bytes();
-        ensure!(
-            status != StatusCode::FORBIDDEN,
-            "the other side refused: {}",
-            String::from_utf8_lossy(&body).escape_debug()
-        );
+        if status == StatusCode::FORBIDDEN {
+            let reason = String::from_utf8_lossy(&body).escape_debug().to_string();
+            bail!(Refused(reason));
+        }
         ensure!(status.is_success(), "the other side answered {status}");
         cbor::decode(&body).ok().context("the answer is malformed")
     }
 }
+
+/// The other side understood the request and does not want it. The text is from
+/// the other side, without characters that could harm a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the other side refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 impl Drop for Connection {
     fn drop(&mut self) {
