@@ -20,6 +20,8 @@ use crate::{Code, DELTA_MS};
 pub const D_MAX: u64 = 400 * 86_400;
 /// The largest number of slots this implementation keeps for one identity.
 pub const MAX_SLOTS: usize = 16;
+/// The slot of the working key of a node or a Hub.
+pub const NODE_SLOT: &str = "node";
 /// The capability needed to sign every record other than `id.*`.
 pub const ANNOUNCE: &str = "announce";
 /// Permits proving that a network connection ends at the subject.

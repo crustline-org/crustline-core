@@ -20,10 +20,13 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::Code;
 use crate::cbor::{self, Value};
+use crate::identity::{ENDPOINT, NODE_SLOT};
 use crate::phrase::Entropy;
 use crate::record::{Network, SubjectId};
 use crate::signature;
+use crate::verifier::Verifier;
 
 const NODE_LABEL: &[u8] = b"crustline/v1/endpoint\0";
 const PLAYER_LABEL: &[u8] = b"crustline/v1/join\0";
@@ -139,8 +142,8 @@ impl GameCertificate {
     /// Whether the sizes and the signs are possible. The rest is up to the game.
     pub fn is_plausible(&self) -> bool {
         let is_sign = |c: u8| c.is_ascii_alphanumeric() || b".-_:".contains(&c);
-        // A sequence with a length of two bytes, as every certificate is.
-        self.certificate.starts_with(&[0x30, 0x82])
+        // A sequence that is longer than 127 bytes, as every certificate is.
+        matches!(self.certificate[..], [0x30, 0x81 | 0x82, ..])
             && self.certificate.len() <= Self::MAX_CERTIFICATE
             && (1..=Self::MAX_NAME).contains(&self.name.len())
             && self.name.bytes().all(is_sign)
@@ -172,6 +175,28 @@ impl GameCertificate {
         };
         read.is_plausible().then_some(read)
     }
+}
+
+/// Finds the key with which a server has to sign an attempt, from the identity
+/// records that it has `shown`. A dispute or a newer key among the records
+/// `known` before makes the records of the server invalid.
+pub fn server_key(
+    network: Network,
+    server: SubjectId,
+    known: &[Vec<u8>],
+    shown: &[Vec<u8>],
+    now: u64,
+) -> Result<[u8; 32], Code> {
+    let mut verifier = Verifier::new(network);
+    for wire in known {
+        // Records known before may have expired since.
+        let _ = verifier.process(wire, now);
+    }
+    for wire in shown {
+        verifier.process(wire, now)?;
+    }
+    let identity = verifier.identity(server).ok_or(Code::BadChain)?;
+    identity.working_key(NODE_SLOT, ENDPOINT, now).copied()
 }
 
 /// Derives the key of a player for one server. Servers cannot tell that two

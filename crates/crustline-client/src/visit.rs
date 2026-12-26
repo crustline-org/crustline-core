@@ -90,7 +90,7 @@ async fn sign_in(
         &target,
         &endpoints,
         hubs.allowed(),
-        profile.secret(),
+        profile.player()?.as_ref(),
         system_clock(),
         nickname,
         chip.as_ref().map(|chip| chip as &dyn Chip),

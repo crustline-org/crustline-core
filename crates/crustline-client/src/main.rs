@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
+use crustline_chip::keeper::{Keeper, Player as _};
 use crustline_client::catalog::Server;
 use crustline_client::gather::Question;
 use crustline_client::hub_list::HubList;
@@ -49,6 +50,16 @@ enum Command {
         player: PlayerFile,
         #[command(flatten)]
         network: NetworkOption,
+        /// Leave the secret to the keeper, the service of this computer. If it
+        /// has a player already, that one is used.
+        #[arg(long)]
+        keeper: bool,
+    },
+    /// Leave the secret to the keeper, the service of this computer, and
+    /// remove it from the file. Enter the 24 words there first.
+    MovePlayer {
+        #[command(flatten)]
+        player: PlayerFile,
     },
     /// Bring a player to this computer. Reads the recovery phrase from the
     /// standard input. Servers recognize the player.
@@ -195,8 +206,23 @@ async fn main() -> Result<ExitCode> {
             hubs,
             server,
         } => (network.id, hubs, Question::Visit(server)),
-        Command::CreatePlayer { player, network } => {
-            create_player(&player.path, network.id)?;
+        Command::CreatePlayer {
+            player,
+            network,
+            keeper,
+        } => {
+            if keeper {
+                create_player_in_keeper(&player.path, network.id)?;
+            } else {
+                create_player(&player.path, network.id)?;
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::MovePlayer { player } => {
+            let mut profile = Profile::open(&player.path)?;
+            let keeper = Keeper::of_this_computer(profile.network())?;
+            profile.move_to(&keeper)?;
+            println!("The keeper signs in from now on. The secret is no longer in the file.");
             return Ok(ExitCode::SUCCESS);
         }
         Command::RestorePlayer { player, network } => {
@@ -293,6 +319,32 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     );
     println!("the same secret without a password, so keep both private.");
     println!("On another computer, `crustline restore-player` asks for the phrase.");
+    Ok(())
+}
+
+fn create_player_in_keeper(path: &Path, network: Network) -> Result<()> {
+    ensure!(
+        !path.exists(),
+        "{} already contains a player",
+        path.display()
+    );
+    let keeper = Keeper::of_this_computer(network)?;
+    // The key for any server shows whether there is a player.
+    let is_new = keeper.key(SubjectId([0; 32])).is_err();
+    if is_new {
+        keeper.create()?;
+    }
+    Profile::create_in_keeper(path, network)?;
+    if is_new {
+        println!("The keeper has made a player. Write down the 24 words, which are the only");
+        println!("way to another computer. In a window opened with \"Run as administrator\":");
+        println!(
+            "\n  crustline-chip.exe player show --network {}\n",
+            hex::encode(network.0)
+        );
+    } else {
+        println!("The player whom the keeper has already is used.");
+    }
     Ok(())
 }
 

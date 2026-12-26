@@ -14,6 +14,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Hide a server behind a relay](../crates/crustline-relay/README.md) | How players reach a server whose address they do not learn, and what a relay cannot do |
 | [Connect your game](sdk.md) | How a game or an engine uses the library with its C interface |
 | [Device check and bans by device](device-check.md) | How a ban follows the computer and not only the key, what that costs, and what is built |
+| [The keeper](player-keeper.md) | How the secret of a player stays out of reach of launchers, what that cannot prevent, and what is built |
 | [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
 | [Crustline for open.mp](../adapters/open-mp/README.md) | How players enter an open.mp server with their identity |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |

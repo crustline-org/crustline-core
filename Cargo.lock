@@ -522,14 +522,18 @@ name = "crustline-chip"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "crustline-core",
  "crustline-device",
+ "ed25519-dalek",
  "getrandom 0.4.4",
+ "hex",
  "rsa",
  "sha2 0.11.3",
  "tempfile",
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -660,6 +664,7 @@ dependencies = [
  "axum",
  "clap",
  "crust-updater",
+ "crustline-chip",
  "crustline-client",
  "crustline-core",
  "crustline-device",
