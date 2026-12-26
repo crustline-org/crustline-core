@@ -1,5 +1,6 @@
 //! Players who enter an unchanged game server through the door of its node.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,8 +46,14 @@ impl Game {
 
 async fn receive(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     let mut buffer = vec![0; 1 << 16];
-    let (length, from) = socket.recv_from(&mut buffer).await.unwrap();
-    (buffer[..length].into(), from)
+    loop {
+        match socket.recv_from(&mut buffer).await {
+            Ok((length, from)) => return (buffer[..length].into(), from),
+            // Windows reports here that an earlier packet has found nobody.
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
 }
 
 struct Node {
