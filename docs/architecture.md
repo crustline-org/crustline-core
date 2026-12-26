@@ -76,7 +76,7 @@ Crustline does not carry or change game traffic in the Public and Private modes.
 | **Engine adapter** | Reporting game state to the node and passing the sign-in result to the game | Identity keys, which it never receives |
 | **Client library** | Discovery, verification, compatibility checks, sign-in | The launcher's interface |
 | **Launcher or sign-in helper** | The player's keys, kept out of the game process | Decisions of the game server |
-| **Updater** | Verifying, downloading, installing and rolling back releases | Deciding to update, which is up to the operator |
+| **Updater** | Verifying, downloading, installing and rolling back releases | Deciding on regular updates, which is up to the operator |
 
 Mirrors, attesters, relays and server lists are optional services that anyone may run. The network does not depend on any one of them.
 
@@ -223,7 +223,8 @@ Updates follow [The Update Framework](https://theupdateframework.io/) (TUF), whi
 |---|---|
 | **Several signatures** | A stable release needs signatures from more than one team member. One developer cannot release alone. |
 | **Any source** | Hubs and mirrors can carry releases but cannot alter them unnoticed. |
-| **Owner's decision** | The operator chooses the channel, the policy and whose signatures to trust. The project has no channel for commanding a node. |
+| **Regular updates are optional** | The operator chooses the channel, whose signatures to trust, and when regular releases are installed. |
+| **Important updates are not** | The official implementation installs critical releases within a day and mandatory ones within a week. The owner cannot turn this off. |
 | **Safe failure** | A failed installation must leave the node working on either the old or the new version. |
 | **No forced shutdown** | Expired or unavailable updates do not stop an installed node. |
 
@@ -239,7 +240,7 @@ Some limits follow from the problem and cannot be designed away:
 - If the recovery phrase and every copy of the keys are lost, the identity is lost.
 - Player counts are reported by servers themselves and cannot be proven without tracking players.
 - A banned player who returns with a new key, a new external account and a new address cannot be recognized.
-- Automatic updates let the group that signs releases run code on nodes that enabled them.
+- Important updates let the group that signs releases run code on every node of the official implementation, and so could a thief of enough signing keys. More signatures are needed for them, and nodes in Docker or in Protected mode do not take part.
 - Protected mode hides an address from players and Hubs. It does not provide anonymity and does not guarantee protection from denial-of-service attacks.
 - If the original team stops working, there will be no new official releases. Installed nodes are designed to keep running.
 

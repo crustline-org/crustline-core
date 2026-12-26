@@ -94,6 +94,13 @@ Revision 2.1 is kept unchanged in the file `ARCHITECTURE_PLAN.rev2.1.md`. The ta
 | PoC | E1–E10, 4–6 weeks | Checks K-1…K-4, K-5a, K-6…K-8 added, 5–7 weeks. K-5 moved out |
 | Language | A decision of the plan | Decided by the project owner: Rust |
 
+## E.6 After revision 2.2
+
+| Area | Revision 2.2 | Now |
+|---|---|---|
+| MANDATORY and CRITICAL releases | The owner chooses `auto`, `window` or `notify` | Installed without asking the owner, within 7 days and 24 hours ([0.9](00-revision-summary.md#09-decision-on-important-updates)) |
+| Modes `auto-security` and `off` | Part of the policy | Removed, because important releases are always installed |
+
 ---
 
 Previous: [Appendix D. A separate line of work: migrating an existing Hub](appendix-d-migration.md) · [Plan index](README.md)

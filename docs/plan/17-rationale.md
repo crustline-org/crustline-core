@@ -84,7 +84,7 @@ The second audit requires a MANDATORY type and at the same time requires that un
 
 A strict reading of "mandatory" would mean that a node without the update stops working after some date. Then anyone who can prevent a node from getting the update (a network block, a failure of mirrors, a malicious Hub, an error in the release itself) stops someone else's server. That is precisely remote shutdown, only by the hands of a third party.
 
-Decision: being mandatory is expressed in what the official implementation does by itself and what it tells people, not in stopping ([9.6](09-updates.md#96-channels-thresholds-and-release-types)). The force of the requirement stays with the team in its only legitimate form: ending support for old versions and changing the major protocol version under the general N and N−1 rule.
+Decision: being mandatory is expressed in what the official implementation does by itself, since [0.9](00-revision-summary.md#09-decision-on-important-updates) without asking the owner, and what it tells people, not in stopping ([9.6](09-updates.md#96-channels-thresholds-and-release-types)). The force of the requirement stays with the team in its only legitimate form: ending support for old versions and changing the major protocol version under the general N and N−1 rule.
 
 **10. The exclusive right to release and an open license (revision 2.1).**
 

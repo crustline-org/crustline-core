@@ -472,7 +472,7 @@ async fn the_owner_sees_new_versions_and_chooses_when_to_install_them() {
     install(&node.home, "1.2.3");
     let report = json!({
         "checked": "2027-01-01T12:00:00Z",
-        "available": { "version": "1.3.0", "kind": "critical", "wait": { "for": "owner" } },
+        "available": { "version": "1.3.0", "kind": "critical", "wait": { "for": "players" } },
     });
     fs::write(node.home.update_report(), report.to_string()).unwrap();
     assert!(titles(&read().await).contains(&json!("Updates")));
@@ -488,15 +488,13 @@ async fn the_owner_sees_new_versions_and_chooses_when_to_install_them() {
         status(request.bearer_auth(&session).body(body.to_string()))
     };
     let choice = json!({
-        "mode": "auto-security",
+        "mode": "manual",
         "delay_days": 3,
         "window": "23:00-04:30",
         "with_players": "below:5",
-        "mandatory": "window",
-        "critical": "auto",
     });
     for (name, value) in [
-        ("critical", Value::Null),
+        ("mode", json!("never")),
         ("window", json!("at night")),
         ("with_players", json!("below:0")),
     ] {

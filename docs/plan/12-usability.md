@@ -19,7 +19,7 @@ The documentation always shows the safe variant as well: download, compare the R
 3. It determines the external address. It asks whether to allow automatic port forwarding.
 4. It connects an adapter: a choice from those installed. It fills in the compatibility descriptor.
 5. In Public mode: Hubs check reachability and report the result in plain text.
-6. It asks for the update policy. By default: stable channel, delay, never while players are present. The owner chooses the policy for mandatory and critical updates explicitly; there is no default value ([9.7](09-updates.md#97-operator-policy)).
+6. It asks for the update policy. By default: stable channel, delay, never while players are present. It says that mandatory and critical updates are installed without asking ([9.7](09-updates.md#97-operator-policy)).
 7. It produces an invitation and a QR code.
 
 No accounts, email or websites are needed. The identity is created locally.

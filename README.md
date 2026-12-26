@@ -79,7 +79,7 @@ A Hub cannot change your server's name or address, because your node signs them.
 
 ### 5. An update breaks everything
 
-You choose when updates are installed: by themselves at night, only urgent ones, or only by you. A new version is on trial for 10 minutes. If players cannot sign in, the version before returns by itself in about two minutes. Your game server keeps running all the time.
+You choose whether regular updates are installed at night or only by you. Important ones, which close a security hole or keep servers compatible, [are always installed](docs/installation.md#updates), at most a day or a week later. They need more signatures. A new version is on trial for 10 minutes. If players cannot sign in, the version before returns by itself in about two minutes. Your game server keeps running all the time.
 
 **Check it:** [`check.py`](packaging/tests/check.py) publishes a broken version, an interrupted one and a working one, on Linux and Windows
 
