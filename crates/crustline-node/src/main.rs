@@ -20,6 +20,7 @@ use crustline_net::outgoing::AddressRange;
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::adapters::{self, Adapters, Right};
+use crustline_node::device::{DeviceCheck, read_roots};
 use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
@@ -32,8 +33,8 @@ use crustline_node::protected::{Protected, find_game};
 use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    AboutSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings,
-    QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
+    PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use crustline_relay::address::RelayAddress;
@@ -399,6 +400,7 @@ impl Node {
                     listen: options.local_api,
                     unknown: toml::Table::new(),
                 },
+                devices: DeviceSettings::default(),
                 unknown: toml::Table::new(),
             },
             home: None,
@@ -457,6 +459,15 @@ impl Node {
         let accounts = Accounts::open(&self.accounts)?;
         let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
         settings.check()?;
+        if let (DeviceCheckKind::Tpm2, Some(roots)) =
+            (settings.devices.check, &settings.devices.roots)
+        {
+            let roots = read_roots(roots)?;
+            let fresh = crustline_net::random()?;
+            let salt = endpoint.with_accounts(|accounts| accounts.device_salt(fresh))?;
+            endpoint.check_devices(DeviceCheck::new(roots, salt));
+            println!("only computers with a hardware TPM 2.0 chip may sign in");
+        }
         let listen = settings.sign_in_listen();
         let listener = TcpListener::bind(listen)
             .await

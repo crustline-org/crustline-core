@@ -28,6 +28,21 @@ pub struct EndorsementKey {
     key: PublicKey,
 }
 
+/// Names a chip for one server: `HMAC-SHA-256(salt, endorsement key)`.
+///
+/// The salt is a secret of the server. Two servers that keep only this value
+/// cannot tell that they have seen the same computer, and the value does not
+/// reveal the endorsement key.
+#[must_use]
+pub fn device_id(salt: &[u8; 32], endorsement_key: &EndorsementKey) -> [u8; 32] {
+    use rsa::traits::PublicKeyParts as _;
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(salt).expect("HMAC accepts keys of any length");
+    mac.update(b"crustline/v1/device\0");
+    mac.update(&endorsement_key.key.n().to_be_bytes());
+    mac.finalize().into_bytes().into()
+}
+
 impl EndorsementKey {
     /// Builds the key from its big-endian modulus and its public exponent.
     ///

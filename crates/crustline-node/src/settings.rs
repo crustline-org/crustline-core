@@ -47,7 +47,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, ensure};
@@ -114,6 +114,8 @@ pub struct Settings {
     pub panel: PanelSettings,
     #[serde(default)]
     pub local_api: LocalApiSettings,
+    #[serde(default, skip_serializing_if = "DeviceSettings::is_default")]
+    pub devices: DeviceSettings,
     /// Not there until the owner has chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateSettings>,
@@ -254,6 +256,41 @@ impl Default for HubSettings {
     }
 }
 
+/// Which computers players may come from.
+///
+/// With `check = "tpm2"` only computers with a hardware TPM 2.0 chip come in,
+/// and a ban reaches the computer and not only the key of the player. The
+/// check is off until the owner turns it on: the program for players cannot
+/// answer it yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceSettings {
+    pub check: DeviceCheckKind,
+    /// A directory with the root certificates (`*.der`) of the chip
+    /// manufacturers that the owner trusts. Needed for the check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roots: Option<PathBuf>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl DeviceSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceCheckKind {
+    /// Every computer comes in.
+    #[default]
+    Off,
+    /// Only computers with a hardware TPM 2.0 chip.
+    Tpm2,
+}
+
 /// The web page for the owner.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -333,6 +370,11 @@ impl Settings {
     /// if something would show its address.
     pub fn check(&self) -> Result<()> {
         self.about.check()?;
+        ensure!(
+            self.devices.check == DeviceCheckKind::Off || self.devices.roots.is_some(),
+            "the device check needs `roots` in [devices]: without the root certificates of chip \
+             manufacturers, no computer could pass it"
+        );
         if self.visibility != Visibility::Protected {
             return Ok(());
         }
@@ -585,6 +627,30 @@ mod tests {
             let error = check(mistake).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn the_device_check_is_off_until_the_owner_turns_it_on() {
+        let settings: Settings = toml::from_str(MINIMAL).unwrap();
+        assert_eq!(settings.devices.check, DeviceCheckKind::Off);
+        assert!(settings.check().is_ok());
+        // Nothing about devices is written to a file that never mentioned them.
+        assert!(!toml::to_string(&settings).unwrap().contains("devices"));
+
+        let text = format!("{MINIMAL}\n[devices]\ncheck = \"tpm2\"\n");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let error = settings.check().unwrap_err().to_string();
+        assert!(error.contains("needs `roots`"), "{error}");
+
+        let text = format!("{text}roots = \"tpm-roots\"\n");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        assert!(settings.check().is_ok());
+        assert_eq!(
+            settings.devices.roots.as_deref(),
+            Some(Path::new("tpm-roots"))
+        );
+        let saved: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(saved, settings);
     }
 
     #[test]

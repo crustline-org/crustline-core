@@ -367,11 +367,13 @@ async fn finish_auth(
         player: parse("player", &proof.player)?,
         signature: parse("signature", &proof.signature)?,
         nickname: proof.nickname,
+        // The game does not pass on what the chip signed yet.
+        device: None,
     };
     let task = move || shared.api.endpoint.finish_in_game(&proof);
     match blocking(task).await? {
         Ok(visitor) => Ok(Json(visitor.into())),
-        Err(Refused::Unproven(reason)) => Err(Failure::Unproven(reason)),
+        Err(Refused::Unproven(reason) | Refused::Device(reason)) => Err(Failure::Unproven(reason)),
         Err(Refused::Banned(ban)) => Err(Failure::Banned((&ban).into())),
         Err(Refused::Internal(error)) => Err(Failure::Internal(error)),
     }
