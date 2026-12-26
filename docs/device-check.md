@@ -105,7 +105,8 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | Accepting only keys the chip created and will not export | Built |
 | Step 2, the certificate chain up to a manufacturer root | Built. Tested with certificates of a made-up manufacturer, including a software chip that signs its own certificate. Revocation is not checked |
 | The list of manufacturer roots a node trusts | Not built. The check takes the roots from its caller |
-| The client's half and the Windows service | Not built. Until then no real player can pass the check |
+| The client's half | The library enrolls the computer and signs in with the chip, through an interface that a chip has to fill. Tested end to end against a node with the software stand-in. No implementation for a real chip yet, so no real player can pass the check |
+| The Windows service that reaches the real chip | Not built |
 | Use of the check in the node at sign-in, the owner's setting | Built: enrollment, the chip's signature at sign-in, bans that follow the computer. Off unless the owner turns it on. Sign-in through the game's own connection does not carry the chip's signature yet |
 | Bans by device | Built in the node. The panel does not show computers yet, and the two terms are not settings yet |
 | Ban records in a Hub | Not built |
