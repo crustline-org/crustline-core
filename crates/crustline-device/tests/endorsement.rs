@@ -124,3 +124,10 @@ fn something_that_is_not_a_certificate_is_not_a_root() {
         Some(Error::BadRoot)
     );
 }
+
+#[test]
+fn a_tool_can_read_the_key_without_trusting_the_certificate() {
+    let certificate = include_bytes!("vectors/certificates/software.der");
+    crustline_device::unverified_endorsement_key(certificate).unwrap();
+    assert!(crustline_device::unverified_endorsement_key(b"not a certificate").is_err());
+}

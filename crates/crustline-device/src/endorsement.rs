@@ -96,6 +96,24 @@ pub fn verify_endorsement_certificate(
     EndorsementKey::from_rsa(modulus, exponent)
 }
 
+/// The key that a certificate names, without any check of who made the
+/// certificate.
+///
+/// For tools that try a chip. A server has to use
+/// [`verify_endorsement_certificate`]: anybody can write a certificate.
+///
+/// # Errors
+///
+/// [`Error::UntrustedChip`] when it is not a certificate, and
+/// [`Error::BadEndorsementKey`] when the key in it is not RSA 2048.
+pub fn unverified_endorsement_key(certificate: &[u8]) -> Result<EndorsementKey, Error> {
+    let certificate = CertificateDer::from(certificate);
+    let end_entity = EndEntityCert::try_from(&certificate).map_err(|_| Error::UntrustedChip)?;
+    let spki = end_entity.subject_public_key_info();
+    let (modulus, exponent) = rsa_public_key(spki.as_ref()).ok_or(Error::BadEndorsementKey)?;
+    EndorsementKey::from_rsa(modulus, exponent)
+}
+
 /// `id-ce-extKeyUsage`, 2.5.29.37.
 const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x25];
 

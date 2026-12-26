@@ -5,9 +5,10 @@
 //! signs in, and says how long each step takes. The service for the device
 //! check has to run. The keys that it makes in the chip are thrown away.
 //!
-//! No list of manufacturers is consulted: a certificate that Windows has
-//! for the chip is taken as the root. So this shows that the chip and
-//! this code understand each other, not that a server would trust the chip.
+//! No list of manufacturers is consulted. The program only notes whether the
+//! certificate of the chip follows from another one that Windows has for it.
+//! So this shows that the chip and this code understand each other, not that
+//! a server would trust the chip.
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -15,8 +16,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use crustline_chip::Chip;
 use crustline_device::{
-    KeyRole, ManufacturerRoots, PublicArea, make_credential, verify_certification,
-    verify_endorsement_certificate, verify_login_signature,
+    KeyRole, ManufacturerRoots, PublicArea, make_credential, unverified_endorsement_key,
+    verify_certification, verify_endorsement_certificate, verify_login_signature,
 };
 use getrandom::SysRng;
 
@@ -50,21 +51,22 @@ fn trial() -> Result<()> {
     let certificates = step("read its certificates", || chip.certificates())?;
     println!("       {} in all", certificates.len());
     let (of_key, others) = certificates.split_first().context("there is none")?;
-    ensure!(
-        !others.is_empty(),
-        "Windows has only the certificate of the chip, and none of its manufacturer"
-    );
     let now = std::time::UNIX_EPOCH.elapsed()?.as_secs();
-    let endorsement = step("follow them to one of its manufacturer", || {
-        // Windows does not say which one is the highest. Any will do.
-        let chains = (0..others.len()).map(|highest| {
-            let roots = ManufacturerRoots::from_der([others[highest].as_slice()])?;
-            let between: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
-            verify_endorsement_certificate(&roots, of_key, &between, now)
-        });
-        let mut chains: Vec<_> = chains.collect();
-        let holds = chains.iter().position(Result::is_ok).unwrap_or(0);
-        Ok(chains.swap_remove(holds)?)
+    // Windows does not say which one is the highest. Any will do.
+    let follows = (0..others.len()).any(|highest| {
+        let between: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
+        ManufacturerRoots::from_der([others[highest].as_slice()])
+            .and_then(|roots| verify_endorsement_certificate(&roots, of_key, &between, now))
+            .is_ok()
+    });
+    if follows {
+        println!("       the first one follows from another one");
+    } else {
+        // The rest of the trial does not depend on it.
+        println!("       NOTE: the first one does not follow from any other one");
+    }
+    let endorsement = step("read the key in the first one", || {
+        Ok(unverified_endorsement_key(of_key)?)
     })?;
 
     let attestation = step("make the attestation key, or load it", || {
