@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use crust_mirror::Mirror;
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::failure::LastFailure;
 use crustline_net::hub::HubConnector;
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinSet};
@@ -80,13 +81,22 @@ async fn read_regularly(context: Context, peer: Arc<HttpPeer>, patience: Option<
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut is_same_network = false;
     let mut failures = 0;
+    let mut last_failure = LastFailure::default();
     let mut told = Introduction::default();
     loop {
         interval.tick().await;
         match read(&context, &peer, &mut is_same_network).await {
-            Ok(()) => failures = 0,
+            Ok(()) => {
+                failures = 0;
+                if last_failure.end() {
+                    println!("synchronizing with {} again", peer.address());
+                }
+            }
             Err(error) => {
-                eprintln!("cannot synchronize with {}: {error:#}", peer.address());
+                let failure = format!("{error:#}");
+                if last_failure.is_news(&failure) {
+                    eprintln!("cannot synchronize with {}: {failure}", peer.address());
+                }
                 failures += 1;
                 if patience.is_some_and(|patience| failures >= patience) {
                     return;
