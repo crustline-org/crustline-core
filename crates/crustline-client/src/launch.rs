@@ -78,6 +78,19 @@ pub async fn helper(
     allowed: &[AddressRange],
     nickname: Option<&str>,
 ) -> Result<Helper> {
+    let visit = game_visit(profile, server, allowed, nickname, None).await?;
+    Ok(Helper::new(visit))
+}
+
+/// What a helper needs to answer a game for the server, which the player has
+/// visited. `language` is what the player reads, if the program knows it.
+pub async fn game_visit(
+    profile: &Profile,
+    server: SubjectId,
+    allowed: &[AddressRange],
+    nickname: Option<&str>,
+    language: Option<&str>,
+) -> Result<Visit> {
     let saved = profile.server(server).context("the server is not saved")?;
     let announcement: Announcement = saved
         .announcement()
@@ -88,9 +101,9 @@ pub async fn helper(
         game: announcement.game,
         name: announcement.name,
         nickname: nickname.map(Into::into),
-        language: None,
+        language: language.map(Into::into),
     };
-    Ok(Helper::new(Visit {
+    Ok(Visit {
         network: profile.network(),
         server,
         identity: saved.identity.clone(),
@@ -99,7 +112,7 @@ pub async fn helper(
         secret: Entropy::new(*profile.secret().as_bytes()),
         nickname: nickname.map(Into::into),
         about,
-    }))
+    })
 }
 
 /// Runs the game until it ends. Returns whether it reports success.
