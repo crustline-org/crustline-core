@@ -122,9 +122,28 @@ cargo build --release --locked --target x86_64-unknown-linux-musl \
 ./run.sh here <address of the second machine>   # on the first machine
 ```
 
-Each side runs in the background as the user `crustline`, or as the one in `LOAD_USER`, who must exist. It has low priority and at most half a processor core, 512 MB of memory and files of 1 GiB. If systemd refuses one of the limits, nothing starts. It writes `work/log` and ends by itself after 45 minutes at the latest. `./run.sh stop` ends it at once, and `./run.sh clean` removes its files, the log included.
+Each side runs in the background as the user `crustline`, or as the one in `LOAD_USER`, who must exist. It has low priority and at most half a processor core, 512 MB of memory and files of 1 GiB. The script reads the limits back from systemd and starts nothing if one is missing. It writes `work/log` and ends by itself after 45 minutes at the latest. `./run.sh stop` ends it at once, and `./run.sh clean` removes the unit and its files, the log included.
 
 `crustline-sync-cost <crustline-hub> network 0.0.0.0:17443 127.0.0.1:17444 --quick` tries the same in half a minute with 200 servers. It needs another Hub at that address, which uses the network `73796e632d6b3600`, names the first Hub with `--peer` and synchronizes every second.
+
+### Result
+
+One run on 2026-12-26 between a server in Amsterdam (4 cores, CentOS 7) and one in Brazil (16 cores, Debian 12), with a round trip of 183 ms:
+
+| Measurement | Result |
+|---|---|
+| Published and lost records | 14,400 and none |
+| Longest delay in steady state, to the second Hub | 60.2 s |
+| Longest delay in steady state, from the second Hub | 63.0 s |
+| Traffic of one direction, with TLS | 175 kB per minute |
+| Absence of the second Hub | 309.3 s |
+| Until it had caught up | 20.2 s |
+| Highest memory of one side, of 512 MB allowed | 21 MB |
+| Processor time on the second machine, in 28 minutes | 10.2 s |
+
+**Distance does not add much to the interval of 60 seconds** between two readings of a neighbour, which is most of the longest delay.
+
+This run gives no median. The tool counted the 4,000 identity records, which it publishes all at once at the start, and this shifted the median to 48 s. The longest delays include those records, so no announcement took longer. The tool now waits until both Hubs have the identities. It has not run between two machines since then.
 
 ## Limits of the measurements
 

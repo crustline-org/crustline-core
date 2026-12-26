@@ -18,6 +18,7 @@ user=${LOAD_USER:-crustline}
 network=73796e632d6b3600 # of crustline-sync-cost
 here=$(cd "$(dirname "$0")" && pwd)
 work=$here/work
+file=/run/systemd/system/$unit.service
 
 start() { # side, address of the other machine
     # A former name of the limit is needed before systemd 231.
@@ -34,14 +35,42 @@ start() { # side, address of the other machine
         exit 1
     fi
     install -d -o "$user" -m 700 "$work"
-    # Never starts without one of the limits.
-    if ! systemd-run --unit="$unit" --uid="$user" -p NoNewPrivileges=yes \
-        -p CPUQuota=50% -p "$memory=512M" -p LimitFSIZE=1073741824 \
-        /usr/bin/timeout --signal=KILL 45m "$here/run.sh" "unit-$1" "$2"; then
-        rmdir "$work"
+    # systemd-run before systemd 231 does not know all of these settings.
+    cat >"$file" <<UNIT
+[Unit]
+Description=Crustline measurement between two machines
+
+[Service]
+User=$user
+ExecStart=/usr/bin/timeout --signal=KILL 45m "$here/run.sh" unit-$1 "$2"
+NoNewPrivileges=yes
+CPUQuota=50%
+$memory=512M
+LimitFSIZE=1073741824
+UNIT
+    systemctl daemon-reload
+    # systemd ignores a setting that it does not know. Never starts without one.
+    local setting
+    for setting in "User=$user" NoNewPrivileges=yes CPUQuotaPerSecUSec=500ms \
+        "$memory=536870912" LimitFSIZE=1073741824; do
+        if ! systemctl show "$unit" -p "${setting%%=*}" | grep -qxF "$setting"; then
+            echo "systemd does not apply $setting" >&2
+            clean
+            exit 1
+        fi
+    done
+    if ! systemctl start "$unit"; then
+        clean
         exit 1
     fi
     echo "running; the log is $work/log"
+}
+
+clean() {
+    systemctl stop "$unit" 2>/dev/null || true
+    systemctl reset-failed "$unit" 2>/dev/null || true
+    rm -rf "$work" "$file"
+    systemctl daemon-reload
 }
 
 hub() { # address of the other machine, how long
@@ -76,9 +105,7 @@ case "${1:-}" in
         systemctl stop "$unit"
         ;;
     clean)
-        systemctl stop "$unit" 2>/dev/null || true
-        systemctl reset-failed "$unit" 2>/dev/null || true
-        rm -rf "$work"
+        clean
         ;;
     *)
         grep '^#   ' "$0" >&2

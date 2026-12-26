@@ -86,7 +86,18 @@ pub async fn run(program: &Path, listen: &str, there: &str, scale: &Scale) -> Re
         let records = [server.inception(), server.delegation()];
         identities[home(index)].extend(records.map(|record| (index, record)));
     }
+    let count = identities.iter().map(Vec::len).sum();
     send(&sender, identities)?;
+    // Everything published at once would distort the delays.
+    let start = Instant::now();
+    while !shared.has_taken(count) || !are_equal(&peers).await {
+        ensure!(!publisher.is_finished(), "the publisher has failed");
+        ensure!(
+            start.elapsed() < PATIENCE,
+            "the Hubs did not exchange the identities"
+        );
+        tokio::time::sleep(scale.minute / 60).await;
+    }
 
     let tick = scale.minute / TICKS;
     let renewal = (RENEWAL * TICKS) as usize;
@@ -138,6 +149,11 @@ pub async fn run(program: &Path, listen: &str, there: &str, scale: &Scale) -> Re
     ensure!(missing == 0, "{missing} records did not arrive");
     println!("Both Hubs hold the same {} records.", lists.0.len());
     Ok(())
+}
+
+async fn are_equal(hubs: &[Arc<HttpPeer>; 2]) -> bool {
+    let lists = tokio::try_join!(list(&hubs[HERE]), list(&hubs[THERE]));
+    lists.is_ok_and(|(here, there)| here == there)
 }
 
 /// Where a server publishes. Half of each batch goes to each Hub.
@@ -240,6 +256,12 @@ impl Shared {
                 }
             }
         }
+    }
+
+    /// Whether the publisher is done with so many records.
+    fn has_taken(&self, count: usize) -> bool {
+        let published = self.published.lock().unwrap().len();
+        published + self.refused.load(Ordering::Relaxed) >= count
     }
 
     fn note(&self, records: &[(usize, Record)], hub: usize, at: u64) {
