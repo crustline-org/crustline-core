@@ -23,6 +23,16 @@ cat > ext.cnf <<'CNF'
 basicConstraints = critical, CA:TRUE
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
+[ca_for_servers]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign
+subjectKeyIdentifier = hash
+extendedKeyUsage = serverAuth
+[ca_with_rule]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign
+subjectKeyIdentifier = hash
+1.3.6.1.4.1.55555.1 = critical, ASN1:NULL
 [ek]
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, keyEncipherment
@@ -79,6 +89,16 @@ openssl req -x509 -new -key forger.key -subj "/CN=Forger" -days "$days" -sha256 
     -out forger.pem
 sign_as ek-of-forger forger ek
 
+# An issuer for web servers, and one with a rule that the check cannot know.
+openssl ecparam -name secp384r1 -genkey -noout -out for-servers.key
+request for-servers "/O=Test Chip Maker/CN=For Servers"
+sign for-servers root ca_for_servers
+sign_as ek-under-issuer-for-servers for-servers ek
+openssl ecparam -name secp384r1 -genkey -noout -out with-rule.key
+request with-rule "/O=Test Chip Maker/CN=With Rule"
+sign with-rule root ca_with_rule
+sign_as ek-under-issuer-with-rule with-rule ek
+
 # A software chip: it signs its own certificate.
 rsa software 2048
 openssl req -x509 -new -key software.key -subj "/CN=Software TPM" -days "$days" \
@@ -103,7 +123,8 @@ sign short intermediate ek
 
 mkdir -p "$out"
 for name in root intermediate ek ek-without-usage software other-root \
-    ek-of-other-maker leaf ek-under-leaf short ek-of-renamed-issuer forger ek-of-forger; do
+    ek-of-other-maker leaf ek-under-leaf short ek-of-renamed-issuer forger ek-of-forger \
+    for-servers ek-under-issuer-for-servers with-rule ek-under-issuer-with-rule; do
     openssl x509 -in "$name.pem" -outform DER -out "$out/$name.der"
 done
 openssl rsa -in ek.key -pubout -outform DER 2>/dev/null |

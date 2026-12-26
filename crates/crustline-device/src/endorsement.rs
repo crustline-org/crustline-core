@@ -59,7 +59,10 @@ impl ManufacturerRoots {
 /// any order: each certificate on the way is signed by the next one, is
 /// within its validity period, and each signer is allowed to issue
 /// certificates. The certificate itself must be marked as an endorsement
-/// certificate. Revocation and name constraints are not checked.
+/// certificate. An issuer that says what its certificates are for must name
+/// that usage too. A certificate with a critical extension that the check
+/// does not know is refused, which includes name constraints. Revocation is
+/// not checked.
 ///
 /// A signer is found by its name or by the identifier of its key. Chips of
 /// at least one manufacturer name their issuer differently than the issuer's
@@ -156,6 +159,17 @@ const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13];
 const KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x0F];
 const SUBJECT_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x0E];
 const AUTHORITY_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x23];
+/// The extensions that the check reads.
+const UNDERSTOOD: [&[u8]; 5] = [
+    BASIC_CONSTRAINTS,
+    KEY_USAGE,
+    SUBJECT_KEY_IDENTIFIER,
+    AUTHORITY_KEY_IDENTIFIER,
+    EXTENDED_KEY_USAGE,
+];
+/// Extensions that limit nothing the check relies on: the alternative name,
+/// where a chip says what it is, and the policies.
+const ONLY_DESCRIBES: [&[u8]; 2] = [&[0x55, 0x1D, 0x11], &[0x55, 0x1D, 0x20]];
 /// `id-ce-extKeyUsage`, 2.5.29.37.
 const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x25];
 
@@ -179,6 +193,8 @@ struct Certificate<'a> {
     is_issuer: bool,
     /// How many issuers may follow below it, if it says so.
     max_below: Option<usize>,
+    /// Says what it and the certificates below it are for.
+    limits_usage: bool,
     names_ek_usage: bool,
 }
 
@@ -229,6 +245,7 @@ impl<'a> Certificate<'a> {
             issuer_key_identifier: None,
             is_issuer: false,
             max_below: None,
+            limits_usage: false,
             names_ek_usage: false,
         };
         // The extensions sit in the field tagged [3].
@@ -245,11 +262,16 @@ impl<'a> Certificate<'a> {
                 extensions = rest;
                 let (oid, after_oid) = der(extension, 0x06)?;
                 // An optional "critical" flag, then the value.
-                let after_flag = match tlv(after_oid)? {
-                    (0x01, _, rest) => rest,
-                    _ => after_oid,
+                let (is_critical, after_flag) = match tlv(after_oid)? {
+                    (0x01, flag, rest) => (flag != [0], rest),
+                    _ => (false, after_oid),
                 };
                 let (value, _) = der(after_flag, 0x04)?;
+                // Whoever wrote a critical extension wants a certificate
+                // refused by those who do not understand it.
+                if is_critical && !UNDERSTOOD.contains(&oid) && !ONLY_DESCRIBES.contains(&oid) {
+                    return None;
+                }
                 match oid {
                     BASIC_CONSTRAINTS => {
                         let (mut constraints, _) = der(value, 0x30)?;
@@ -274,6 +296,7 @@ impl<'a> Certificate<'a> {
                         certificate.issuer_key_identifier = der(identifier, 0x80).map(|(id, _)| id);
                     }
                     EXTENDED_KEY_USAGE => {
+                        certificate.limits_usage = true;
                         let (mut usages, _) = der(value, 0x30)?;
                         while !usages.is_empty() {
                             let (usage, rest) = der(usages, 0x06)?;
@@ -302,6 +325,8 @@ impl<'a> Certificate<'a> {
                 && other.issuer_key_identifier == self.key_identifier);
         (self.is_issuer || is_root)
             && is_named
+            // An issuer that is for something else is not one for chips.
+            && (self.names_ek_usage || !self.limits_usage)
             && self.max_below.is_none_or(|max| below <= max)
             && webpki::ALL_VERIFICATION_ALGS.iter().any(|algorithm| {
                 algorithm.signature_alg_id().as_ref() == other.signature_algorithm

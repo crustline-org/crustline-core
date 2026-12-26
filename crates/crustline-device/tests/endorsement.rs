@@ -176,3 +176,21 @@ fn certificates_in_any_order_and_with_strangers_among_them_are_followed() {
     ];
     assert!(verify_endorsement_certificate(&roots(), EK, &between, NOW).is_ok());
 }
+
+#[test]
+fn an_issuer_for_something_else_is_refused() {
+    let certificate = certificate!("ek-under-issuer-for-servers");
+    assert_eq!(
+        verify_endorsement_certificate(&roots(), certificate, &[certificate!("for-servers")], NOW),
+        Err(Error::UntrustedChip)
+    );
+}
+
+#[test]
+fn an_issuer_with_a_rule_that_the_check_does_not_know_is_refused() {
+    let certificate = certificate!("ek-under-issuer-with-rule");
+    assert_eq!(
+        verify_endorsement_certificate(&roots(), certificate, &[certificate!("with-rule")], NOW),
+        Err(Error::UntrustedChip)
+    );
+}
