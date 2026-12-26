@@ -194,3 +194,17 @@ fn an_issuer_with_a_rule_that_the_check_does_not_know_is_refused() {
         Err(Error::UntrustedChip)
     );
 }
+
+#[test]
+fn the_node_can_know_certificates_that_a_computer_does_not_send() {
+    let roots = roots().with_certificates_between([INTERMEDIATE, certificate!("forger")]);
+    assert!(verify_endorsement_certificate(&roots, EK, &[], NOW).is_ok());
+    // Knowing a certificate is not trusting it.
+    let stranger = ManufacturerRoots::from_der([certificate!("other-root")])
+        .unwrap()
+        .with_certificates_between([INTERMEDIATE, ROOT]);
+    assert_eq!(
+        verify_endorsement_certificate(&stranger, EK, &[], NOW),
+        Err(Error::UntrustedChip)
+    );
+}

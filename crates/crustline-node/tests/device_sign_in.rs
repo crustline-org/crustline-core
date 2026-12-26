@@ -213,3 +213,31 @@ async fn a_server_that_does_not_check_is_not_shown_the_chip() {
     assert!(node.join(2, None).await.unwrap().is_new);
     assert_eq!(computer.activations.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn the_owner_keeps_the_certificates_of_manufacturers_in_a_directory() {
+    use crustline_device::verify_endorsement_certificate;
+    use crustline_node::device::read_roots;
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(read_roots(dir.path()).is_err());
+    std::fs::write(dir.path().join("Test-Root.CRT"), certificate!("root.der")).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "not a certificate").unwrap();
+    let chip = certificate!("ek.der");
+    let passes = |roots| verify_endorsement_certificate(&roots, chip, &[], NOW / 1000).is_ok();
+    // The computer does not send the certificate between its chip and the
+    // root, and the node does not know it either.
+    assert!(!passes(read_roots(dir.path()).unwrap()));
+
+    let between = dir.path().join("between");
+    std::fs::create_dir(&between).unwrap();
+    std::fs::write(
+        between.join("intermediate.der"),
+        certificate!("intermediate.der"),
+    )
+    .unwrap();
+    assert!(passes(read_roots(dir.path()).unwrap()));
+
+    std::fs::write(dir.path().join("text.cer"), "-----BEGIN CERTIFICATE-----").unwrap();
+    assert!(read_roots(dir.path()).is_err());
+}

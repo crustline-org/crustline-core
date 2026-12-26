@@ -149,25 +149,53 @@ impl DeviceCheck {
     }
 }
 
-/// Reads the root certificates of the chip manufacturers that the owner
-/// trusts: every file in `directory` that ends with `.der`.
+/// Reads the certificates of the chip manufacturers that the owner trusts.
+///
+/// Every certificate file in `directory` is trusted: whatever it has issued
+/// passes. The files in its subdirectory `between`, if there is one, are
+/// certificates that manufacturers issued below those, for computers that
+/// do not send them. They are not trusted by themselves.
+///
+/// A certificate file ends with `.der`, `.cer` or `.crt` and is in DER form.
 pub fn read_roots(directory: &Path) -> Result<ManufacturerRoots> {
-    let entries = std::fs::read_dir(directory)
-        .with_context(|| format!("cannot read {}", directory.display()))?;
-    let mut roots = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "der") {
-            let root =
-                std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-            roots.push(root);
-        }
-    }
+    let roots = certificates_in(directory)?;
     ensure!(
         !roots.is_empty(),
-        "{} has no root certificates (*.der), so no computer could pass the device check",
+        "{} has no certificates (*.der, *.cer, *.crt), so no computer could pass the device check",
         directory.display()
     );
-    ManufacturerRoots::from_der(roots.iter().map(Vec::as_slice))
-        .map_err(|error| anyhow::anyhow!("{}: {error}", directory.display()))
+    let between = directory.join("between");
+    let between = if between.is_dir() {
+        certificates_in(&between)?
+    } else {
+        Vec::new()
+    };
+    let roots = ManufacturerRoots::from_der(roots.iter().map(Vec::as_slice))
+        .map_err(|error| anyhow::anyhow!("{}: {error}", directory.display()))?;
+    Ok(roots.with_certificates_between(between.iter().map(Vec::as_slice)))
+}
+
+fn certificates_in(directory: &Path) -> Result<Vec<Vec<u8>>> {
+    let entries = std::fs::read_dir(directory)
+        .with_context(|| format!("cannot read {}", directory.display()))?;
+    let mut certificates = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let is_certificate = path.extension().is_some_and(|extension| {
+            ["der", "cer", "crt"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        if is_certificate && path.is_file() {
+            let certificate =
+                std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            ensure!(
+                !certificate.starts_with(b"-----"),
+                "{} is in text form; the node reads certificates in DER form",
+                path.display()
+            );
+            certificates.push(certificate);
+        }
+    }
+    Ok(certificates)
 }
