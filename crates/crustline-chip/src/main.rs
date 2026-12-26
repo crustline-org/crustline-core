@@ -15,18 +15,24 @@ Commands, all for an administrator:
   uninstall   Stop the service and take it out. Players stay on the computer
   serve       Do the work of the service in this window, until it is closed
 
-  player show     Show the 24 words of the player
-  player restore  Enter 24 words, to bring a player to this computer
-  player forget   Remove the player from this computer
+  player      Open the window for the 24 words: make a player, show the words
+              of the one that is there, enter words, or remove the player
 
-Options for the player commands:
-  --network ID    The network, 16 hexadecimal digits
-  --person ID     Whose player it is, if not yours: what `whoami /user` prints
+Options of player:
+  --network ID     The network, 16 hexadecimal digits
+  --person ID      Whose player it is, if not yours: what `whoami /user` prints
+  --language CODE  The language of the window: en or ru
+  --install        Put the service in first
+  --move           A launcher offers the player that it has held itself
 ";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+    #[cfg(windows)]
+    if let ["player", options @ ..] = arguments.as_slice() {
+        return player(options);
+    }
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -52,7 +58,6 @@ fn run(arguments: &[&str]) -> anyhow::Result<()> {
         ["serve"] => service::in_foreground(std::future::pending(), &keeper::directory()?)?,
         // What Windows starts.
         ["service"] => service::run()?,
-        ["player", command, options @ ..] => player::run(command, options)?,
         _ => print!("{USAGE}"),
     }
     Ok(())
@@ -64,65 +69,55 @@ fn run(_: &[&str]) -> anyhow::Result<()> {
     anyhow::bail!("this program is for Windows only")
 }
 
-/// The window for the words. It runs as an administrator, so that Windows
-/// keeps ordinary programs from reading it and typing into it.
+/// The window for the 24 words. Whoever opens it from a launcher does not see
+/// the console, so an error gets a window too.
 #[cfg(windows)]
-mod player {
-    use std::io::stdin;
+fn player(options: &[&str]) -> ExitCode {
+    use crustline_chip::windows::window;
 
-    use anyhow::{Context, Result, bail, ensure};
-    use crustline_chip::keeper::Keeper;
-    use crustline_core::phrase::Entropy;
+    match window_options(options).and_then(window::run) {
+        Ok(closed) => closed.code().into(),
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            window::fail(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(windows)]
+fn window_options(options: &[&str]) -> anyhow::Result<crustline_chip::windows::window::Options> {
+    use anyhow::{Context, bail};
     use crustline_core::record::Network;
-    use zeroize::Zeroizing;
 
-    pub fn run(command: &str, options: &[&str]) -> Result<()> {
-        let (mut network, mut person) = (None, None);
-        for option in options.chunks(2) {
-            match option {
-                ["--network", id] => network = Some(parse(id)?),
-                ["--person", id] => person = Some(*id),
-                _ => bail!("unknown option {}", option[0]),
+    let (mut network, mut person, mut language) = (None, None, None);
+    let (mut install, mut is_move) = (false, false);
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let mut value = || {
+            let value = options.next();
+            value.with_context(|| format!("{option} needs a value"))
+        };
+        match *option {
+            "--network" => {
+                let mut id = [0; 8];
+                hex::decode_to_slice(value()?, &mut id)
+                    .ok()
+                    .context("a network has 16 hexadecimal digits")?;
+                network = Some(Network(id));
             }
+            "--person" => person = Some(value()?.to_string()),
+            "--language" => language = Some(value()?.to_string()),
+            "--install" => install = true,
+            "--move" => is_move = true,
+            _ => bail!("unknown option {option}"),
         }
-        let network = network.context("name the network with --network")?;
-        let keeper = Keeper::of_this_computer(network)?;
-        match command {
-            "show" => {
-                let words = keeper.secret(person)?.to_phrase();
-                println!("The 24 words of the player:\n\n{}\n", *words);
-                println!("Whoever has them is this player on every server. Write them on paper.");
-                println!("No launcher, game or server ever needs them.");
-            }
-            "restore" => {
-                println!("Enter the 24 words on one line:");
-                let words = line()?;
-                keeper.restore(person, &Entropy::from_phrase(&words)?)?;
-                println!("The player is on this computer now.");
-            }
-            "forget" => {
-                println!("Only the 24 words can bring the player back.");
-                println!("Type \"forget\" to remove the player from this computer:");
-                ensure!(line()?.trim() == "forget", "nothing was removed");
-                keeper.forget(person)?;
-                println!("The player is removed.");
-            }
-            _ => bail!("unknown command: player {command}"),
-        }
-        Ok(())
     }
-
-    fn line() -> Result<Zeroizing<String>> {
-        let mut line = Zeroizing::new(String::with_capacity(512));
-        stdin().read_line(&mut line)?;
-        Ok(line)
-    }
-
-    fn parse(id: &str) -> Result<Network> {
-        let mut network = [0; 8];
-        hex::decode_to_slice(id, &mut network)
-            .ok()
-            .context("a network has 16 hexadecimal digits")?;
-        Ok(Network(network))
-    }
+    Ok(crustline_chip::windows::window::Options {
+        network: network.context("name the network with --network")?,
+        person,
+        language,
+        install,
+        is_move,
+    })
 }

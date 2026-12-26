@@ -132,6 +132,12 @@ fn directory() -> Result<PathBuf> {
     Ok(Path::new(&programs).join(DIRECTORY))
 }
 
+/// Where the program of the service is, if it is installed.
+pub fn program() -> Result<Option<PathBuf>> {
+    let program = directory()?.join(PROGRAM);
+    Ok(program.is_file().then_some(program))
+}
+
 /// Puts this program where the service runs it from.
 fn copy_program() -> Result<PathBuf> {
     let directory = directory()?;

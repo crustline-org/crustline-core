@@ -525,6 +525,7 @@ dependencies = [
  "crustline-core",
  "crustline-device",
  "ed25519-dalek",
+ "embed-manifest",
  "getrandom 0.4.4",
  "hex",
  "rsa",

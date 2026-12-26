@@ -17,7 +17,9 @@ use windows_sys::Win32::Security::{
     TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
-use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+};
 
 use crate::keeper::Caller;
 
@@ -29,6 +31,17 @@ pub fn caller(pipe: &NamedPipeServer) -> Result<Caller> {
         person: person(&token)?,
         is_administrator: is_administrator(&token)?,
     })
+}
+
+/// The person who runs this program, as [`caller`] names them.
+pub fn this() -> Result<String> {
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the handle of this process is always valid, and the token is
+    // written to a value that lives during the call.
+    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) })
+        .context("Windows does not say who runs this program")?;
+    // SAFETY: the token was just opened, and nobody else closes it.
+    person(&unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
 fn token(pipe: RawHandle) -> io::Result<OwnedHandle> {
