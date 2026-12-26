@@ -353,6 +353,13 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    let about = &info.about;
+    if let Some(mode) = &about.mode {
+        let _ = writeln!(text, "  mode     {}", printable(mode));
+    }
+    if !about.languages.is_empty() {
+        let _ = writeln!(text, "  speaks   {}", about.languages.join(", "));
+    }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));
     }

@@ -15,6 +15,7 @@ fn listed(server: &Server, game: &str) -> Record {
         players: 0,
         max_players: 8,
         compat: None,
+        about: Default::default(),
     };
     let mut draft = server.draft(NOW, "");
     draft.tag = game.into();

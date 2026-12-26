@@ -33,8 +33,8 @@ use crustline_node::protected::{Protected, find_game};
 use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO,
-    PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
+    PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use crustline_relay::address::RelayAddress;
@@ -173,6 +173,13 @@ struct ManualOptions {
     /// Most players at the same time. Comes from the game with --query.
     #[arg(long, default_value_t = 0, conflicts_with = "query")]
     max_players: u64,
+    /// A language of the server, such as en. Can be repeated, the main one
+    /// first.
+    #[arg(long = "language", value_name = "CODE")]
+    languages: Vec<String>,
+    /// How it is played, in a word or two, such as Roleplay.
+    #[arg(long)]
+    mode: Option<String>,
     /// Where an SA-MP or open.mp server on this machine or network answers, such
     /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
     #[arg(long, value_name = "HOST:PORT")]
@@ -381,6 +388,11 @@ impl Node {
                 publish_to: options.publish_to,
                 listen: options.listen,
                 sign_in_address: options.sign_in_address,
+                about: AboutSettings {
+                    languages: options.languages,
+                    mode: options.mode,
+                    unknown: toml::Table::new(),
+                },
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
                 update: None,
@@ -688,6 +700,7 @@ fn announcement(settings: &Settings) -> Announcement {
         players: 0,
         max_players: settings.max_players,
         compat: None,
+        about: settings.about.to_about(),
     }
 }
 

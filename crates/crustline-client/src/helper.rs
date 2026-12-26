@@ -4,8 +4,14 @@
 //! the player has chosen, it can get tokens and proofs from this program. It
 //! finds the program through the variable [`VARIABLE`], so other programs on
 //! the machine have no access.
+//!
+//! A program with a list of servers, such as a launcher, can add a [`Guide`].
+//! Then the game can show that list and move the player to another server
+//! without a new start.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use anyhow::{Result, ensure};
 use axum::extract::rejection::JsonRejection;
@@ -55,6 +61,9 @@ pub struct About {
     pub game: String,
     pub name: String,
     pub nickname: Option<String>,
+    /// The language that the player reads, such as `ru` or `pt-BR`. Without
+    /// it, the game follows the system.
+    pub language: Option<String>,
     /// Where the game server is, the best address first.
     pub addresses: Vec<Address>,
 }
@@ -67,8 +76,63 @@ pub struct Address {
     pub port: u16,
 }
 
+/// An answer that may need the network.
+pub type Later<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Knows the other servers that the player may join from inside the game.
+pub trait Guide: Send + Sync + 'static {
+    /// The servers as the player's program lists them.
+    fn servers(&self) -> Later<'_, Vec<Listed>>;
+
+    /// Prepares the visit of another server. Has to refuse every server that
+    /// the player could not join from the program itself.
+    fn visit(&self, server: SubjectId) -> Later<'_, Visit>;
+}
+
+/// A server in the list for the game. `name`, `players`, `max_players`,
+/// `languages`, `mode` and the text of a ban are the word of the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub server_id: String,
+    pub name: String,
+    /// `None` if nobody lists the server at the moment.
+    pub players: Option<u64>,
+    pub max_players: Option<u64>,
+    /// Codes such as `en`.
+    pub languages: Vec<String>,
+    /// How it is played, such as `Roleplay`.
+    pub mode: Option<String>,
+    /// Whether the game of the player fits: `yes`, `no` or `unknown`.
+    pub fit: &'static str,
+    /// Why the game does not fit.
+    pub reasons: Vec<String>,
+    pub ban: Option<Banned>,
+    pub is_favourite: bool,
+    /// The game is at this server now. The helper fills it in.
+    pub is_current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Banned {
+    pub reason: String,
+    /// In Unix milliseconds. `None` for a ban without an end.
+    pub expires: Option<u64>,
+}
+
+impl Visit {
+    fn target(&self) -> Target<'_> {
+        Target {
+            network: self.network,
+            server: self.server,
+            identity: &self.identity,
+        }
+    }
+}
+
 pub struct Helper {
-    visit: Visit,
+    /// Changes only when the game chooses another server.
+    visit: RwLock<Arc<Visit>>,
+    guide: Option<Arc<dyn Guide>>,
     /// SHA-256, so that the time a comparison takes says nothing.
     password: [u8; 32],
     /// The latest random number for a proof. The game has one connection.
@@ -78,10 +142,18 @@ pub struct Helper {
 impl Helper {
     pub fn new(visit: Visit) -> Self {
         Self {
-            visit,
+            visit: RwLock::new(Arc::new(visit)),
+            guide: None,
             password: [0; 32],
             nonce: Mutex::default(),
         }
+    }
+
+    /// Lets the game list servers and choose another one.
+    #[must_use]
+    pub fn with_guide(mut self, guide: Arc<dyn Guide>) -> Self {
+        self.guide = Some(guide);
+        self
     }
 
     /// Starts to serve the game, and returns the value of [`VARIABLE`] for it.
@@ -96,6 +168,8 @@ impl Helper {
             .route("/game/v1/token", post(token))
             .route("/game/v1/hello", post(hello))
             .route("/game/v1/prove", post(prove))
+            .route("/game/v1/servers", get(servers))
+            .route("/game/v1/choose", post(choose))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .layer(from_fn_with_state(helper.clone(), only_the_game))
             .with_state(helper);
@@ -103,15 +177,28 @@ impl Helper {
         Ok(session)
     }
 
-    fn target(&self) -> Target<'_> {
-        Target {
-            network: self.visit.network,
-            server: self.visit.server,
-            identity: &self.visit.identity,
-        }
+    fn visit(&self) -> Arc<Visit> {
+        let visit = self.visit.read().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&visit)
+    }
+
+    fn guide(&self) -> Result<&dyn Guide, Refusal> {
+        let message = "the program that started the game has no list of servers".into();
+        let missing = Refusal(StatusCode::NOT_FOUND, "not_offered", message);
+        self.guide.as_deref().ok_or(missing)
+    }
+
+    /// From now on, tokens and proofs are for this server. A proof that was
+    /// begun for the server before is worth nothing.
+    fn move_to(&self, visit: Visit) -> About {
+        let about = visit.about.clone();
+        *self.visit.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(visit);
+        self.lock_nonce().take();
+        about
     }
 
     fn prove(&self, request: &Question) -> Result<Value> {
+        let visit = self.visit();
         let nonce = self.lock_nonce().take();
         let Some(client_nonce) = nonce else {
             anyhow::bail!("ask for a hello first, and once for each proof");
@@ -119,8 +206,8 @@ impl Helper {
         let challenge = &request.challenge;
         let attempt = Attempt {
             place: Place::Game,
-            network: self.visit.network,
-            server: self.visit.server,
+            network: visit.network,
+            server: visit.server,
             client_nonce,
             server_nonce: parse(&challenge.server_nonce)?,
             channel: game_channel(&hex::decode(&request.binding)?),
@@ -129,14 +216,14 @@ impl Helper {
         let identity = challenge.identity.iter().map(hex::decode);
         let identity = identity.collect::<Result<Vec<_>, _>>()?;
         let signature = parse(&challenge.signature)?;
-        let target = self.target();
+        let target = visit.target();
         verify_game_server(&target, &attempt, &identity, &signature, system_clock())?;
-        let key = player_key(&self.visit.secret, self.visit.server);
+        let key = player_key(&visit.secret, visit.server);
         Ok(json!({
             "server_nonce": challenge.server_nonce,
             "player": hex::encode(key.verifying_key().to_bytes()),
             "signature": hex::encode(attempt.sign_as_player(&key)),
-            "nickname": self.visit.nickname,
+            "nickname": visit.nickname,
         }))
     }
 
@@ -194,13 +281,46 @@ async fn only_the_game(
 }
 
 async fn info(State(helper): State<Arc<Helper>>) -> Json<About> {
-    Json(helper.visit.about.clone())
+    Json(helper.visit().about.clone())
+}
+
+async fn servers(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refusal> {
+    let mut servers = helper.guide()?.servers().await?;
+    let current = helper.visit();
+    for server in &mut servers {
+        server.is_current = server.server_id == current.about.server_id;
+    }
+    Ok(Json(json!({ "servers": servers })))
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    server_id: String,
+}
+
+/// Answers like `info`, about the new server.
+async fn choose(
+    State(helper): State<Arc<Helper>>,
+    body: Result<Json<Choice>, JsonRejection>,
+) -> Result<Json<About>, Refusal> {
+    let Json(choice) = body?;
+    let guide = helper.guide()?;
+    let mut server = SubjectId([0; 32]);
+    if hex::decode_to_slice(&choice.server_id, &mut server.0).is_err() {
+        let message = "server_id has to be 64 hexadecimal digits".into();
+        return Err(Refusal(StatusCode::BAD_REQUEST, "malformed", message));
+    }
+    let visit = guide.visit(server).await?;
+    if visit.server != server {
+        return Err(anyhow::anyhow!("the visit is for another server").into());
+    }
+    Ok(Json(helper.move_to(visit)))
 }
 
 /// Signs in again, because the first token may be too old by now.
 async fn token(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refusal> {
-    let visit = &helper.visit;
-    let target = helper.target();
+    let visit = helper.visit();
+    let target = visit.target();
     let chip = device::this_computer();
     let joined = join_from(
         &target,
@@ -253,27 +373,118 @@ mod tests {
 
     use super::*;
 
-    async fn start() -> (String, String) {
+    fn visit_of(id: u8) -> Visit {
         let about = About {
-            server_id: "00".repeat(32),
+            server_id: hex::encode([id; 32]),
             game: "org.example.game".into(),
             name: "Example".into(),
             nickname: Some("Alice".into()),
+            language: Some("ru".into()),
             addresses: Vec::new(),
         };
-        let visit = Visit {
+        Visit {
             network: Network([0; 8]),
-            server: SubjectId([0; 32]),
+            server: SubjectId([id; 32]),
             identity: Vec::new(),
             endpoints: Vec::new(),
             allowed: Vec::new(),
             secret: Entropy::new([7; 32]),
             nickname: about.nickname.clone(),
             about,
-        };
-        let session = Helper::new(visit).start().await.unwrap();
+        }
+    }
+
+    async fn start() -> (String, String) {
+        start_with(Helper::new(visit_of(0))).await
+    }
+
+    async fn start_with(helper: Helper) -> (String, String) {
+        let session = helper.start().await.unwrap();
         let (address, password) = session.split_once('/').unwrap();
         (address.into(), password.into())
+    }
+
+    /// Lists the servers 0 and 1, and lets the player in at those only.
+    struct TwoServers;
+
+    impl Guide for TwoServers {
+        fn servers(&self) -> Later<'_, Vec<Listed>> {
+            let listed = |id: u8| Listed {
+                server_id: hex::encode([id; 32]),
+                fit: "yes",
+                ..Listed::default()
+            };
+            Box::pin(async move { Ok(vec![listed(0), listed(1)]) })
+        }
+
+        fn visit(&self, server: SubjectId) -> Later<'_, Visit> {
+            Box::pin(async move {
+                ensure!(server.0[0] < 2, "the player is banned there");
+                Ok(visit_of(server.0[0]))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_game_moves_to_a_server_that_the_guide_allows() {
+        let helper = Helper::new(visit_of(0)).with_guide(Arc::new(TwoServers));
+        let (address, password) = start_with(helper).await;
+        let headers = [
+            format!("Host: {address}"),
+            format!("Authorization: Bearer {password}"),
+        ];
+        let (first, second, third) = (hex::encode([0; 32]), hex::encode([1; 32]), "02".repeat(32));
+        let choice = |id: &str| json!({ "server_id": id }).to_string();
+
+        let (status, answer) = ask(&address, "GET /game/v1/servers", &headers, "").await;
+        assert_eq!(status, 200);
+        assert_eq!(current(&answer), [first.as_str()]);
+
+        let (status, answer) =
+            ask(&address, "POST /game/v1/choose", &headers, &choice(&third)).await;
+        assert_eq!(status, 403);
+        assert!(answer.contains("banned"));
+        let (status, _) = ask(&address, "POST /game/v1/choose", &headers, &choice("zz")).await;
+        assert_eq!(status, 400);
+        let (_, answer) = ask(&address, "GET /game/v1/info", &headers, "").await;
+        assert!(answer.contains(&first), "a refused choice changes nothing");
+
+        let (status, answer) =
+            ask(&address, "POST /game/v1/choose", &headers, &choice(&second)).await;
+        assert_eq!(status, 200);
+        assert!(answer.contains(&second));
+        let (_, answer) = ask(&address, "GET /game/v1/info", &headers, "").await;
+        assert!(answer.contains(&second) && !answer.contains(&first));
+        let (_, answer) = ask(&address, "GET /game/v1/servers", &headers, "").await;
+        assert_eq!(current(&answer), [second]);
+    }
+
+    /// The ids of the servers that an answer marks as current.
+    fn current(answer: &str) -> Vec<String> {
+        let body = answer.split_once("\r\n\r\n").unwrap().1;
+        let body: Value = serde_json::from_str(body).unwrap();
+        let servers = body["servers"].as_array().unwrap().iter();
+        let current = servers.filter(|server| server["is_current"] == true);
+        current
+            .map(|server| server["server_id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn without_a_guide_the_game_stays_at_its_server() {
+        let (address, password) = start().await;
+        let headers = [
+            format!("Host: {address}"),
+            format!("Authorization: Bearer {password}"),
+        ];
+        let choice = json!({ "server_id": "01".repeat(32) }).to_string();
+        for request in ["GET /game/v1/servers", "POST /game/v1/choose"] {
+            let (status, answer) = ask(&address, request, &headers, &choice).await;
+            assert_eq!(status, 404, "{request}");
+            assert!(answer.contains("not_offered"));
+        }
+        let (_, answer) = ask(&address, "GET /game/v1/info", &headers, "").await;
+        assert!(answer.contains(&"00".repeat(32)) && answer.contains("\"language\":\"ru\""));
     }
 
     /// Returns the status and the whole answer.
