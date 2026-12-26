@@ -34,6 +34,41 @@ Steps 1 to 4 run once for each pair of device and server and take 15 to 30 secon
 
 The node stores a keyed hash of the endorsement key, not the key: `device_hash = HMAC-SHA-256(server salt, endorsement key)`. A device is not a way to sign in. Several people can play from one computer with different accounts. It is a condition of entry and the anchor of a ban.
 
+## The exchange between the client and the node
+
+The message formats are provisional, like the rest of the sign-in.
+
+**Enrollment**, once for each pair of computer and server, on the node's sign-in address. Requests and answers are CBOR.
+
+| Request | The client sends | The node answers |
+|---|---|---|
+| `POST /crustline/v1/device/begin` | An array: the endorsement certificate, an array of the certificates up to the manufacturer's root, the public area of the attestation key | A map: `0` an identifier of the enrollment, `1` and `2` the wrapped secret, `3` a nonce, `4` when the enrollment ends |
+| `POST /crustline/v1/device/finish` | An array: the identifier, the secret the chip unwrapped, the public area of the login key, the chip's certification of it over the nonce, the signature of the certification | A map: `0` the name of the login key |
+
+An enrollment gets one answer and two minutes. The node keeps the name of the login key, its public area and the keyed hash of the endorsement key. It does not keep the certificate.
+
+**Sign-in.** The answer to `join/begin` has the field `5` set to true when the server checks devices, so the player knows before answering. `join/finish` then carries a fifth value: an array of the name of the login key and the chip's signature. What the chip signs names the server, the attempt and the player, so the signature cannot be used again or by another player of the same computer.
+
+| Outcome | Status |
+|---|---|
+| The sign-in shows no device, or one that is not enrolled here | 428, with the reason. The client enrolls and tries again |
+| The signature of the chip is wrong | 403 |
+| A ban reaches the computer | 403, with the reason and the term of the ban, as for a banned player |
+
+## For the owner
+
+The check is a setting of the node:
+
+```toml
+[devices]
+check = "tpm2"
+roots = "tpm-roots"
+```
+
+`roots` is a directory with the root certificates (`*.der`) of the chip manufacturers the owner trusts. Until a list ships with the node, the owner collects them.
+
+The check is **off unless turned on**. The decision is that it will be on by default, but the program for players cannot answer the check yet, so turning it on today keeps every player out.
+
 ## What it cannot do
 
 Evasion stops being free. It does not become impossible.
@@ -70,9 +105,9 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | Accepting only keys the chip created and will not export | Built |
 | Step 2, the certificate chain up to a manufacturer root | Built. Tested with certificates of a made-up manufacturer, including a software chip that signs its own certificate. Revocation is not checked |
 | The list of manufacturer roots a node trusts | Not built. The check takes the roots from its caller |
-| The client's half and the Windows service | Not built |
-| Use of the check in the node at sign-in, the owner's setting | Not built |
-| Bans by device | The node's store keeps which computers a player came from and lets a ban reach them, for a limited time. Nothing fills it yet: sign-in does not report a device |
+| The client's half and the Windows service | Not built. Until then no real player can pass the check |
+| Use of the check in the node at sign-in, the owner's setting | Built: enrollment, the chip's signature at sign-in, bans that follow the computer. Off unless the owner turns it on. Sign-in through the game's own connection does not carry the chip's signature yet |
+| Bans by device | Built in the node. The panel does not show computers yet, and the two terms are not settings yet |
 | Ban records in a Hub | Not built |
 
 ## What was measured, and what was not

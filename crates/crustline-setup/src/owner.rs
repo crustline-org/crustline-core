@@ -160,6 +160,7 @@ pub fn choose_settings(
         panel: PanelSettings::default(),
         update: None,
         local_api: LocalApiSettings::default(),
+        devices: Default::default(),
         unknown: toml::Table::new(),
     })
 }

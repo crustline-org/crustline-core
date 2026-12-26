@@ -1,6 +1,7 @@
 //! The Crustline node, which runs beside a game server.
 //!
 //! - [`endpoint`] signs players in.
+//! - [`device`] checks that a player's computer has a hardware chip.
 //! - [`publisher`] announces the server to several Hubs.
 //! - [`local_api`] is for the game server and its adapters.
 //! - [`panel`] shows the owner how the server is doing.
@@ -13,6 +14,7 @@
 
 pub mod accounts;
 pub mod adapters;
+pub mod device;
 pub mod endpoint;
 pub mod events;
 pub mod home;

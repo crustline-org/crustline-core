@@ -30,6 +30,8 @@ const PLAYER_LABEL: &[u8] = b"crustline/v1/join\0";
 const GAME_SERVER_LABEL: &[u8] = b"crustline/v1/game-endpoint\0";
 const GAME_PLAYER_LABEL: &[u8] = b"crustline/v1/game-join\0";
 const GAME_CHANNEL_LABEL: &[u8] = b"crustline/v1/game-channel\0";
+const DEVICE_LABEL: &[u8] = b"crustline/v1/device-join\0";
+const GAME_DEVICE_LABEL: &[u8] = b"crustline/v1/game-device-join\0";
 const PLAYER_KEY_LABEL: &[u8] = b"crustline/pid/v1";
 
 /// Which connection a sign-in belongs to.
@@ -81,6 +83,17 @@ impl Attempt {
         signature::verify(player, &self.message(Some(player)), signature)
     }
 
+    /// What the chip of the player's computer signs on a server that checks
+    /// devices. It names the player, so the signature is of no use to another
+    /// player on the same computer, and the attempt, so it cannot be repeated.
+    pub fn device_message(&self, player: &[u8; 32]) -> Vec<u8> {
+        let label = match self.place {
+            Place::Node => DEVICE_LABEL,
+            Place::Game => GAME_DEVICE_LABEL,
+        };
+        self.labelled(label, Some(player))
+    }
+
     /// What the player signs, or the server if there is no player.
     fn message(&self, player: Option<&[u8; 32]>) -> Vec<u8> {
         let label = match (self.place, player) {
@@ -89,6 +102,10 @@ impl Attempt {
             (Place::Game, None) => GAME_SERVER_LABEL,
             (Place::Game, Some(_)) => GAME_PLAYER_LABEL,
         };
+        self.labelled(label, player)
+    }
+
+    fn labelled(&self, label: &[u8], player: Option<&[u8; 32]>) -> Vec<u8> {
         let bytes = |bytes: &[u8]| Value::Bytes(bytes.to_vec());
         let payload = cbor::encode(&Value::fields([
             (0, bytes(&self.network.0)),
