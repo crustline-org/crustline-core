@@ -1,0 +1,37 @@
+[package]
+name = "crustline-chip"
+description = "Crustline device check on the player's computer: talks to its TPM 2.0 chip"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Windows offers the chip only through C functions. The calls to them are
+# unsafe code, and they stay in `src/windows`.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.4.4"
+sha2 = "0.11.3"
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+windows-service = "0.8.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_TpmBaseServices",
+] }
+
+[dev-dependencies]
+crustline-device = { path = "../crustline-device", features = ["software-chip"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
+sha2 = "0.11.3"
+tempfile = "3"

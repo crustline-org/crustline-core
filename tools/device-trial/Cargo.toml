@@ -1,0 +1,18 @@
+[package]
+name = "crustline-device-trial"
+description = "Puts the chip of this computer through the device check of a server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+crustline-chip = { path = "../../crates/crustline-chip" }
+crustline-device = { path = "../../crates/crustline-device" }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+tempfile = "3"

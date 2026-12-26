@@ -18,6 +18,7 @@ workspace = true
 anyhow = "1"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive"] }
+crustline-chip = { path = "../crustline-chip" }
 crustline-core = { path = "../crustline-core" }
 crustline-net = { path = "../crustline-net" }
 hex = "0.4.3"

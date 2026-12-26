@@ -6,8 +6,8 @@
 //! enrolls once on such a server, and from then on its chip signs every
 //! sign-in. See `docs/device-check.md`.
 //!
-//! [`Chip`] is what the sign-in needs from the chip. This crate has no
-//! implementation for a real chip yet.
+//! [`Chip`] is what the sign-in needs from the chip, and [`this_computer`]
+//! is the chip of this computer. Only Windows is supported so far.
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
@@ -40,6 +40,51 @@ pub trait Chip: Sync {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>>;
 }
 
+impl Chip for crustline_chip::Chip {
+    fn certificates(&self) -> Result<Vec<Vec<u8>>> {
+        self.certificates()
+    }
+
+    fn attestation_key(&self) -> Result<Vec<u8>> {
+        self.attestation_key()
+    }
+
+    fn activate(&self, id_object: &[u8], encrypted_secret: &[u8]) -> Result<Vec<u8>> {
+        self.activate(id_object, encrypted_secret)
+    }
+
+    fn login_key(&self) -> Result<Vec<u8>> {
+        self.login_key()
+    }
+
+    fn certify_login_key(&self, nonce: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.certify_login_key(nonce)
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        self.sign(message)
+    }
+}
+
+/// The chip of this computer, if it has one that this program can use.
+///
+/// The person's keys in the chip are kept beside their other settings. They
+/// are of no use on another computer.
+#[cfg(windows)]
+pub fn this_computer() -> Option<crustline_chip::Chip> {
+    let settings = std::env::var_os("LOCALAPPDATA")?;
+    let keys = std::path::Path::new(&settings)
+        .join("Crustline")
+        .join("device");
+    crustline_chip::Chip::of_this_computer(keys).ok()
+}
+
+/// The chip of this computer, if it has one that this program can use.
+#[cfg(not(windows))]
+pub fn this_computer() -> Option<crustline_chip::Chip> {
+    None
+}
+
 /// The name by which a chip and a server refer to a key: the algorithm of
 /// the hash, then the SHA-256 hash of the public area.
 pub fn key_name(public_area: &[u8]) -> Vec<u8> {
@@ -56,8 +101,8 @@ pub struct DeviceRequired;
 impl std::fmt::Display for DeviceRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "this server lets in only computers with a TPM 2.0 chip, \
-             and this program cannot use the chip of this computer yet",
+            "this server lets in only computers with a hardware TPM 2.0 chip, \
+             and this computer has none that this program can use",
         )
     }
 }

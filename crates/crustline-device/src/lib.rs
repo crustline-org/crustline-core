@@ -32,7 +32,9 @@ mod wire;
 
 pub use attest::{verify_certification, verify_login_signature};
 pub use credential::{Challenge, EndorsementKey, device_id, make_credential};
-pub use endorsement::{ManufacturerRoots, verify_endorsement_certificate};
+pub use endorsement::{
+    ManufacturerRoots, unverified_endorsement_key, verify_endorsement_certificate,
+};
 pub use public::{KeyRole, PublicArea};
 
 /// Why a device check was refused.
