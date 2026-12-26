@@ -80,6 +80,21 @@ public_address = "hub.example.org:8443" # if it differs from the address of the 
 games = ["org.example.game"]            # store only servers of these games
 ```
 
+### Your own join screen
+
+While a player waits to come in, the program of the player can show your picture and texts instead of its own screen:
+
+```toml
+[join]
+title = "Welcome to the bay"             # up to 40 characters
+texts = ["The bank is by the harbour."]  # up to 8 tips or news of up to 160 characters each
+picture = "join.jpg"                     # up to 240 KiB and 1920 pixels on each side
+background = "#102030"                   # behind the picture
+accent = "#ff8000"                       # for what stands out, such as the progress
+```
+
+All of it is optional. A server gives only a picture, texts and colours, never code or a layout. The program of the player always draws the step, the place in the queue, errors and the button to cancel. Without `[join]`, players see its usual screen.
+
 ### Several servers as one project
 
 An owner with several servers can show them as one project. One server leads it, and its settings have the name of the project and the ServerIDs of the others:

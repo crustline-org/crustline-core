@@ -12,7 +12,7 @@ use crustline_client::hub::HubClient;
 use crustline_client::hub_list::HubList;
 use crustline_core::announcement::{self, Announcement, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
-use crustline_core::picture::{Picture, PictureHash};
+use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::Network;
 use crustline_hub::service;
 use crustline_net::hub::HubAddress;
@@ -31,12 +31,12 @@ use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
 use crustline_node::protected::{Protected, find_game};
-use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
+use crustline_node::publisher::{Destinations, Details, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
     AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
     Membership, PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
-    sign_in_listen,
+    read_picture, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use crustline_relay::address::RelayAddress;
@@ -404,6 +404,7 @@ impl Node {
                     picture: options.picture,
                     unknown: toml::Table::new(),
                 },
+                join: None,
                 project: None,
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
@@ -539,12 +540,31 @@ impl Node {
         let directory = directory.as_deref().and_then(Path::parent);
         let directory = directory.unwrap_or(Path::new(""));
         let mut pictures = Vec::new();
-        announcement.about.picture = add_picture(&mut pictures, &settings.about, directory);
+        announcement.about.picture = {
+            let path = settings.about.picture.as_deref();
+            add_picture(&mut pictures, path, directory, Size::List)
+        };
         if let (Some(Membership::Leader(project)), Some(about)) =
             (&mut membership, &settings.project)
         {
-            project.about.picture = add_picture(&mut pictures, &about.about, directory);
+            let path = about.about.picture.as_deref();
+            project.about.picture = add_picture(&mut pictures, path, directory, Size::List);
         }
+        let mut join_screen = None;
+        if let Some(join) = &settings.join {
+            let mut screen = join.to_screen()?;
+            let path = join.picture.as_deref();
+            screen.picture = add_picture(&mut pictures, path, directory, Size::Screen);
+            join_screen = Some(screen);
+        }
+        announcement.has_join_screen = join_screen.is_some();
+        let details = Details {
+            project: match membership {
+                Some(Membership::Leader(project)) => Some(project),
+                _ => None,
+            },
+            join_screen,
+        };
         let list = HubList::open(&self.hub_list)?;
         let destinations = Destinations {
             chosen,
@@ -615,10 +635,7 @@ impl Node {
                 run(
                     &mut identity,
                     &announcement,
-                    match &membership {
-                        Some(Membership::Leader(project)) => Some(project),
-                        _ => None,
-                    },
+                    &details,
                     reports,
                     destinations,
                     schedule,
@@ -737,6 +754,7 @@ fn announcement(settings: &Settings) -> Announcement {
         compat: None,
         about: settings.about.to_about(),
         project: None,
+        has_join_screen: false,
     }
 }
 
@@ -744,12 +762,13 @@ fn announcement(settings: &Settings) -> Announcement {
 /// server goes online without a picture that cannot be used.
 fn add_picture(
     pictures: &mut Vec<Picture>,
-    about: &AboutSettings,
+    path: Option<&Path>,
     directory: &Path,
+    size: Size,
 ) -> Option<PictureHash> {
-    let picture = about.read_picture(directory);
-    let picture = picture.inspect_err(|error| eprintln!("no picture is shown: {error:#}"));
-    let picture = picture.ok().flatten()?;
+    let picture = read_picture(path?, directory, size);
+    let picture = picture.inspect_err(|error| eprintln!("a picture is not shown: {error:#}"));
+    let picture = picture.ok()?;
     let hash = picture.hash();
     pictures.push(picture);
     Some(hash)

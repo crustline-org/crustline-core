@@ -194,7 +194,7 @@ async fn main() -> Result<ExitCode> {
             network,
             hubs,
             server,
-        } => (network.id, hubs, Question::Server(server)),
+        } => (network.id, hubs, Question::Visit(server)),
         Command::CreatePlayer { player, network } => {
             create_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
@@ -375,6 +375,10 @@ fn describe(server: &Server, project: Option<&Project>, asked: usize) -> String 
     }
     if let Some(picture) = &about.picture {
         let _ = writeln!(text, "  picture  {}", hex::encode(picture.0));
+    }
+    if let Some(screen) = &server.join_screen {
+        let title = screen.title.as_deref().unwrap_or("without a title");
+        let _ = writeln!(text, "  screen   {}", printable(title));
     }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));

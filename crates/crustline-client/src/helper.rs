@@ -403,6 +403,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
+    use crustline_core::picture::Size;
+
     use super::*;
 
     fn visit_of(id: u8) -> Visit {
@@ -516,7 +518,7 @@ mod tests {
 
     fn small_picture() -> Picture {
         let bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
-        Picture::new(bytes.to_vec()).unwrap()
+        Picture::new(bytes.to_vec(), Size::List).unwrap()
     }
 
     /// The ids of the servers that an answer marks as current.

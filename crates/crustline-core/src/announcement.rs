@@ -31,6 +31,9 @@ pub struct Announcement {
     /// The server that leads the project to which this one belongs. It is only
     /// a claim: see [`crate::project`].
     pub project: Option<SubjectId>,
+    /// Whether the server has a [`crate::profile::JoinScreen`]. An older record
+    /// of one does not count without this.
+    pub has_join_screen: bool,
 }
 
 /// What people see in a list to choose a server. Longer texts belong in
@@ -62,9 +65,7 @@ impl About {
 
     /// Whether the text is one line that is not too long.
     pub fn is_summary(text: &str) -> bool {
-        !text.trim().is_empty()
-            && text.chars().count() <= Self::MAX_SUMMARY
-            && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        is_line(text, Self::MAX_SUMMARY)
     }
 
     pub(crate) fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
@@ -150,6 +151,9 @@ impl Announcement {
         }
         let project = self.project.map(|id| Value::Bytes(id.0.into()));
         fields.extend(project.map(|id| (Value::Uint(9), id)));
+        if self.has_join_screen {
+            fields.push((Value::Uint(11), Value::Bool(true)));
+        }
         // The keys of `About` lie on both sides of those above.
         fields.sort_by_key(|(key, _)| match key {
             Value::Uint(key) => *key,
@@ -179,6 +183,7 @@ impl Announcement {
             compat: field(body, 4).map(Descriptor::from_value),
             about: About::from_body(body),
             project: field(body, 9).and_then(read_id),
+            has_join_screen: field(body, 11) == Some(&Value::Bool(true)),
         })
     }
 }
@@ -241,6 +246,13 @@ pub(crate) fn field(map: &Value, key: u64) -> Option<&Value> {
     entry.map(|(_, value)| value)
 }
 
+/// Whether the text is one line of up to `limit` characters.
+pub(crate) fn is_line(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= limit
+        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 pub(crate) fn read_hash(value: &Value) -> Option<[u8; 32]> {
     match value {
         Value::Bytes(hash) => hash.as_slice().try_into().ok(),
@@ -295,6 +307,7 @@ mod tests {
                 picture: Some(PictureHash([5; 32])),
             },
             project: Some(SubjectId([4; 32])),
+            has_join_screen: true,
         }
     }
 

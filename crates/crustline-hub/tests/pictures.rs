@@ -5,7 +5,9 @@ mod common;
 use std::sync::Arc;
 
 use common::{MINUTE, NET, NOW, Server, picture};
-use crustline_core::picture::Picture;
+use crustline_core::picture::{Picture, Size};
+use crustline_core::profile::{self, JoinScreen};
+use crustline_core::record::Draft;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::{MAX_PICTURES, PictureDesk, Reception, Store};
@@ -128,8 +130,10 @@ fn a_flood_of_pictures_does_not_push_out_older_servers() {
     // Room for two.
     let mut store = Store::in_memory(NET)
         .unwrap()
-        .max_pictures(2 * Picture::MAX_SIZE as u64);
-    let pictures: Vec<_> = (1..=4).map(|n| picture(n, Picture::MAX_SIZE)).collect();
+        .max_pictures(2 * Size::List.max_bytes() as u64);
+    let pictures: Vec<_> = (1..=4)
+        .map(|n| picture(n, Size::List.max_bytes()))
+        .collect();
     // In this order, each server is newer than the one before.
     for (seed, picture) in (1..).zip(&pictures) {
         let (server, now) = (Server::new(seed), NOW + u64::from(seed));
@@ -161,7 +165,7 @@ fn pictures_do_not_take_the_room_of_records() {
     let mut store = Store::in_memory(NET).unwrap().max_size(400 * 1024);
     let servers: Vec<_> = (1..=8).map(Server::new).collect();
     for (seed, server) in (1..).zip(&servers) {
-        let picture = picture(seed, Picture::MAX_SIZE);
+        let picture = picture(seed, Size::List.max_bytes());
         introduce(&mut store, server, NOW);
         name(&mut store, server, NOW, GAME, &picture);
         store.take_picture(&picture, NOW).unwrap();
@@ -225,7 +229,7 @@ async fn pictures_spread_from_hub_to_hub() {
     let new_hub = || Arc::new(Hub::new(Store::in_memory(NET).unwrap(), || NOW));
     let (a, b) = (new_hub(), new_hub());
     // Nobody has the first one.
-    let (missing, shown) = (picture(1, 100), picture(2, Picture::MAX_SIZE));
+    let (missing, shown) = (picture(1, 100), picture(2, Size::List.max_bytes()));
     let copy = shown.clone();
     a.with_store(move |store, now| {
         for (seed, picture) in [(1, &missing), (2, &copy)] {
@@ -245,4 +249,29 @@ async fn pictures_spread_from_hub_to_hub() {
         store.missing_pictures(9, now)
     });
     assert_eq!(left.await.unwrap(), [picture(1, 100).hash()]);
+}
+
+#[test]
+fn only_a_join_screen_may_have_a_large_picture() {
+    let (server, large) = (Server::new(1), picture(1, Size::Screen.max_bytes()));
+    let mut store = Store::in_memory(NET).unwrap();
+    introduce(&mut store, &server, NOW);
+    name(&mut store, &server, NOW, GAME, &large);
+    let reception = store.take_picture(&large, NOW).unwrap();
+    assert_eq!(reception, Reception::Unwanted);
+
+    let screen = JoinScreen {
+        picture: Some(large.hash()),
+        ..JoinScreen::default()
+    };
+    let profile = Draft {
+        kind: profile::KIND.into(),
+        tag: GAME.into(),
+        body: screen.to_body(),
+        ..server.draft(NOW, "one")
+    };
+    let profile = profile.sign(&server.key).unwrap();
+    assert!(store.publish(&[profile.wire()], NOW).unwrap()[0].is_ok());
+    let reception = store.take_picture(&large, NOW).unwrap();
+    assert_eq!(reception, Reception::Accepted);
 }

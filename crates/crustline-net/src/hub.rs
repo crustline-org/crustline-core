@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use crustline_core::picture::{Picture, PictureHash};
+use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::{Network, SubjectId};
 use reqwest::{Client, ClientBuilder, RequestBuilder, Response, StatusCode, Url, header, redirect};
 use tokio::sync::Mutex;
@@ -237,10 +237,10 @@ impl HubConnector {
     }
 
     /// `None` if the Hub does not have the picture, or gives something else.
-    pub async fn picture(&self, hash: PictureHash) -> Result<Option<Picture>> {
+    pub async fn picture(&self, hash: PictureHash, size: Size) -> Result<Option<Picture>> {
         let path = format!("pictures/{}", hex::encode(hash.0));
         let bytes = self.get(&path, &[]).await?;
-        let picture = bytes.and_then(|bytes| Picture::new(bytes).ok());
+        let picture = bytes.and_then(|bytes| Picture::new(bytes, size).ok());
         Ok(picture.filter(|picture| picture.hash() == hash))
     }
 

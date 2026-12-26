@@ -19,6 +19,8 @@ pub enum Question {
     Servers(Option<String>),
     /// One server, without its project.
     Server(SubjectId),
+    /// One server with how it looks while a player waits to come in.
+    Visit(SubjectId),
 }
 
 /// What one Hub has delivered.
@@ -70,6 +72,10 @@ async fn ask(hub: HubClient, question: Question, answer: Arc<Mutex<Answer>>) {
     let result = match question {
         Question::Servers(game) => servers_and_projects(&hub, game.as_deref(), deliver).await,
         Question::Server(id) => hub.server(id).await.map(|entry| deliver(vec![entry])),
+        Question::Visit(id) => {
+            let entry = hub.server_with_profile(id).await;
+            entry.map(|entry| deliver(vec![entry]))
+        }
     };
     let outcome = result.map_or_else(Outcome::Failed, |()| Outcome::Complete);
     change(&answer, |answer| answer.outcome = outcome);

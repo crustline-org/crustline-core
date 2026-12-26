@@ -244,6 +244,7 @@ async fn the_catalog_carries_the_identity_of_each_server() {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     }
     .to_body();
     let records = [

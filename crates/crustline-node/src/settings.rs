@@ -14,6 +14,10 @@
 //! mode = "Roleplay"
 //! picture = "picture.png"
 //!
+//! [join]
+//! title = "Welcome"
+//! picture = "join.jpg"
+//!
 //! [hub]
 //! enabled = false
 //!
@@ -53,7 +57,8 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
-use crustline_core::picture::Picture;
+use crustline_core::picture::{Picture, Size};
+use crustline_core::profile::{Colour, JoinScreen};
 use crustline_core::project::Project;
 use crustline_core::record::SubjectId;
 use crustline_net::hub::HubAddress;
@@ -112,6 +117,9 @@ pub struct Settings {
     /// What helps people to choose the server.
     #[serde(default, skip_serializing_if = "AboutSettings::is_empty")]
     pub about: AboutSettings,
+    /// How the server looks while a player waits to come in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<JoinSettings>,
     /// For an owner with several servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectSettings>,
@@ -193,24 +201,6 @@ impl AboutSettings {
         }
     }
 
-    /// `None` if no picture is set. A relative path starts at `directory`.
-    pub fn read_picture(&self, directory: &Path) -> Result<Option<Picture>> {
-        let Some(path) = &self.picture else {
-            return Ok(None);
-        };
-        let path = directory.join(path);
-        // Not more than needed to see that it is too large.
-        let mut bytes = Vec::new();
-        let file = fs::File::open(&path)
-            .with_context(|| format!("cannot open the picture {}", path.display()))?;
-        file.take(Picture::MAX_SIZE as u64 + 1)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("cannot read the picture {}", path.display()))?;
-        let picture = Picture::new(bytes)
-            .with_context(|| format!("{} cannot be the picture", path.display()))?;
-        Ok(Some(picture))
-    }
-
     /// Others would leave out what is not allowed, and the owner would wonder.
     fn check(&self, table: &str) -> Result<()> {
         ensure!(
@@ -237,6 +227,81 @@ impl AboutSettings {
         );
         Ok(())
     }
+}
+
+/// Reads the file of a picture. A relative path starts at `directory`.
+pub fn read_picture(path: &Path, directory: &Path, size: Size) -> Result<Picture> {
+    let path = directory.join(path);
+    let file = fs::File::open(&path)
+        .with_context(|| format!("cannot open the picture {}", path.display()))?;
+    // Not more than needed to see that it is too large.
+    let mut bytes = Vec::new();
+    file.take(size.max_bytes() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read the picture {}", path.display()))?;
+    Picture::new(bytes, size).with_context(|| format!("{} cannot be the picture", path.display()))
+}
+
+/// How the server looks while a player waits to come in. Without this table,
+/// the program of the player shows its own screen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JoinSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Tips or news, each in one line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    /// A PNG or JPEG file for the background. A relative path starts at the
+    /// settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
+    /// Such as `#102030`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl JoinSettings {
+    /// Without the picture, which has to be read first.
+    pub fn to_screen(&self) -> Result<JoinScreen> {
+        ensure!(
+            self.title.as_deref().is_none_or(JoinScreen::is_title),
+            "the title in [join] must be one line of at most {} characters",
+            JoinScreen::MAX_TITLE
+        );
+        ensure!(
+            self.texts.len() <= JoinScreen::MAX_TEXTS,
+            "[join] has more than {} texts",
+            JoinScreen::MAX_TEXTS
+        );
+        ensure!(
+            self.texts.iter().all(|text| JoinScreen::is_text(text)),
+            "each text in [join] must be one line of at most {} characters",
+            JoinScreen::MAX_TEXT
+        );
+        Ok(JoinScreen {
+            title: self.title.clone(),
+            texts: self.texts.clone(),
+            picture: None,
+            background: self.background.as_deref().map(read_colour).transpose()?,
+            accent: self.accent.as_deref().map(read_colour).transpose()?,
+        })
+    }
+}
+
+fn read_colour(text: &str) -> Result<Colour> {
+    let mut colour = [0; 3];
+    text.strip_prefix('#')
+        .and_then(|digits| hex::decode_to_slice(digits, &mut colour).ok())
+        .with_context(|| {
+            format!("[join] has the colour {text:?}, but expected one such as \"#102030\"")
+        })?;
+    Ok(Colour(colour))
 }
 
 /// The project to which the server belongs. One server leads it: it has the
@@ -501,6 +566,9 @@ impl Settings {
     /// if something would show its address.
     pub fn check(&self) -> Result<()> {
         self.about.check("about")?;
+        if let Some(join) = &self.join {
+            join.to_screen()?;
+        }
         if let Some(project) = &self.project {
             project.about.check("project")?;
             // The identity of this server does not matter for mistakes.
@@ -556,6 +624,7 @@ impl Settings {
         let tables = [
             ("query", self.query.as_ref().map(|query| &query.unknown)),
             ("about", Some(&self.about.unknown)),
+            ("join", self.join.as_ref().map(|join| &join.unknown)),
             (
                 "project",
                 self.project.as_ref().map(|project| &project.about.unknown),
@@ -774,22 +843,45 @@ mod tests {
     }
 
     #[test]
+    fn the_join_screen_has_texts_and_colours() {
+        let read = |join: &str| {
+            let text = format!("{MINIMAL}\n[join]\n{join}");
+            let settings: Settings = toml::from_str(&text).unwrap();
+            settings.check()?;
+            settings.join.unwrap().to_screen()
+        };
+        let screen =
+            read("title = \"Залив\"\ntexts = [\"a\", \"b\"]\naccent = \"#ff8000\"").unwrap();
+        assert_eq!(screen.title.as_deref(), Some("Залив"));
+        assert_eq!(screen.texts, ["a", "b"]);
+        assert_eq!(screen.accent, Some(Colour([255, 128, 0])));
+        assert_eq!(screen.background, None);
+        for (mistake, expected) in [
+            ("title = \"two\\nlines\"", "title"),
+            ("texts = [\"\"]", "each text"),
+            (
+                "texts = [\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]",
+                "more than 8",
+            ),
+            ("accent = \"red\"", "\"red\""),
+            ("background = \"#1234567\"", "#102030"),
+        ] {
+            let error = read(mistake).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn the_picture_is_read_from_beside_the_settings() {
         let dir = tempfile::tempdir().unwrap();
-        let read = |path: &str| {
-            let about = AboutSettings {
-                picture: Some(path.into()),
-                ..AboutSettings::default()
-            };
-            about.read_picture(dir.path())
-        };
+        let read = |path: &str| read_picture(path.as_ref(), dir.path(), Size::List);
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
         fs::write(dir.path().join("a.png"), png).unwrap();
         fs::write(dir.path().join("large.png"), vec![0; 1 << 20]).unwrap();
         fs::write(dir.path().join("a.gif"), "GIF89a").unwrap();
-        assert_eq!(read("a.png").unwrap().unwrap().bytes(), png);
+        assert_eq!(read("a.png").unwrap().bytes(), png);
         let absolute = dir.path().join("a.png");
-        assert!(read(absolute.to_str().unwrap()).unwrap().is_some());
+        assert!(read(absolute.to_str().unwrap()).is_ok());
         for (path, expected) in [
             ("missing.png", "cannot open"),
             ("large.png", "larger than 96 KiB"),
@@ -798,8 +890,6 @@ mod tests {
             let error = format!("{:#}", read(path).unwrap_err());
             assert!(error.contains(expected), "{error}");
         }
-        let none = AboutSettings::default().read_picture(dir.path());
-        assert_eq!(none.unwrap(), None);
     }
 
     #[test]
