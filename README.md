@@ -16,9 +16,9 @@ You do not have to believe any of this. Every promise below ends with a way to c
 > [!IMPORTANT]
 > **Crustline is not ready for your live server yet.** There is no public release. What you can do today is [run the whole network on your own computer](#break-it-yourself) and try to break it. See also [what is missing](#what-is-missing).
 
-## 49 seconds without us
+## A day without us
 
-On 25 December 2026, we switched off our first Hub for good. A Hub is a server list that anybody can run. One was left, on another continent. The servers and players were ours too. This is what happened next:
+On 25 December 2026, we switched off our first Hub for a day. A Hub is a server list that anybody can run. One was left, on another continent. The servers and players were ours too. This is what happened next:
 
 | UTC | |
 |---|---|
@@ -28,6 +28,7 @@ On 25 December 2026, we switched off our first Hub for good. A Hub is a server l
 | **16:26:43** | A test update of Crustline is published and installed, through the Hub that is left. |
 | **16:27:19** | Somebody starts a new server. It is on the list after 2.7 s. |
 | **16:27:23** | A new player joins it. Signed in after 1.69 s. |
+| **24 hours later** | Both servers are still listed, and players still get in. Nothing was restarted. |
 
 **Check it:** [conditions and all measurements](docs/measurements.md#without-the-first-hub), including what went wrong.
 
@@ -126,7 +127,7 @@ Then open [the script](tools/experiments/rehearse.py) and make it worse. If you 
 | | |
 |---|---|
 | **Your game** | Stays as it is, with its mods. Only sign-in needs an addition to the game server |
-| **Memory** | 7 to 14 MB for each program, [measured](docs/measurements.md#announce-sign-in-move) on the first network |
+| **Memory** | 7 to 15 MB for each program, [measured](docs/measurements.md#without-the-first-hub) on the first network |
 | **Network** | One open port, TCP 7443, for players who sign in |
 | **System** | 64-bit Linux, 64-bit Windows or Docker |
 
