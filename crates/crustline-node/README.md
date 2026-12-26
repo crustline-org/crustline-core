@@ -77,6 +77,27 @@ public_address = "hub.example.org:8443" # if it differs from the address of the 
 games = ["org.example.game"]            # store only servers of these games
 ```
 
+### Several servers as one project
+
+An owner with several servers can show them as one project. One server leads it, and its settings have the name of the project and the ServerIDs of the others:
+
+```toml
+[project]
+name = "My project"
+languages = ["en", "de"]
+summary = "Three towns, one story"
+servers = ["<ServerID>", "<ServerID>"]  # up to 199 others
+```
+
+Each of the others names the ServerID of the server that leads:
+
+```toml
+[project]
+id = "<ServerID>"
+```
+
+A server counts as part of the project only if both sides say so, each with a signature of its own. So nobody can put their server into your project, or your server into theirs. All servers of a project have the same `game`. While the server that leads is away, the project stays together for up to 30 days. A server without `[project]` stands on its own.
+
 ## Protected server
 
 Players and Hubs see the address of a [relay](../crustline-relay/README.md) instead of that of the server. Whoever runs the relay does learn it.

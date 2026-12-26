@@ -18,7 +18,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::record::{MAX_WIRE_SIZE, SubjectId};
 use serde::Deserialize;
 
-use crate::store::{ListedServer, Outcome, Position, Scope, Store};
+use crate::store::{CatalogPage, ListedServer, Outcome, Position, Scope, Store};
 use crate::wire::{self, Info, byte_strings, map};
 
 /// Most records in one `POST /crustline/v1/records`.
@@ -81,6 +81,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/records/{type}/{subject}", get(records))
         .route("/crustline/v1/id/{id}", get(identity))
         .route("/crustline/v1/servers", get(servers))
+        .route("/crustline/v1/projects", get(projects))
         .route("/crustline/v1/hubs", get(hubs))
         .route("/crustline/v1/sync/log", get(sync_log))
         .route("/crustline/v1/sync/heads", get(sync_heads))
@@ -228,10 +229,25 @@ async fn servers(
     let page = hub
         .with_store(move |store, now| store.servers(query.game.as_deref(), after, now))
         .await?;
-    Ok(Cbor(map([
+    Ok(write_page(page))
+}
+
+async fn projects(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<CatalogQuery>,
+) -> Result<Cbor, Failure> {
+    let after = row(query.after).ok_or(BAD_PLACE)?;
+    let page = hub
+        .with_store(move |store, now| store.projects(query.game.as_deref(), after, now))
+        .await?;
+    Ok(write_page(page))
+}
+
+fn write_page(page: CatalogPage) -> Cbor {
+    Cbor(map([
         write_listed(page.servers),
         page.next.map_or(Value::Null, Value::Uint),
-    ])))
+    ]))
 }
 
 /// For each entry, what is needed to verify it.

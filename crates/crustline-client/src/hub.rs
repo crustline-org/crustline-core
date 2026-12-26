@@ -25,6 +25,7 @@ pub struct HubClient {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub identity: Vec<Vec<u8>>,
+    /// Or the record of the project that the server leads.
     pub announcements: Vec<Vec<u8>>,
 }
 
@@ -106,18 +107,37 @@ impl HubClient {
     }
 
     /// Delivers the catalog, or the part that belongs to one game, page by page.
-    pub async fn servers(
+    pub async fn servers(&self, game: Option<&str>, deliver: impl FnMut(Vec<Entry>)) -> Result<()> {
+        let is_there = self.pages("servers", game, deliver).await?;
+        ensure!(is_there, "the Hub has no catalog");
+        Ok(())
+    }
+
+    /// Delivers the records of projects in the same way. Older Hubs have none.
+    pub async fn projects(
         &self,
         game: Option<&str>,
-        mut deliver: impl FnMut(Vec<Entry>),
+        deliver: impl FnMut(Vec<Entry>),
     ) -> Result<()> {
+        self.pages("projects", game, deliver).await.map(drop)
+    }
+
+    /// Returns whether the Hub knows the path.
+    async fn pages(
+        &self,
+        path: &str,
+        game: Option<&str>,
+        mut deliver: impl FnMut(Vec<Entry>),
+    ) -> Result<bool> {
         let mut after = 0;
         for _ in 0..MAX_PAGES {
             let position = after.to_string();
             let mut query = vec![("after", position.as_str())];
             query.extend(game.map(|game| ("game", game)));
-            let page = self.get("servers", &query).await?;
-            let [servers, next] = fields(page.context("the Hub has no catalog")?)?;
+            let Some(page) = self.get(path, &query).await? else {
+                return Ok(false);
+            };
+            let [servers, next] = fields(page)?;
             let mut entries = Vec::new();
             for server in items(servers)? {
                 let mut wires = byte_strings(server)?;
@@ -129,7 +149,7 @@ impl HubClient {
             }
             deliver(entries);
             match next {
-                Value::Null => return Ok(()),
+                Value::Null => return Ok(true),
                 Value::Uint(next) if next > after => after = next,
                 _ => anyhow::bail!("the catalog of the Hub does not advance"),
             }

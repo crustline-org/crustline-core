@@ -16,6 +16,7 @@ use crustline_client::hub::{Entry, HubClient};
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
 use crustline_core::phrase::Entropy;
+use crustline_core::project::Project;
 use crustline_core::record::Network;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::Store;
@@ -95,6 +96,13 @@ impl TestHub {
         self.is_on.store(is_on, Ordering::Relaxed);
     }
 
+    async fn projects(&self) -> Vec<Entry> {
+        let mut projects = Vec::new();
+        let deliver = |page| projects.extend(page);
+        self.client.projects(None, deliver).await.unwrap();
+        projects
+    }
+
     async fn servers(&self) -> Vec<Entry> {
         let mut servers = Vec::new();
         let deliver = |page| servers.extend(page);
@@ -156,8 +164,18 @@ impl RunningNode {
     }
 
     fn reporting(
+        identity: LocalIdentity,
+        announcement: Announcement,
+        reports: Reports,
+        hubs: &[&TestHub],
+    ) -> Self {
+        Self::leading(identity, announcement, None, reports, hubs)
+    }
+
+    fn leading(
         mut identity: LocalIdentity,
         announcement: Announcement,
+        project: Option<Project>,
         reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
@@ -181,6 +199,7 @@ impl RunningNode {
             run(
                 &mut identity,
                 &announcement,
+                project.as_ref(),
                 reports,
                 destinations,
                 schedule,
@@ -209,6 +228,7 @@ fn announcement(name: &str) -> Announcement {
         queue: 0,
         compat: None,
         about: Default::default(),
+        project: None,
     }
 }
 
@@ -250,6 +270,72 @@ async fn a_server_is_found_through_two_hubs() {
     node.stop().await;
     a.wait_for(0).await;
     b.wait_for(0).await;
+}
+
+#[tokio::test]
+async fn a_project_has_only_servers_that_both_sides_name() {
+    let hub = TestHub::start().await;
+    let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+    let identities = dirs.iter().zip(1..).map(|(dir, seed)| {
+        let path = dir.path().join("server.identity");
+        LocalIdentity::create(&path, NET, &Entropy::new([seed; 32]), system_clock()).unwrap()
+    });
+    let [leader, member, intruder, unwilling]: [_; 4] =
+        identities.collect::<Vec<_>>().try_into().ok().unwrap();
+    let id = leader.id();
+    let project = Project {
+        name: "Bay".into(),
+        game: "org.example.game".into(),
+        servers: vec![id, member.id(), unwilling.id()],
+        about: Default::default(),
+    };
+    let claim = |name: &str| Announcement {
+        project: Some(id),
+        ..announcement(name)
+    };
+    let reports = status::fixed(Status {
+        name: "leader".into(),
+        ..Status::default()
+    });
+    let nodes = [
+        RunningNode::leading(
+            leader,
+            claim("leader"),
+            Some(project.clone()),
+            reports,
+            &[&hub],
+        ),
+        RunningNode::announcing(member, claim("member"), &[&hub]),
+        RunningNode::announcing(intruder, claim("intruder"), &[&hub]),
+        RunningNode::start(unwilling, "unwilling", &[&hub]),
+    ];
+    hub.wait_for(4).await;
+    let everything = [hub.servers().await, hub.projects().await].concat();
+    let catalog = merge(NET, &[everything], system_clock());
+    assert_eq!(catalog.refused, []);
+    let [listed] = &catalog.projects[..] else {
+        panic!("one project is listed");
+    };
+    assert_eq!((listed.id, &listed.project), (id, &project));
+    let mut inside: Vec<_> = catalog.servers.iter().collect();
+    inside.retain(|server| catalog.project_of(server).is_some());
+    let mut inside: Vec<_> = inside
+        .iter()
+        .map(|server| server.announcement.name.as_str())
+        .collect();
+    inside.sort_unstable();
+    assert_eq!(inside, ["leader", "member"]);
+
+    // A project stays together while the server that leads it is away. Without
+    // any server, it is not listed.
+    let [leader, member, ..] = nodes;
+    leader.stop().await;
+    let servers = async || [hub.servers().await, hub.projects().await].concat();
+    let catalog = merge(NET, &[servers().await], system_clock());
+    assert_eq!(catalog.projects.len(), 1);
+    member.stop().await;
+    let catalog = merge(NET, &[servers().await], system_clock());
+    assert_eq!((catalog.projects.len(), catalog.servers.len()), (0, 2));
 }
 
 #[tokio::test]

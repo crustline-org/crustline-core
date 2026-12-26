@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{Announcement, Endpoint, Kind};
+use crustline_core::project::Project;
 use crustline_core::record::{Record, SubjectId};
 use crustline_net::failure::LastFailure;
 use crustline_net::identity::LocalIdentity;
@@ -81,14 +82,19 @@ pub struct HubSearch {
     pub wanted: usize,
 }
 
+/// How old the record of a project may be before it is signed again.
+const PROJECT_RENEWAL_MS: u64 = 24 * 3_600_000;
+
 type Batch = Arc<Vec<Record>>;
 
 /// Announces the server until `stop` completes, then withdraws it from the
 /// catalogs. The name and the players come from `reports`. While there is no
-/// report, the server is not in the catalogs.
+/// report, the server is not in the catalogs. `project` is the one that the
+/// server leads.
 pub async fn run(
     identity: &mut LocalIdentity,
     announcement: &Announcement,
+    project: Option<&Project>,
     mut reports: Reports,
     destinations: Destinations,
     schedule: Schedule,
@@ -136,6 +142,10 @@ pub async fn run(
     // What the Hubs were told last, and when.
     let mut told: Option<Status> = None;
     let mut told_at: Option<Instant> = None;
+    let mut project = project.map(|project| SignedProject {
+        project,
+        record: None,
+    });
     tokio::pin!(stop);
     loop {
         let status = reports.borrow_and_update().clone();
@@ -148,7 +158,15 @@ pub async fn run(
             () = tokio::time::sleep_until(due), if is_needed => {}
         }
         let is_first = told_at.is_none();
-        match sign(identity, announcement, status.as_ref(), &mut old_game) {
+        let signed = sign(identity, announcement, status.as_ref(), &mut old_game);
+        let signed = signed.and_then(|mut records| {
+            if let Some(project) = &mut project {
+                // The announcement stays the last one, see `listed_until`.
+                records.insert(records.len() - 1, project.record(identity)?);
+            }
+            Ok(records)
+        });
+        match signed {
             Ok(records) => {
                 drop(sender.send(batch(identity, records)));
                 told = status;
@@ -190,6 +208,26 @@ impl Schedule {
 
 fn endpoints_of(status: Option<&Status>) -> &[Endpoint] {
     status.map_or(&[], |status| &status.endpoints)
+}
+
+/// The project that the server leads, with its record.
+struct SignedProject<'a> {
+    project: &'a Project,
+    record: Option<Record>,
+}
+
+impl SignedProject<'_> {
+    /// Signed again long before it ends, but not with each announcement, because
+    /// every new version goes to all Hubs.
+    fn record(&mut self, identity: &mut LocalIdentity) -> Result<Record> {
+        let now = system_clock();
+        let is_fresh = |record: &&Record| now < record.ts() + PROJECT_RENEWAL_MS;
+        if let Some(record) = self.record.as_ref().filter(is_fresh) {
+            return Ok(record.clone());
+        }
+        let record = identity.announce_project(self.project, now)?;
+        Ok(self.record.insert(record).clone())
+    }
 }
 
 /// Signs what the Hubs should know now.

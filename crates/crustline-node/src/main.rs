@@ -34,7 +34,8 @@ use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
     AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
-    PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+    Membership, PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
+    sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use crustline_relay::address::RelayAddress;
@@ -397,6 +398,7 @@ impl Node {
                     summary: options.summary,
                     unknown: toml::Table::new(),
                 },
+                project: None,
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
                 update: None,
@@ -529,7 +531,14 @@ impl Node {
             }),
             board: board.clone(),
         };
-        let announcement = announcement(&settings);
+        let membership = settings.project.as_ref();
+        let membership =
+            membership.map(|project| project.membership(identity.id(), &settings.game));
+        let membership = membership.transpose()?;
+        let announcement = Announcement {
+            project: membership.as_ref().map(|project| project.id(identity.id())),
+            ..announcement(&settings)
+        };
         let (told, told_by_game) = watch::channel(None);
         let reports = status::prefer(told_by_game, reports(&settings));
         let relays = protected.as_ref().map(Protected::relays);
@@ -589,6 +598,10 @@ impl Node {
                 run(
                     &mut identity,
                     &announcement,
+                    match &membership {
+                        Some(Membership::Leader(project)) => Some(project),
+                        _ => None,
+                    },
                     reports,
                     destinations,
                     schedule,
@@ -706,6 +719,7 @@ fn announcement(settings: &Settings) -> Announcement {
         queue: 0,
         compat: None,
         about: settings.about.to_about(),
+        project: None,
     }
 }
 

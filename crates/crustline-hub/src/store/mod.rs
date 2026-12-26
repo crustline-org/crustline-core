@@ -18,9 +18,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::identity::Identity;
+use crustline_core::project;
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::{Code, DELTA_MS};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 
 use accept::Admission;
 pub use accept::Outcome;
@@ -349,6 +350,20 @@ impl Store {
             Some(_) => "game = ?3",
             None => "game IS NOT NULL AND ?3 IS NULL",
         };
+        self.listed(filter, params![after, now, game])
+    }
+
+    /// Valid records of projects, of all games or of one, in pages like those of
+    /// [`Self::servers`].
+    pub fn projects(&self, game: Option<&str>, after: u64, now: u64) -> Result<CatalogPage> {
+        self.listed(
+            "own.type = ?4 AND (?3 IS NULL OR own.tag = ?3)",
+            params![after, now, game.map(str::as_bytes), project::KIND],
+        )
+    }
+
+    /// `values` begin with the place to continue after and the time.
+    fn listed(&self, filter: &str, values: &[&dyn ToSql]) -> Result<CatalogPage> {
         let mut query = self.db.prepare_cached(&format!(
             "SELECT own.row, inception, delegations.wire, own.wire
              FROM records AS own
@@ -357,13 +372,13 @@ impl Store {
              WHERE own.row > ?1 AND valid_until >= ?2 AND {filter}
              ORDER BY own.row"
         ))?;
-        let mut rows = query.query(params![after, now, game])?;
+        let mut rows = query.query(values)?;
         let mut page = CatalogPage {
             servers: Vec::new(),
             next: None,
         };
         let mut size = 0;
-        let mut last = after;
+        let mut last = None;
         while let Some(row) = rows.next()? {
             let server = ListedServer {
                 inception: row.get(1)?,
@@ -372,10 +387,10 @@ impl Store {
             };
             size += server.inception.len() + server.delegation.len() + server.announcement.len();
             if size > PAGE_SIZE {
-                page.next = Some(last);
+                page.next = last;
                 break;
             }
-            last = row.get(0)?;
+            last = Some(row.get(0)?);
             page.servers.push(server);
         }
         Ok(page)

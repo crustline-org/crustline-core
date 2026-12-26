@@ -18,6 +18,7 @@ use crustline_client::profile::{Profile, SavedServer};
 use crustline_client::visit::{self, Visited};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
+use crustline_core::project::Project;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::AddressRange;
@@ -268,7 +269,10 @@ async fn main() -> Result<ExitCode> {
     let mut hubs = hubs.open(network)?;
     let found = hubs.ask(&question).await?;
     for server in &found.catalog.servers {
-        println!("{}", describe(server, found.asked));
+        println!(
+            "{}",
+            describe(server, found.catalog.project_of(server), found.asked)
+        );
     }
     hubs.remember(Vec::new()).await;
     if found.catalog.servers.is_empty() {
@@ -342,7 +346,7 @@ fn short(player: &[u8; 32]) -> String {
     hex::encode(&player[..8])
 }
 
-fn describe(server: &Server, asked: usize) -> String {
+fn describe(server: &Server, project: Option<&Project>, asked: usize) -> String {
     let info = &server.announcement;
     let mut text = format!(
         "{}\n  id       {}\n  game     {}\n  players  {}/{}\n  hubs     {} of {asked}\n",
@@ -353,6 +357,9 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    if let Some(project) = project {
+        let _ = writeln!(text, "  project  {}", printable(&project.name));
+    }
     if info.queue > 0 {
         let _ = writeln!(text, "  queue    {}", info.queue);
     }

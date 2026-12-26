@@ -86,6 +86,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `POST /crustline/v1/reach` | Whether this Hub can [reach a server](#checking-whether-a-server-can-be-reached) |
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |
 | `GET /crustline/v1/servers?game=&after=` | Servers with a valid announcement, and what is needed to verify them |
+| `GET /crustline/v1/projects?game=&after=` | Records of [projects](../crustline-node/README.md#several-servers-as-one-project), in the same form |
 | `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |
 | `GET /crustline/v1/sync/log?since=&games=` | Changes after a position |
 | `GET /crustline/v1/sync/heads?after=&games=` | Headers of everything |

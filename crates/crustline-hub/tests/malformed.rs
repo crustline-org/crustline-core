@@ -143,6 +143,7 @@ fn announce(server: &Server, ts: u64, name: &str) -> Record {
         queue: 0,
         compat: None,
         about: Default::default(),
+        project: None,
     };
     let mut draft = server.draft(ts, name);
     draft.body = announcement.to_body();

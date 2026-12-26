@@ -230,6 +230,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
             queue: 0,
             compat: None,
             about: Default::default(),
+            project: None,
         };
         let reports = status::fixed(Status {
             name: "one".into(),
@@ -241,6 +242,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
         run(
             &mut server,
             &announcement,
+            None,
             reports,
             destinations,
             schedule,

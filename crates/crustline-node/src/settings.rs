@@ -50,8 +50,10 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
+use crustline_core::project::Project;
+use crustline_core::record::SubjectId;
 use crustline_net::hub::HubAddress;
 use crustline_relay::address::RelayAddress;
 use encoding_rs::Encoding;
@@ -108,6 +110,9 @@ pub struct Settings {
     /// What helps people to choose the server.
     #[serde(default, skip_serializing_if = "AboutSettings::is_empty")]
     pub about: AboutSettings,
+    /// For an owner with several servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectSettings>,
     #[serde(default)]
     pub hub: HubSettings,
     #[serde(default)]
@@ -182,31 +187,121 @@ impl AboutSettings {
     }
 
     /// Others would leave out what is not allowed, and the owner would wonder.
-    fn check(&self) -> Result<()> {
+    fn check(&self, table: &str) -> Result<()> {
         ensure!(
             self.languages.len() <= About::MAX_LANGUAGES,
-            "[about] has more than {} languages",
+            "[{table}] has more than {} languages",
             About::MAX_LANGUAGES
         );
         for code in &self.languages {
             ensure!(
                 About::is_language(code),
-                "[about] has the language {code:?}, but expected a code such as \"en\""
+                "[{table}] has the language {code:?}, but expected a code such as \"en\""
             );
         }
         let length = self.mode.as_ref().map_or(0, |mode| mode.chars().count());
         ensure!(
             length <= About::MAX_MODE,
-            "the mode in [about] has {length} characters, but at most {} are allowed",
+            "the mode in [{table}] has {length} characters, but at most {} are allowed",
             About::MAX_MODE
         );
         ensure!(
             self.summary.as_deref().is_none_or(About::is_summary),
-            "the summary in [about] must be one line of at most {} characters",
+            "the summary in [{table}] must be one line of at most {} characters",
             About::MAX_SUMMARY
         );
         Ok(())
     }
+}
+
+/// The project to which the server belongs. One server leads it: it has the
+/// name of the project and names the others. These have only `id`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    /// The ServerID of the server that leads the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The ServerIDs of the other servers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
+    /// `languages`, `mode` and `summary` of the whole project. What this version
+    /// does not know is kept there too, see [`Settings`].
+    #[serde(flatten)]
+    pub about: AboutSettings,
+}
+
+/// What a server says about its project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Membership {
+    /// The server leads this project.
+    Leader(Project),
+    Member(SubjectId),
+}
+
+impl Membership {
+    /// The ServerID that names the project, for the announcement of `server`.
+    pub fn id(&self, server: SubjectId) -> SubjectId {
+        match self {
+            Self::Leader(_) => server,
+            Self::Member(id) => *id,
+        }
+    }
+}
+
+impl ProjectSettings {
+    const MAX_NAME: usize = 128;
+
+    /// `server` is the one that has these settings.
+    pub fn membership(&self, server: SubjectId, game: &str) -> Result<Membership> {
+        let others = self.servers.iter().map(|id| read_id(id));
+        let others = others.collect::<Result<Vec<_>>>()?;
+        let name = match (&self.id, &self.name) {
+            (Some(id), None) => {
+                ensure!(
+                    others.is_empty() && self.about.to_about() == About::default(),
+                    "[project] has `id`, so the server with that ServerID says everything else"
+                );
+                return read_id(id).map(Membership::Member);
+            }
+            (None, Some(name)) => name.trim(),
+            _ => bail!("[project] needs either `name` or the `id` of the server that leads it"),
+        };
+        ensure!(
+            !name.is_empty()
+                && name.chars().count() <= Self::MAX_NAME
+                && !name.contains(char::is_control),
+            "the name in [project] must be one line of at most {} characters",
+            Self::MAX_NAME
+        );
+        let mut servers = vec![server];
+        for id in others {
+            if !servers.contains(&id) {
+                servers.push(id);
+            }
+        }
+        ensure!(
+            servers.len() <= Project::MAX_SERVERS,
+            "[project] has more than {} servers",
+            Project::MAX_SERVERS
+        );
+        Ok(Membership::Leader(Project {
+            name: name.into(),
+            game: game.into(),
+            servers,
+            about: self.about.to_about(),
+        }))
+    }
+}
+
+fn read_id(text: &str) -> Result<SubjectId> {
+    let mut id = [0; 32];
+    hex::decode_to_slice(text, &mut id).with_context(|| {
+        format!("[project] has {text:?}, but a ServerID has 64 hexadecimal digits")
+    })?;
+    Ok(SubjectId(id))
 }
 
 pub fn default_encoding() -> &'static Encoding {
@@ -378,7 +473,12 @@ impl Settings {
     /// What does not fit together. A server that should be hidden must not start
     /// if something would show its address.
     pub fn check(&self) -> Result<()> {
-        self.about.check()?;
+        self.about.check("about")?;
+        if let Some(project) = &self.project {
+            project.about.check("project")?;
+            // The identity of this server does not matter for mistakes.
+            project.membership(SubjectId([0; 32]), &self.game)?;
+        }
         ensure!(
             self.devices.check == DeviceCheckKind::Off || self.devices.roots.is_some(),
             "the device check needs `roots` in [devices]: without the root certificates of chip \
@@ -429,6 +529,10 @@ impl Settings {
         let tables = [
             ("query", self.query.as_ref().map(|query| &query.unknown)),
             ("about", Some(&self.about.unknown)),
+            (
+                "project",
+                self.project.as_ref().map(|project| &project.about.unknown),
+            ),
             ("hub", Some(&self.hub.unknown)),
             ("panel", Some(&self.panel.unknown)),
             ("local_api", Some(&self.local_api.unknown)),
@@ -638,6 +742,41 @@ mod tests {
             ("summary = \"two\\nlines\"", "one line"),
         ] {
             let error = check(mistake).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_project_is_led_by_one_server() {
+        let own = SubjectId([1; 32]);
+        let other = "ab".repeat(32);
+        let read = |project: &str| {
+            let text = format!("{MINIMAL}\n[project]\n{project}");
+            let settings: Settings = toml::from_str(&text).unwrap();
+            settings.check()?;
+            settings.project.unwrap().membership(own, "game")
+        };
+        let leader = format!("name = \"Залив\"\nservers = [\"{other}\"]\nsummary = \"Море\"");
+        let Membership::Leader(project) = read(&leader).unwrap() else {
+            panic!("the server leads the project");
+        };
+        assert_eq!(project.servers, [own, SubjectId([0xab; 32])]);
+        assert_eq!(project.about.summary.as_deref(), Some("Море"));
+        let member = read(&format!("id = \"{other}\"")).unwrap();
+        assert_eq!(member.id(own), SubjectId([0xab; 32]));
+
+        for (mistake, expected) in [
+            (String::new(), "either `name` or the `id`"),
+            (format!("name = \"x\"\nid = \"{other}\""), "either"),
+            (
+                format!("id = \"{other}\"\nsummary = \"x\""),
+                "everything else",
+            ),
+            ("id = \"ab\"".into(), "64 hexadecimal"),
+            ("name = \" \"".into(), "one line"),
+            ("name = \"x\"\nlanguages = [\"X\"]".into(), "[project]"),
+        ] {
+            let error = format!("{:#}", read(&mistake).unwrap_err());
             assert!(error.contains(expected), "{error}");
         }
     }

@@ -92,6 +92,7 @@ fn announcement(host: &str, port: u16) -> Announcement {
         queue: 0,
         compat: None,
         about: Default::default(),
+        project: None,
     }
 }
 
@@ -241,6 +242,7 @@ async fn a_node_learns_the_result_by_itself() {
         run(
             &mut identity,
             &announcement,
+            None,
             reports,
             destinations,
             schedule,

@@ -13,6 +13,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::hub_announcement::{self, HubAnnouncement};
 use crustline_core::identity::{ANNOUNCE, D_MAX, ENDPOINT, Identity, NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
+use crustline_core::project::{self, Project};
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
@@ -148,6 +149,12 @@ impl LocalIdentity {
     /// Signs the deletion of all earlier announcements for the game.
     pub fn withdraw(&mut self, game: &str, now: u64) -> Result<Record> {
         self.sign_for_game(game, None, now)
+    }
+
+    /// For the server that leads a project.
+    pub fn announce_project(&mut self, project: &Project, now: u64) -> Result<Record> {
+        let kind = (project::KIND, project::LIFETIME_MS);
+        self.sign(kind, Some(&project.game), Some(project.to_body()), now)
     }
 
     /// For the identity of a Hub.

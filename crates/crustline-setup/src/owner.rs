@@ -157,6 +157,7 @@ pub fn choose_settings(
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
         about: AboutSettings::default(),
+        project: None,
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
         update: None,

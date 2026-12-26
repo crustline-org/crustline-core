@@ -5,7 +5,8 @@
 
 use crate::cbor::Value;
 use crate::compat::Descriptor;
-use crate::record::Record;
+use crate::project::read_id;
+use crate::record::{Record, SubjectId};
 
 pub const KIND: &str = "server.announce";
 /// How long an announcement is valid, in milliseconds.
@@ -26,6 +27,9 @@ pub struct Announcement {
     /// What the game of a player has to be like.
     pub compat: Option<Descriptor>,
     pub about: About,
+    /// The server that leads the project to which this one belongs. It is only
+    /// a claim: see [`crate::project`].
+    pub project: Option<SubjectId>,
 }
 
 /// What people see in a list to choose a server. Longer texts belong in
@@ -60,7 +64,7 @@ impl About {
             && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
     }
 
-    fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
         let languages = self.languages.iter().map(Value::text);
         let languages = (!self.languages.is_empty()).then(|| Value::Array(languages.collect()));
         let mode = self.mode.as_ref().map(Value::text);
@@ -71,7 +75,7 @@ impl About {
     }
 
     /// What breaks a rule is left out, because the server can still be joined.
-    fn from_body(body: &Value) -> Self {
+    pub(crate) fn from_body(body: &Value) -> Self {
         let languages = match field(body, 5) {
             Some(Value::Array(items)) => items.as_slice(),
             _ => &[],
@@ -139,6 +143,8 @@ impl Announcement {
         if self.queue > 0 {
             fields.push((Value::Uint(8), Value::Uint(self.queue)));
         }
+        let project = self.project.map(|id| Value::Bytes(id.0.into()));
+        fields.extend(project.map(|id| (Value::Uint(9), id)));
         Value::Map(fields)
     }
 
@@ -162,6 +168,7 @@ impl Announcement {
             queue: uint(body, 8).unwrap_or(0),
             compat: field(body, 4).map(Descriptor::from_value),
             about: About::from_body(body),
+            project: field(body, 9).and_then(read_id),
         })
     }
 }
@@ -243,7 +250,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
-    use crate::record::{Draft, Network, Signer, SubjectId};
+    use crate::record::{Draft, Network, Signer};
 
     fn announcement() -> Announcement {
         Announcement {
@@ -269,6 +276,7 @@ mod tests {
                 mode: Some("Roleplay".into()),
                 summary: Some("A town by the sea".into()),
             },
+            project: Some(SubjectId([4; 32])),
         }
     }
 
