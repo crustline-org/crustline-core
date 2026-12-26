@@ -3,7 +3,7 @@
 Asks several Hubs for servers, verifies every record, merges the results and signs the player in. The library is also what the [node](../crustline-node/README.md) uses to publish and what the [launcher](https://github.com/crustline-org/crustline-launcher) is built on.
 
 > [!WARNING]
-> This is an experiment. The program stores the secret of the player without a password. A program that uses the library can [encrypt it](src/profile.rs) with `Profile::create_protected`.
+> This is an experiment. The program stores the secret of the player without a password, unless [the keeper](#keep-the-secret-away-from-other-programs) has it. A program that uses the library can [encrypt it](src/profile.rs) with `Profile::create_protected`.
 
 ```sh
 crustline servers --network 0011223344556677 --hub 'https://127.0.0.1:8443#<HubID>' --hub 'https://127.0.0.1:8444#<HubID>'
@@ -28,6 +28,16 @@ Every server recognizes the player, because the key for each server comes from t
 - **A player already on the computer is not replaced.** Choose another file with `--player`, and name it in `join`, `play` and `launch` too.
 
 Without a terminal, the phrase is read from the standard input. It is not an option of the command, because other programs can see those.
+
+## Keep the secret away from other programs
+
+On Windows, the [Crustline service](../../docs/player-keeper.md) can hold the secret instead of the file. Programs then get signatures from it, never the secret:
+
+```sh
+crustline create-player --keeper --network 0011223344556677
+```
+
+A player from before enters the 24 words with `crustline-chip.exe player restore`, in a window opened with "Run as administrator". After that, `crustline move-player` compares the two and removes the secret from the file.
 
 ## Find and join servers
 

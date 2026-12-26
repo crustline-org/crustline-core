@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crustline_chip::keeper::{Caller, Keeper, Vault};
 use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint as Address, Kind, Purpose, Transport};
@@ -280,4 +281,39 @@ async fn a_server_cannot_send_players_to_local_addresses() {
     }
     let visitor = tokio::time::timeout(Duration::from_millis(200), local.accept()).await;
     assert!(visitor.is_err(), "somebody has connected");
+}
+
+/// The program that signs in never has the secret, and the server cannot tell
+/// the difference.
+#[tokio::test]
+async fn the_keeper_signs_in_as_the_same_player() {
+    let node = Node::start(1, NOW).await;
+    let before = join_at(node.port, &node.target(), 1).await.unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let ask = |is_administrator| {
+        let vault = Vault::new(directory.path().into());
+        let caller = Caller {
+            person: "S-1-5-21-1".into(),
+            is_administrator,
+        };
+        Keeper::new(
+            NET,
+            Box::new(move |request| Ok(vault.answer(&caller, request, NOW))),
+        )
+    };
+    ask(true).restore(None, &Entropy::new([1; 32])).unwrap();
+    let launcher = ask(false);
+    for identity in [&[], node.identity.as_slice()] {
+        let target = Target {
+            identity,
+            ..node.target()
+        };
+        let addresses = [address(node.port, 0)];
+        let allowed = this_machine();
+        let joined = join(&target, &addresses, &allowed, &launcher, NOW, None);
+        let joined = joined.await.unwrap();
+        assert!(!joined.is_new);
+        assert_eq!(joined.player, before.player);
+    }
 }

@@ -664,6 +664,7 @@ dependencies = [
  "axum",
  "clap",
  "crust-updater",
+ "crustline-chip",
  "crustline-client",
  "crustline-core",
  "crustline-device",

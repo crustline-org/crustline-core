@@ -1,15 +1,17 @@
-//! What the client keeps for a player: the account secret and the servers
-//! that the player has joined.
+//! What the client keeps for a player: the account secret, unless the keeper
+//! has it, and the servers that the player has joined.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
+use crustline_chip::keeper::{Keeper, Player};
 use crustline_core::announcement::{Announcement, Endpoint};
 use crustline_core::cbor::{self, Value};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, Record, SubjectId};
-use crustline_net::private_file;
+use crustline_net::{private_file, random};
 use zeroize::Zeroizing;
 
 /// Keeps the file within the limits of the CBOR profile.
@@ -39,7 +41,8 @@ pub struct Profile {
     path: PathBuf,
     protection: Box<dyn Protection>,
     network: Network,
-    secret: Entropy,
+    /// `None` if the keeper of this computer has it.
+    secret: Option<Entropy>,
     servers: BTreeMap<[u8; 32], SavedServer>,
 }
 
@@ -73,6 +76,20 @@ impl Profile {
         path: &Path,
         network: Network,
         secret: Entropy,
+        protection: Box<dyn Protection>,
+    ) -> Result<Self> {
+        Self::create_with(path, network, Some(secret), protection)
+    }
+
+    /// For a player whose secret the keeper of this computer has.
+    pub fn create_in_keeper(path: &Path, network: Network) -> Result<Self> {
+        Self::create_with(path, network, None, Box::new(Unprotected))
+    }
+
+    fn create_with(
+        path: &Path,
+        network: Network,
+        secret: Option<Entropy>,
         protection: Box<dyn Protection>,
     ) -> Result<Self> {
         ensure!(
@@ -116,8 +133,38 @@ impl Profile {
         self.network
     }
 
-    pub fn secret(&self) -> &Entropy {
-        &self.secret
+    /// `None` if the keeper of this computer has it.
+    pub fn secret(&self) -> Option<&Entropy> {
+        self.secret.as_ref()
+    }
+
+    /// Who signs in: this program with the secret, or the keeper.
+    pub fn player(&self) -> Result<Arc<dyn Player>> {
+        Ok(match &self.secret {
+            Some(secret) => Arc::new(Entropy::new(*secret.as_bytes())),
+            None => Arc::new(Keeper::of_this_computer(self.network)?),
+        })
+    }
+
+    /// Leaves the secret to the keeper and removes it from the file. The
+    /// keeper has to have the same player already.
+    pub fn move_to(&mut self, keeper: &dyn Player) -> Result<()> {
+        let secret = self
+            .secret
+            .as_ref()
+            .context("the keeper has this player already")?;
+        // The key for any server shows whether the two secrets are the same.
+        let server = SubjectId(random()?);
+        ensure!(
+            keeper.key(server)? == secret.key(server)?,
+            "the keeper has another player, so nothing was changed"
+        );
+        let secret = self.secret.take();
+        if let Err(error) = self.save() {
+            self.secret = secret;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn server(&self, id: SubjectId) -> Option<&SavedServer> {
@@ -152,7 +199,10 @@ impl Profile {
         });
         let fields = Value::Array(vec![
             Value::Bytes(self.network.0.into()),
-            Value::Bytes(self.secret.as_bytes().to_vec()),
+            match &self.secret {
+                Some(secret) => Value::Bytes(secret.as_bytes().to_vec()),
+                None => Value::Null,
+            },
             Value::Array(servers.collect()),
         ]);
         let plain = Zeroizing::new(cbor::encode(&fields));
@@ -160,16 +210,18 @@ impl Profile {
     }
 }
 
-type Contents = (Network, Entropy, BTreeMap<[u8; 32], SavedServer>);
+type Contents = (Network, Option<Entropy>, BTreeMap<[u8; 32], SavedServer>);
 
 fn read(bytes: &[u8]) -> Result<Contents> {
-    let [
-        Value::Bytes(network),
-        Value::Bytes(secret),
-        Value::Array(servers),
-    ] = array(bytes)?
-    else {
+    let [Value::Bytes(network), secret, Value::Array(servers)] = array(bytes)? else {
         bail!("unexpected fields");
+    };
+    let secret = match secret {
+        Value::Bytes(secret) => Some(Entropy::new(
+            secret.try_into().ok().context("wrong length")?,
+        )),
+        Value::Null => None,
+        _ => bail!("unexpected fields"),
     };
     let servers = servers.into_iter().map(|server| match server {
         Value::Bytes(server) => read_server(&server),
@@ -177,7 +229,7 @@ fn read(bytes: &[u8]) -> Result<Contents> {
     });
     Ok((
         Network(network.try_into().ok().context("wrong length")?),
-        Entropy::new(secret.try_into().ok().context("wrong length")?),
+        secret,
         servers.collect::<Result<_>>()?,
     ))
 }
@@ -247,6 +299,30 @@ mod tests {
     }
 
     #[test]
+    fn the_secret_leaves_the_file_only_if_the_keeper_has_the_same() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("player.profile");
+        let mut profile = Profile::create(&path, Network([1; 8]), Entropy::new([2; 32])).unwrap();
+        let server = SavedServer {
+            identity: Vec::new(),
+            announcement: vec![3],
+        };
+        profile.remember(SubjectId([4; 32]), server).unwrap();
+
+        // Secrets stand for the keeper: it answers in the same way.
+        assert!(profile.move_to(&Entropy::new([5; 32])).is_err());
+        assert!(Profile::open(&path).unwrap().secret().is_some());
+
+        profile.move_to(&Entropy::new([2; 32])).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(32).any(|part| part == [2; 32]));
+        let mut again = Profile::open(&path).unwrap();
+        assert!(again.secret().is_none());
+        assert_eq!(again.servers().count(), 1, "the servers stay");
+        assert!(again.move_to(&Entropy::new([2; 32])).is_err());
+    }
+
+    #[test]
     fn a_full_profile_can_be_read_again() {
         let path = std::env::temp_dir().join(format!("crustline-{}.profile", std::process::id()));
         let _ = std::fs::remove_file(&path);
@@ -270,6 +346,6 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(again.servers.len(), MAX_SERVERS);
         assert_eq!(again.server(SubjectId(id(5))), Some(&server));
-        assert_eq!(again.secret().as_bytes(), &[2; 32]);
+        assert_eq!(again.secret().unwrap().as_bytes(), &[2; 32]);
     }
 }

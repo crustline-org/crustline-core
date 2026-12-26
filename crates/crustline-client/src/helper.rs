@@ -21,9 +21,9 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crustline_chip::keeper::{Player, Question};
 use crustline_core::announcement::Endpoint;
-use crustline_core::join::{Attempt, Place, game_channel, player_key};
-use crustline_core::phrase::Entropy;
+use crustline_core::join::{Attempt, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::loopback::{bearer, local_host};
 use crustline_net::outgoing::AddressRange;
@@ -49,7 +49,7 @@ pub struct Visit {
     pub identity: Vec<Vec<u8>>,
     pub endpoints: Vec<Endpoint>,
     pub allowed: Vec<AddressRange>,
-    pub secret: Entropy,
+    pub player: Arc<dyn Player>,
     pub nickname: Option<String>,
     pub about: About,
 }
@@ -197,7 +197,7 @@ impl Helper {
         about
     }
 
-    fn prove(&self, request: &Question) -> Result<Value> {
+    fn prove(&self, request: &Proof) -> Result<Value> {
         let visit = self.visit();
         let nonce = self.lock_nonce().take();
         let Some(client_nonce) = nonce else {
@@ -218,11 +218,17 @@ impl Helper {
         let signature = parse(&challenge.signature)?;
         let target = visit.target();
         verify_game_server(&target, &attempt, &identity, &signature, system_clock())?;
-        let key = player_key(&visit.secret, visit.server);
+        let player = visit.player.key(visit.server)?;
+        let answer = visit.player.sign(&Question {
+            attempt: attempt.clone(),
+            proof: signature,
+            known: visit.identity.clone(),
+            shown: identity,
+        })?;
         Ok(json!({
             "server_nonce": challenge.server_nonce,
-            "player": hex::encode(key.verifying_key().to_bytes()),
-            "signature": hex::encode(attempt.sign_as_player(&key)),
+            "player": hex::encode(player),
+            "signature": hex::encode(answer),
             "nickname": visit.nickname,
         }))
     }
@@ -326,7 +332,7 @@ async fn token(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refusal
         &target,
         &visit.endpoints,
         &visit.allowed,
-        &visit.secret,
+        visit.player.as_ref(),
         system_clock(),
         visit.nickname.as_deref(),
         chip.as_ref().map(|chip| chip as &dyn Chip),
@@ -345,7 +351,7 @@ async fn hello(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refusal
 }
 
 #[derive(Deserialize)]
-struct Question {
+struct Proof {
     binding: String,
     challenge: Challenge,
 }
@@ -360,7 +366,7 @@ struct Challenge {
 
 async fn prove(
     State(helper): State<Arc<Helper>>,
-    body: Result<Json<Question>, JsonRejection>,
+    body: Result<Json<Proof>, JsonRejection>,
 ) -> Result<Json<Value>, Refusal> {
     let Json(question) = body?;
     Ok(Json(helper.prove(&question)?))
@@ -372,6 +378,7 @@ mod tests {
     use tokio::net::TcpStream;
 
     use super::*;
+    use crustline_core::phrase::Entropy;
 
     fn visit_of(id: u8) -> Visit {
         let about = About {
@@ -388,7 +395,7 @@ mod tests {
             identity: Vec::new(),
             endpoints: Vec::new(),
             allowed: Vec::new(),
-            secret: Entropy::new([7; 32]),
+            player: Arc::new(Entropy::new([7; 32])),
             nickname: about.nickname.clone(),
             about,
         }
