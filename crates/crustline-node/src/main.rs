@@ -96,7 +96,8 @@ enum AdapterCommand {
     Add {
         /// Name to recognize it by, such as open-mp.
         name: String,
-        /// What it may do.
+        /// What it may do. The right to ban has to be named, because it is
+        /// not among the usual ones.
         #[arg(
             long,
             value_enum,

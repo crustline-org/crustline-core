@@ -28,12 +28,13 @@ use tokio::time::Instant;
 use crate::adapters::{Adapters, Right};
 use crate::endpoint::{Endpoint, Proof, Refused};
 use crate::events::{BanNotice, News};
+use crate::panel::MAX_REASON;
 use crate::status::Told;
 use crate::tokens::{Redeemed, Visitor};
 use crustline_net::loopback::{bearer, local_host};
 
 /// Grows when something is added. Nothing is removed within `/local/v1`.
-const LEVEL: u32 = 1;
+const LEVEL: u32 = 2;
 const MAX_BODY: usize = 128 * 1024;
 /// Most players in one question about bans.
 const MAX_CHECKED: usize = 1000;
@@ -116,6 +117,10 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/local/v1/session/end", post(end_session))
         .route("/local/v1/players/check", post(check_players))
         .route("/local/v1/events", get(events))
+        .route("/local/v1/door/players", get(door_players))
+        .route("/local/v1/bans", get(bans))
+        .route("/local/v1/bans/add", post(add_ban))
+        .route("/local/v1/bans/lift", post(lift_ban))
         .fallback(async || Failure::Unknown)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(from_fn(no_browsers))
@@ -156,6 +161,7 @@ enum Failure {
     Forbidden(&'static str),
     Malformed(String),
     Unknown,
+    UnknownPlayer,
     TokenInvalid,
     Unproven(&'static str),
     Banned(BanNotice),
@@ -181,6 +187,11 @@ impl IntoResponse for Failure {
                 StatusCode::NOT_FOUND,
                 "unknown_method",
                 "this version of crustd does not have this method".into(),
+            ),
+            Self::UnknownPlayer => (
+                StatusCode::NOT_FOUND,
+                "unknown_player",
+                "this player has never signed in here".into(),
             ),
             Self::TokenInvalid => (
                 StatusCode::FORBIDDEN,
@@ -446,6 +457,77 @@ async fn events(
         }
     }
     Ok(Json(events.since(after.as_deref())))
+}
+
+/// Players who have entered the game through the door, as the game sees them.
+async fn door_players(State(shared): Api, headers: HeaderMap) -> Answer {
+    shared.authorize(&headers, Some(Right::Bans))?;
+    let door = shared.api.endpoint.door();
+    let visitors = door.map(|door| door.visitors()).unwrap_or_default();
+    let players = visitors.iter().map(|visitor| {
+        json!({
+            "player": hex::encode(visitor.player),
+            "address": visitor.address,
+        })
+    });
+    Ok(Json(json!({ "players": players.collect::<Vec<_>>() })))
+}
+
+async fn bans(State(shared): Api, headers: HeaderMap) -> Answer {
+    shared.authorize(&headers, Some(Right::Bans))?;
+    let task = move || shared.api.endpoint.all_active_bans();
+    let bans = blocking(task).await?.map_err(Failure::Internal)?;
+    let bans: Vec<_> = bans.iter().map(BanNotice::from).collect();
+    Ok(Json(json!({ "bans": bans })))
+}
+
+#[derive(Deserialize)]
+struct NewBan {
+    player: String,
+    #[serde(default)]
+    reason: String,
+    /// Unix milliseconds.
+    expires: Option<u64>,
+}
+
+/// Replaces an earlier ban of the player.
+async fn add_ban(State(shared): Api, headers: HeaderMap, body: Body<NewBan>) -> Answer {
+    shared.authorize(&headers, Some(Right::Bans))?;
+    let Json(NewBan {
+        player,
+        reason,
+        expires,
+    }) = body?;
+    let player = parse("player", &player)?;
+    if reason.chars().count() > MAX_REASON || reason.contains(char::is_control) {
+        return Err(Failure::Malformed(format!(
+            "the reason must be one line of at most {MAX_REASON} characters"
+        )));
+    }
+    if expires.is_some_and(|expires| i64::try_from(expires).is_err()) {
+        return Err(Failure::Malformed("expires is too large".into()));
+    }
+    let task = move || shared.api.endpoint.ban_now(&player, &reason, expires);
+    if blocking(task).await?.map_err(Failure::Internal)? {
+        done()
+    } else {
+        Err(Failure::UnknownPlayer)
+    }
+}
+
+#[derive(Deserialize)]
+struct Pardon {
+    player: String,
+}
+
+/// Any ban, whoever has made it.
+async fn lift_ban(State(shared): Api, headers: HeaderMap, body: Body<Pardon>) -> Answer {
+    shared.authorize(&headers, Some(Right::Bans))?;
+    let Json(Pardon { player }) = body?;
+    let player = parse("player", &player)?;
+    let task = move || shared.api.endpoint.lift_ban(&player);
+    let lifted = blocking(task).await?.map_err(Failure::Internal)?;
+    Ok(Json(json!({ "lifted": lifted })))
 }
 
 fn parse<const N: usize>(field: &str, text: &str) -> Result<[u8; N], Failure> {

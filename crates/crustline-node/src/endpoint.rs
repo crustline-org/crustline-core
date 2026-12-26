@@ -415,6 +415,23 @@ impl Endpoint {
         bans.flatten().collect()
     }
 
+    /// Everybody who is banned now.
+    pub fn all_active_bans(&self) -> Result<Vec<Ban>> {
+        let now = (self.clock)();
+        lock(&self.accounts).all_active_bans(now)
+    }
+
+    /// Returns whether there was a ban to lift.
+    pub fn lift_ban(&self, player: &[u8; 32]) -> Result<bool> {
+        let now = (self.clock)();
+        lock(&self.accounts).lift_ban(player, now)
+    }
+
+    /// As [`Self::ban`], from now on.
+    pub fn ban_now(&self, player: &[u8; 32], reason: &str, expires: Option<u64>) -> Result<bool> {
+        self.ban(player, reason, expires, (self.clock)())
+    }
+
     /// Bans a player and shows them out. Returns whether the player is known.
     pub fn ban(
         &self,
