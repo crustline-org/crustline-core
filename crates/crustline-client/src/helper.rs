@@ -33,7 +33,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
-use crate::join::{Target, join, verify_game_server};
+use crate::device::{self, Chip};
+use crate::join::{Target, join_from, verify_game_server};
 
 /// Tells the game where this program is: `127.0.0.1:PORT/SECRET`.
 pub const VARIABLE: &str = "CRUSTLINE_SESSION";
@@ -320,13 +321,15 @@ async fn choose(
 async fn token(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refusal> {
     let visit = helper.visit();
     let target = visit.target();
-    let joined = join(
+    let chip = device::this_computer();
+    let joined = join_from(
         &target,
         &visit.endpoints,
         &visit.allowed,
         &visit.secret,
         system_clock(),
         visit.nickname.as_deref(),
+        chip.as_ref().map(|chip| chip as &dyn Chip),
     );
     let token = joined.await?.token;
     let token = token.ok_or_else(|| anyhow::anyhow!("this server is too old to give tokens"))?;

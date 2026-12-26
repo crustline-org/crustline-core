@@ -14,7 +14,7 @@ This document records what was decided, how the check works, what it cannot do a
 | D4 | Servers exchange ban records through a Hub. An administrator sees where a device is banned, why and until when. |
 | D5 | A ban by device and a ban record in a Hub always expire. |
 | D6 | Linking to third-party accounts is not built by the project. An owner who wants it plugs in their own check through the identity mapping interface ([plan, 6.5](plan/06-players.md)). |
-| D7 | On Windows the client installs a small system service once. It performs the step that Windows reserves for administrators and certifies the login key, which the game creates and keeps. The player sees one prompt at installation and none per server. |
+| D7 | On Windows the client installs a small system service once. It performs the one step that Windows reserves for administrators. The game creates and keeps the keys and does everything else itself. The player sees one prompt at installation and none per server. |
 
 These decisions replace two statements of the plan, section 6.7: that device fingerprinting is not part of the core, and that sharing bans between servers is not part of the core.
 
@@ -54,6 +54,25 @@ An enrollment gets one answer and two minutes. The node keeps the name of the lo
 | The sign-in shows no device, or one that is not enrolled here | 428, with the reason. The client enrolls and tries again |
 | The signature of the chip is wrong | 403 |
 | A ban reaches the computer | 403, with the reason and the term of the ban, as for a banned player |
+
+## On the player's computer
+
+Only Windows is supported so far. The code is in `crates/crustline-chip`.
+
+| Part | Runs as | What it does |
+|---|---|---|
+| The game or the launcher | The player | Reads the certificates of the chip. Creates an attestation key and a login key in the chip. Certifies the login key. Signs every sign-in |
+| The service `CrustlineDeviceCheck` | The system | Unwraps the secret of a server (step 3). Nothing else |
+
+The keys are two files beside the player's other settings, in `%LOCALAPPDATA%\Crustline\device`. The chip has encrypted them for itself, so they are of no use on another computer. If the chip does not take them any more, for example after it was reset, the game makes new ones, and each server asks the computer to enroll again. The computer is still the same one to the server, because that follows from the endorsement key.
+
+The service exists because Windows lets only the system and administrators use the endorsement key. It listens on the pipe `\\.\pipe\crustline-chip`, which people who have signed in at the computer may use. A request carries an attestation key and the challenge of a server, and the answer is the secret. The service keeps nothing between requests and holds no keys.
+
+Windows keeps this step from ordinary programs so that a program cannot show somebody which computer it runs on without the user knowing. Once the service is installed, any program of a signed-in user can prove to a server it chooses that it runs on this computer. That is the price of D7, and the player agrees to it when they install the service.
+
+`crustline-chip.exe install`, run as an administrator, copies the program to `%ProgramFiles%\Crustline device check`, where only administrators can replace it, and registers the service. `crustline-chip.exe uninstall` removes both.
+
+`tools/device-trial` puts the chip of a computer through the whole check, with the program in the place of the server.
 
 ## For the owner
 
@@ -103,10 +122,11 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | Wrapping the secret for credential activation | Built. Tested against a software stand-in written from the TPM 2.0 specification |
 | Checking the certification of the login key and the login signature | Built. Same tests, and a certification and a signature recorded from a hardware chip |
 | Accepting only keys the chip created and will not export | Built |
-| Step 2, the certificate chain up to a manufacturer root | Built. Tested with certificates of a made-up manufacturer, including a software chip that signs its own certificate. Revocation is not checked |
+| Step 2, the certificate chain up to a manufacturer root | Built. An issuer is found by its name or by the identifier of its key, and proven by the signature: chips with Microsoft Pluton name their issuer differently than the issuer's own certificate does. Tested with certificates of a made-up manufacturer, including such a renamed issuer, a forger who claims the identifier of the manufacturer's key, and a software chip that signs its own certificate. Revocation is not checked |
 | The list of manufacturer roots a node trusts | Not built. The check takes the roots from its caller |
-| The client's half | The library enrolls the computer and signs in with the chip, through an interface that a chip has to fill. Tested end to end against a node with the software stand-in. No implementation for a real chip yet, so no real player can pass the check |
-| The Windows service that reaches the real chip | Not built |
+| The client's half | The library enrolls the computer and signs in with the chip. Tested end to end against a node with the software stand-in |
+| The chip on Windows, and the service | Built, in `crates/crustline-chip`. The commands are tested against a stand-in that answers as a chip behind Windows does, and the pipe on Windows itself. **Not run on a hardware chip yet**, and no installer of a game installs the service yet |
+| The chip on Linux | Not built |
 | Use of the check in the node at sign-in, the owner's setting | Built: enrollment, the chip's signature at sign-in, bans that follow the computer. Off unless the owner turns it on. Sign-in through the game's own connection does not carry the chip's signature yet |
 | Bans by device | Built in the node. The panel does not show computers yet, and the two terms are not settings yet |
 | Ban records in a Hub | Not built |
@@ -137,7 +157,7 @@ Not measured yet:
 
 | | Question |
 |---|---|
-| O1 | Answered on one machine: the service binds and certifies, the game owns the login key and signs. Still open: behaviour of an installed service across restarts and on other machines. |
+| O1 | Answered on one machine with scripts: the system side binds, the game owns the keys and signs. Still open: the same with the programs of this repository, behaviour of the installed service across restarts, and other machines. |
 | O2 | Do all firmware chips of Intel and AMD carry their endorsement certificate locally, or must it be fetched from the manufacturer? |
 | O3 | Access to the chip on Linux without root. |
 | O4 | Whether storing a device hash and passing ban records between projects is lawful under data protection law. A lawyer has to answer. |

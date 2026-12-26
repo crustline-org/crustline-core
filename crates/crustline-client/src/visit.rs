@@ -8,9 +8,10 @@ use crustline_core::announcement::Endpoint;
 use crustline_core::record::SubjectId;
 use crustline_net::system_clock;
 
+use crate::device::{self, Chip};
 use crate::gather::Question;
 use crate::hubs::Hubs;
-use crate::join::{Joined, Refusal, Target, join};
+use crate::join::{Joined, Refusal, Target, join_from};
 use crate::profile::{Profile, SavedServer};
 
 pub struct Visited {
@@ -84,13 +85,15 @@ async fn sign_in(
         server,
         identity,
     };
-    let joined = join(
+    let chip = device::this_computer();
+    let joined = join_from(
         &target,
         &endpoints,
         hubs.allowed(),
         profile.secret(),
         system_clock(),
         nickname,
+        chip.as_ref().map(|chip| chip as &dyn Chip),
     )
     .await?;
     Ok(Visited {
