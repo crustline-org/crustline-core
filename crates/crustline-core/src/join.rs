@@ -20,10 +20,13 @@ use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::Code;
 use crate::cbor::{self, Value};
+use crate::identity::{ENDPOINT, NODE_SLOT};
 use crate::phrase::Entropy;
 use crate::record::{Network, SubjectId};
 use crate::signature;
+use crate::verifier::Verifier;
 
 const NODE_LABEL: &[u8] = b"crustline/v1/endpoint\0";
 const PLAYER_LABEL: &[u8] = b"crustline/v1/join\0";
@@ -118,6 +121,28 @@ impl Attempt {
         ]));
         [label, &Sha256::digest(payload)].concat()
     }
+}
+
+/// Finds the key with which a server has to sign an attempt, from the identity
+/// records that it has `shown`. A dispute or a newer key among the records
+/// `known` before makes the records of the server invalid.
+pub fn server_key(
+    network: Network,
+    server: SubjectId,
+    known: &[Vec<u8>],
+    shown: &[Vec<u8>],
+    now: u64,
+) -> Result<[u8; 32], Code> {
+    let mut verifier = Verifier::new(network);
+    for wire in known {
+        // Records known before may have expired since.
+        let _ = verifier.process(wire, now);
+    }
+    for wire in shown {
+        verifier.process(wire, now)?;
+    }
+    let identity = verifier.identity(server).ok_or(Code::BadChain)?;
+    identity.working_key(NODE_SLOT, ENDPOINT, now).copied()
 }
 
 /// Derives the key of a player for one server. Servers cannot tell that two

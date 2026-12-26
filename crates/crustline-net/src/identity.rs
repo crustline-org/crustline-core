@@ -20,7 +20,7 @@ use ed25519_dalek::SigningKey;
 use crate::{private_file, random};
 
 /// The slot of the working key.
-pub const SLOT: &str = "node";
+pub const SLOT: &str = crustline_core::identity::NODE_SLOT;
 
 /// An identity with the working key of this machine.
 pub struct LocalIdentity {
