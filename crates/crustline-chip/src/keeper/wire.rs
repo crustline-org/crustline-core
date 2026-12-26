@@ -73,9 +73,8 @@ impl Request {
 
 fn encode_question(question: &Question) -> Vec<Value> {
     let attempt = &question.attempt;
-    let records = |records: &[Vec<u8>]| {
-        Value::Array(records.iter().map(|wire| bytes(wire)).collect())
-    };
+    let records =
+        |records: &[Vec<u8>]| Value::Array(records.iter().map(|wire| bytes(wire)).collect());
     vec![
         Value::Bool(attempt.place == Place::Game),
         bytes(&attempt.server.0),

@@ -119,9 +119,9 @@ fn read(file: &Path) -> Result<Entropy> {
         Err(error) => return Err(error).context("cannot read the player"),
     };
     match content.split_first() {
-        Some((&FORMAT, secret)) if secret.len() == 32 => {
-            Ok(Entropy::new(secret.try_into().expect("the length is checked")))
-        }
+        Some((&FORMAT, secret)) if secret.len() == 32 => Ok(Entropy::new(
+            secret.try_into().expect("the length is checked"),
+        )),
         _ => bail!("the file of the player is damaged; the 24 words bring the player back"),
     }
 }
