@@ -84,6 +84,14 @@ pub fn usual_nickname() -> Option<String> {
     None
 }
 
+/// The folder of the game that SA-MP uses. Not known on Linux, as above.
+pub fn usual_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return windows::game_directory().ok();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Refuses nicknames that no server accepts. Which signs are possible beside
 /// letters and digits depends on the server.
 pub fn check_nickname(name: &str) -> Result<()> {
@@ -210,7 +218,7 @@ mod windows {
         })
     }
 
-    fn game_directory() -> Result<PathBuf> {
+    pub fn game_directory() -> Result<PathBuf> {
         let game: Option<String> = settings()
             .and_then(|settings| settings.get_value("gta_sa_exe"))
             .ok();
