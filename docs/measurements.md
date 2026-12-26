@@ -31,7 +31,7 @@ Each program used 7 to 14 MB of memory.
 
 ### Without the first Hub
 
-Hub A was switched off for good at 16:26:34 UTC.
+Hub A was switched off on 25 December at 16:26:34 UTC and stayed off for a little over 24 hours, until 16:32:33 UTC the next day. These checks were made in the first minute:
 
 | Start (UTC) | What was done with Hub B alone | Result | Time |
 |---|---|---|---|
@@ -41,7 +41,29 @@ Hub A was switched off for good at 16:26:34 UTC.
 | 16:27:19 | A new server is announced | Listed | 2.7 s |
 | 16:27:23 | A new player joins the new server | Signed in | 1.69 s |
 
-The network has to stay usable in this state for 24 hours. That run ends on 26 December 2026 at 16:26:34 UTC, and its result will be added here.
+After 24 hours, before Hub A came back:
+
+| What was done with Hub B alone | Result | Time |
+|---|---|---|
+| A player asks for the server list | Both running servers are listed. A third one, stopped the day before, has left the list | not measured |
+| A known player joins at the saved address, without any Hub | Signed in | 1.10 s |
+| A player joins the server that was announced without Hub A | Signed in | 0.13 s |
+| The updater asks for releases | Both releases are offered | not measured |
+
+Hub B and both servers ran the whole time without a restart. They used 8 to 15 MB of memory each, and it did not grow. The data on B grew from 26 to 30 MB.
+
+Then Hub A was started again:
+
+| What Hub A had caught up with | Time after its start |
+|---|---|
+| The same servers as Hub B | 2.8 s |
+| The release published while it was off | 5.5 s |
+| The file of that release | 7.7 s |
+
+Two flaws were found:
+
+- A server wrote the same error every 15 seconds while the Hub was away, 5763 lines in a day. This has been [fixed](https://github.com/crustline-org/crustline-core/commit/d5030dc).
+- A Hub that is catching up offers a release about 2 seconds before it has the file.
 
 ### Updates
 
