@@ -74,14 +74,16 @@ One `--hub` is enough. The client finds others until it can ask three, or as man
 crustline play --hub 'https://192.0.2.1:8443#<HubID>' <ServerID>
 ```
 
-signs in like `join` and starts the game on Windows, with the open.mp launcher if it is installed and with SA-MP otherwise. The server needs the [Crustline component for open.mp](../../adapters/open-mp/README.md).
+signs in like `join` and starts the game. On Windows it uses the open.mp launcher if it is installed, and SA-MP otherwise. On Linux it uses [Wine](https://www.winehq.org) and prefers SA-MP. The server needs the [Crustline component for open.mp](../../adapters/open-mp/README.md).
 
 The game gets a one-time token in place of the nickname, and the server exchanges it for the player. The secret stays in this program. SA-MP reads the nickname only from its settings in the registry, so it is replaced there for the moment of the start.
 
+**On Linux**, a game in a folder `drive_c` is started in the Wine prefix around it. For another prefix or another Wine, set `WINEPREFIX` or `WINE`. The nickname has to be given with `--nickname`.
+
 | Option | Meaning |
 |---|---|
-| `--nickname NAME` | What to be called in the game. By default the nickname from the settings of SA-MP |
+| `--nickname NAME` | What to be called in the game. By default, on Windows, the nickname from the settings of SA-MP |
 | `--game-directory DIRECTORY` | Where `gta_sa.exe` is, if SA-MP does not know it |
 | `--no-start` | Only prints the address and the token. Enter them in another launcher as the address and the nickname within 5 minutes |
 
-Starting the game has not been tried with a real San Andreas yet.
+Starting the game has not been tried with a real San Andreas yet. With Wine 9, a small program in its place got the address and the token.
