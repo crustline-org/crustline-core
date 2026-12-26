@@ -7,6 +7,7 @@ on a machine that can be thrown away: it installs a service and an account.
 """
 
 import functools
+import json
 import os
 import platform
 import re
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -118,8 +120,6 @@ def interactive_install(work):
     answer("Number: ", "3")  # not one of the options
     answer("Number: ", "1")  # public
     answer("Number: ", "1")  # updates by themselves
-    answer("Number: ", "1")  # critical ones at once
-    answer("Number: ", "2")  # mandatory ones in the window
     answer("Number: ", "1")  # although the node does not see the players
     answer("Number: ", "1")  # a new server
     read_until("Recovery phrase:")
@@ -128,7 +128,7 @@ def interactive_install(work):
     words = re.findall(r"\d+\. ([a-z]+)", output[start:position])
     read_until(": ")
     number = int(re.search(r"enter word (\d+): $", output)[1])
-    os.write(terminal, b"wrong\n")
+    os.write(terminal, b"0\n")  # not a word of any phrase, unlike "wrong"
     answer(f"enter word {number}: ", words[number - 1])
     read_until("crustline-setup update")
     os.close(terminal)
@@ -160,13 +160,13 @@ def check_permissions():
     check(owner == "crustline", "the node runs under its own account")
 
 
-def crash():
-    """Ends the node without warning. Returns a function that finds a new one."""
+def crash(name="crustd"):
+    """Ends a program without warning. Returns a function that finds a new one."""
     if IS_WINDOWS:
 
         def process():
-            listing = run("tasklist", "/fi", "imagename eq crustd.exe", "/fo", "csv", "/nh")
-            found = re.search(r'"crustd.exe","(\d+)"', listing)
+            listing = run("tasklist", "/fi", f"imagename eq {name}.exe", "/fo", "csv", "/nh")
+            found = re.search(rf'"{name}.exe","(\d+)"', listing)
             return found and found[1]
 
         old = process()
@@ -174,12 +174,30 @@ def crash():
     else:
 
         def process():
-            result = subprocess.run(["pgrep", "-x", "crustd"], capture_output=True, text=True)
+            result = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
             return result.stdout.strip()
 
         old = process()
         run("kill", "-9", old)
     return lambda: process() and process() != old
+
+
+def check_stop_after_crash():
+    """An update may stop the service while a restart is still due after a failure."""
+
+    def state():
+        return re.search(r"STATE\s+: \d+\s+(\w+)", run("sc", "query", "Crustline"))[1]
+
+    crash()
+    time.sleep(1)
+    # Something else may start it before the restart is due.
+    subprocess.run(["sc", "start", "Crustline"], capture_output=True)
+    wait_for(lambda: state() == "RUNNING", "the service runs after a crash")
+    run("sc", "stop", "Crustline")
+    wait_for(lambda: state() == "STOPPED", "it can be stopped at once")
+    time.sleep(8)
+    check(state() == "STOPPED", "Windows does not start it again")
+    run("sc", "start", "Crustline")
 
 
 def publish(work, version):
@@ -259,6 +277,25 @@ def check_automatic_updates(work, first_id):
     check(True, "but not further")
 
 
+def check_important_update(work):
+    """The owner allows nothing, and still gets a release that closes a hole."""
+    update_settings(mode='"manual"', with_players='"never"', window='"02:00-02:01"')
+    publish(work, "1.4.0")
+    setup("update", "--scheduled")
+    status = setup("status")
+    check("1.4.0 is important" in status, "the owner hears of an important release")
+    check(version() == "1.1.0", "it waits for the players at first")
+
+    # As if it had been offered two days ago.
+    report = ROOT / "state/updates.json"
+    content = json.loads(report.read_text())
+    seen = datetime.now(UTC) - timedelta(days=2)
+    content["first_seen"]["1.4.0"] = seen.strftime("%Y-%m-%dT%H:%M:%SZ")
+    report.write_text(json.dumps(content))
+    setup("update", "--scheduled")
+    check(version() == "1.4.0", "but not longer than a day")
+
+
 def main():
     work = Path(sys.argv[1]).resolve()
     check(not ROOT.exists(), "the machine has no node yet")
@@ -270,7 +307,7 @@ def main():
     phrase_file.unlink(missing_ok=True)
     answers = (
         "--name", "Test server", "--game", "org.example.game", "--address", "127.0.0.1:27015",
-        "--max-players", 50, "--visibility", "public", "--critical-policy", "auto",
+        "--max-players", 50, "--visibility", "public",
     )  # fmt: skip
     try:
         output = install(work, *answers, expect=1)
@@ -278,14 +315,12 @@ def main():
         output = install(work, "--repo-id", "0" * 64, *answers, expect=1)
         check("differs from the expected" in output, "a wrong RepoID stops the installation")
         output = install(work, "--repo-id", repo_id, *answers, expect=1)
-        check("--mandatory-policy is needed" in output, "the owner has to decide on updates")
-        answers += ("--mandatory-policy", "window")
-        output = install(work, "--repo-id", repo_id, *answers, expect=1)
         check("--phrase-to is needed" in output, "the phrase is never lost")
 
         output = install(work, "--repo-id", repo_id, *answers, "--phrase-to", phrase_file)
         print(output)
         check("TEST" in output, "a test version says so")
+        check("Important updates are installed" in output, "the owner is told about updates")
         phrase = phrase_file.read_text().strip()
         check(re.match(PHRASE, phrase) and phrase not in output, "the phrase is only in the file")
         check(is_listed(), "the Hub lists the server")
@@ -302,6 +337,11 @@ def main():
         check(server_id() == first_id, "installing again keeps the server")
 
         wait_for(is_settled, "the system looks for updates")
+        if IS_WINDOWS:
+            check_stop_after_crash()
+            has_restarted = crash("crustline-setup")
+            wait_for(has_restarted, "the program that runs the node starts again too")
+        wait_for(lambda: "running\n" in setup("status"), "players can sign in after that")
         publish(work, "1.1.0")
         check("1.1.0 is available" in setup("update", "--check"), "the update is announced")
         setup("update")
@@ -311,6 +351,7 @@ def main():
         wait_for(is_listed, "the server is listed after the update")
         wait_for(is_settled, "the second release passes its trial")
         check_automatic_updates(work, first_id)
+        check_important_update(work)
 
         check("Own Hub" not in setup("status"), "the Hub is off by default")
         hub_phrase = work / "hub-phrase.txt"

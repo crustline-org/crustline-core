@@ -6,13 +6,23 @@
 
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_net::outgoing::{AddressRange, resolve};
 
+#[cfg(target_os = "linux")]
+mod wine;
+
 /// Letters and digits of a token, as in the names that the game accepts.
 const TOKEN_LENGTH: usize = 20;
+
+const NICKNAME: &str = "PlayerName";
+const GAME: &str = "gta_sa.exe";
+/// SA-MP starts the game and ends. If it stays, it has read the nickname.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// What the game has to be told to join the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,17 +66,28 @@ pub async fn game_address(
 pub fn start(ticket: &Ticket, directory: Option<&Path>) -> Result<()> {
     #[cfg(windows)]
     return windows::start(ticket, directory);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return wine::start(ticket, directory);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (ticket, directory);
-        anyhow::bail!("the game can be started only on Windows; see --no-start")
+        anyhow::bail!("the game can be started only on Windows and Linux; see --no-start")
     }
 }
 
-/// The nickname that the player uses in SA-MP.
+/// The nickname that the player uses in SA-MP. Not known on Linux, because
+/// asking Wine can take long.
 pub fn usual_nickname() -> Option<String> {
     #[cfg(windows)]
     return windows::usual_nickname();
+    #[cfg(not(windows))]
+    None
+}
+
+/// The folder of the game that SA-MP uses. Not known on Linux, as above.
+pub fn usual_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return windows::game_directory().ok();
     #[cfg(not(windows))]
     None
 }
@@ -89,13 +110,13 @@ fn is_token(name: &str) -> bool {
 
 /// The program in the command that Windows runs for a link of the launcher,
 /// such as `C:\Games\omp-launcher.exe "%1"`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn program_of(command: &str) -> PathBuf {
     let program = command.trim().trim_end_matches("\"%1\"").trim();
     program.trim_matches('"').into()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn launcher_arguments(ticket: &Ticket, directory: &str) -> [String; 8] {
     let Ticket { address, token } = ticket;
     [
@@ -110,10 +131,40 @@ fn launcher_arguments(ticket: &Ticket, directory: &str) -> [String; 8] {
     ]
 }
 
+/// Where SA-MP keeps the nickname.
+#[cfg(any(windows, target_os = "linux"))]
+trait Nickname {
+    fn get(&self) -> Option<String>;
+    fn set(&self, name: &str) -> Result<()>;
+    fn delete(&self) -> Result<()>;
+}
+
+/// SA-MP takes the nickname only from its settings, so it is replaced there
+/// until the game has started.
+#[cfg(any(windows, target_os = "linux"))]
+fn with_nickname(
+    settings: &impl Nickname,
+    nickname: &str,
+    start: impl FnOnce() -> Result<Child>,
+) -> Result<()> {
+    let usual = settings.get();
+    settings.set(nickname)?;
+    let started = start().map(|mut child| {
+        let begin = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) && begin.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    match usual {
+        Some(usual) => settings.set(&usual)?,
+        None => settings.delete()?,
+    }
+    started
+}
+
 #[cfg(windows)]
 mod windows {
-    use std::process::{Child, Command};
-    use std::time::{Duration, Instant};
+    use std::process::Command;
 
     use anyhow::Context;
     use winreg::RegKey;
@@ -122,10 +173,6 @@ mod windows {
     use super::*;
 
     const SETTINGS: &str = r"Software\SAMP";
-    const NICKNAME: &str = "PlayerName";
-    const GAME: &str = "gta_sa.exe";
-    /// SA-MP starts the game and ends. If it stays, it has read the nickname.
-    const PATIENCE: Duration = Duration::from_secs(20);
 
     fn settings() -> std::io::Result<RegKey> {
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(SETTINGS, KEY_READ | KEY_SET_VALUE)
@@ -171,7 +218,7 @@ mod windows {
         })
     }
 
-    fn game_directory() -> Result<PathBuf> {
+    pub fn game_directory() -> Result<PathBuf> {
         let game: Option<String> = settings()
             .and_then(|settings| settings.get_value("gta_sa_exe"))
             .ok();
@@ -191,26 +238,18 @@ mod windows {
         Some(program_of(&command)).filter(|program| program.is_file())
     }
 
-    /// SA-MP takes the nickname only from its settings, so it is replaced
-    /// there until the game has started.
-    fn with_nickname(
-        settings: &RegKey,
-        nickname: &str,
-        start: impl FnOnce() -> Result<Child>,
-    ) -> Result<()> {
-        let usual: Option<String> = settings.get_value(NICKNAME).ok();
-        settings.set_value(NICKNAME, &nickname)?;
-        let started = start().map(|mut child| {
-            let begin = Instant::now();
-            while matches!(child.try_wait(), Ok(None)) && begin.elapsed() < PATIENCE {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        });
-        match usual {
-            Some(usual) => settings.set_value(NICKNAME, &usual)?,
-            None => settings.delete_value(NICKNAME)?,
+    impl Nickname for RegKey {
+        fn get(&self) -> Option<String> {
+            self.get_value(NICKNAME).ok()
         }
-        started
+
+        fn set(&self, name: &str) -> Result<()> {
+            Ok(self.set_value(NICKNAME, &name)?)
+        }
+
+        fn delete(&self) -> Result<()> {
+            Ok(self.delete_value(NICKNAME)?)
+        }
     }
 
     #[cfg(test)]
@@ -243,10 +282,13 @@ mod windows {
 
 #[cfg(test)]
 mod tests {
+    use crustline_core::announcement::Kind;
+
     use super::*;
 
     fn endpoint(purpose: Purpose, transport: Transport, host: &str, priority: u8) -> Endpoint {
         Endpoint {
+            kind: Kind::Direct,
             purpose,
             transport,
             host: host.into(),

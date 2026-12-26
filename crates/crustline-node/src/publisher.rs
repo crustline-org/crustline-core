@@ -6,15 +6,16 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
-use crustline_core::announcement::Announcement;
-use crustline_core::record::Record;
+use crustline_core::announcement::{Announcement, Endpoint, Kind};
+use crustline_core::record::{Record, SubjectId};
 use crustline_net::identity::LocalIdentity;
+use crustline_net::reach::Outcome;
 use crustline_net::system_clock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::hub_state::{HubBoard, HubKey};
+use crate::hub_state::{HubBoard, HubKey, Reach};
 use crate::status::{Reports, Status, changed};
 
 /// How the node announces a server.
@@ -25,6 +26,9 @@ pub struct Schedule {
     /// The least time between two announcements. Every change reaches all Hubs,
     /// so a busy server must not announce each player who comes or goes.
     pub spacing: Duration,
+    /// The same if players have to connect to another address, such as after a
+    /// relay has failed.
+    pub move_spacing: Duration,
     /// Before the next attempt with a Hub that could not be reached.
     pub retry: Duration,
     /// How long a Hub may fail before the node looks for another one.
@@ -33,6 +37,14 @@ pub struct Schedule {
     pub search: Duration,
     /// For the withdrawal when the node stops.
     pub farewell: Duration,
+    /// Between two questions to a Hub whether it can reach the server, while
+    /// it can.
+    pub check: Duration,
+    /// The same while it cannot, so that the owner soon sees that a change has
+    /// helped.
+    pub recheck: Duration,
+    /// Between two questions while the Hub is still trying.
+    pub poll: Duration,
 }
 
 impl Default for Schedule {
@@ -40,10 +52,14 @@ impl Default for Schedule {
         Self {
             renewal: Duration::from_secs(5 * 60),
             spacing: Duration::from_secs(60),
+            move_spacing: Duration::from_secs(5),
             retry: Duration::from_secs(15),
             patience: Duration::from_secs(5 * 60),
             search: Duration::from_secs(5 * 60),
             farewell: Duration::from_secs(5),
+            check: Duration::from_secs(5 * 60),
+            recheck: Duration::from_secs(60),
+            poll: Duration::from_secs(2),
         }
     }
 }
@@ -87,12 +103,14 @@ pub async fn run(
         search,
         board,
     } = destinations;
+    let server = identity.id();
     let mut keys = Vec::new();
     for hub in &chosen {
         let delivery = Delivery {
             hub: hub.clone(),
+            server,
             batches: receiver.clone(),
-            retry: schedule.retry,
+            schedule: schedule.clone(),
             key: board.add(hub.address().to_string(), false),
             board: board.clone(),
         };
@@ -103,6 +121,7 @@ pub async fn run(
         let search = KeptHubs {
             finder,
             wanted,
+            server,
             game: announcement.game.clone(),
             chosen: chosen.into_iter().zip(keys).collect(),
             found: Vec::new(),
@@ -119,11 +138,7 @@ pub async fn run(
     tokio::pin!(stop);
     loop {
         let status = reports.borrow_and_update().clone();
-        let pause = if status == told {
-            schedule.renewal
-        } else {
-            schedule.spacing
-        };
+        let pause = schedule.pause(told.as_ref(), status.as_ref());
         let is_needed = status.is_some() || told.is_some();
         let due = told_at.map_or_else(Instant::now, |time| time + pause);
         tokio::select! {
@@ -159,6 +174,23 @@ pub async fn run(
     Ok(())
 }
 
+impl Schedule {
+    /// How long after the last announcement the next one follows.
+    fn pause(&self, told: Option<&Status>, status: Option<&Status>) -> Duration {
+        if status == told {
+            self.renewal
+        } else if endpoints_of(status) == endpoints_of(told) {
+            self.spacing
+        } else {
+            self.move_spacing
+        }
+    }
+}
+
+fn endpoints_of(status: Option<&Status>) -> &[Endpoint] {
+    status.map_or(&[], |status| &status.endpoints)
+}
+
 /// Signs what the Hubs should know now.
 fn sign(
     identity: &mut LocalIdentity,
@@ -172,11 +204,14 @@ fn sign(
     }
     records.push(match status {
         Some(status) => {
+            let endpoints = [&announcement.endpoints[..], &status.endpoints].concat();
+            ensure_hidden(&endpoints)?;
             let announcement = Announcement {
                 name: status.name.clone(),
                 players: status.players,
                 max_players: status.max_players,
                 compat: status.compat.clone(),
+                endpoints,
                 ..announcement.clone()
             };
             identity.announce(&announcement, system_clock())?
@@ -185,6 +220,18 @@ fn sign(
     });
     *old_game = None;
     Ok(records)
+}
+
+/// Players of a server behind a relay must not learn its own address. Checked
+/// before every signature, because an address that was published stays known.
+fn ensure_hidden(endpoints: &[Endpoint]) -> Result<()> {
+    let is_direct = |endpoint: &&Endpoint| endpoint.kind == Kind::Direct;
+    let direct = endpoints.iter().filter(is_direct).count();
+    ensure!(
+        direct == 0 || direct == endpoints.len(),
+        "a server behind a relay must not announce its own address"
+    );
+    Ok(())
 }
 
 /// Adds what a Hub needs to verify the records.
@@ -196,8 +243,9 @@ fn batch(identity: &LocalIdentity, records: Vec<Record>) -> Batch {
 /// Announces the server to one Hub.
 struct Delivery {
     hub: HubClient,
+    server: SubjectId,
     batches: watch::Receiver<Batch>,
-    retry: Duration,
+    schedule: Schedule,
     board: Arc<HubBoard>,
     key: HubKey,
 }
@@ -210,6 +258,7 @@ impl Delivery {
         let address = self.hub.address();
         let mut was_delivered = false;
         let mut last_success = Instant::now();
+        let mut next_check = Instant::now();
         loop {
             let batch = self.batches.borrow_and_update().clone();
             if batch.is_empty() {
@@ -239,18 +288,30 @@ impl Delivery {
             }
             was_delivered = is_delivered;
             if is_delivered {
-                if self.batches.changed().await.is_err() {
-                    return;
+                // A withdrawn server is not checked.
+                let is_listed = listed_until(&batch).is_some();
+                tokio::select! {
+                    result = self.batches.changed() => if result.is_err() {
+                        return;
+                    },
+                    () = check(
+                        &self.hub,
+                        self.server,
+                        &self.board,
+                        self.key,
+                        &self.schedule,
+                        &mut next_check,
+                    ), if is_listed => {}
                 }
                 last_success = Instant::now();
             } else if patience.is_some_and(|patience| last_success.elapsed() > patience) {
                 return;
             } else {
                 tokio::select! {
-                    () = tokio::time::sleep(self.retry) => {}
+                    () = tokio::time::sleep(self.schedule.retry) => {}
                     result = self.batches.changed() => if result.is_err() {
                         // The last batch gets as many attempts as time permits.
-                        tokio::time::sleep(self.retry.min(Duration::from_secs(1))).await;
+                        tokio::time::sleep(self.schedule.retry.min(Duration::from_secs(1))).await;
                     },
                 }
             }
@@ -262,6 +323,7 @@ impl Delivery {
 struct KeptHubs {
     finder: Finder,
     wanted: usize,
+    server: SubjectId,
     game: String,
     chosen: Vec<(HubClient, HubKey)>,
     found: Vec<(HubClient, HubKey)>,
@@ -328,8 +390,9 @@ impl KeptHubs {
             let key = self.board.add(hub.address().to_string(), true);
             let delivery = Delivery {
                 hub: hub.clone(),
+                server: self.server,
                 batches: self.batches.clone(),
-                retry: self.schedule.retry,
+                schedule: self.schedule.clone(),
                 board: self.board.clone(),
                 key,
             };
@@ -359,6 +422,69 @@ fn listed_until(batch: &[Record]) -> Option<u64> {
     Some(last.expires())
 }
 
+/// How often a Hub is asked again while it is still trying.
+const MAX_POLLS: usize = 30;
+
+/// Asks the Hub again and again whether it can reach the server. Does not end,
+/// and can be stopped at any time. `next` is when to ask the next time.
+async fn check(
+    hub: &HubClient,
+    server: SubjectId,
+    board: &HubBoard,
+    key: HubKey,
+    schedule: &Schedule,
+    next: &mut Instant,
+) {
+    loop {
+        tokio::time::sleep_until(*next).await;
+        let is_well = ask(hub, server, board, key, schedule).await;
+        let pause = if is_well {
+            schedule.check
+        } else {
+            schedule.recheck
+        };
+        *next = Instant::now() + pause;
+    }
+}
+
+/// Returns whether there is nothing that the owner could improve.
+async fn ask(
+    hub: &HubClient,
+    server: SubjectId,
+    board: &HubBoard,
+    key: HubKey,
+    schedule: &Schedule,
+) -> bool {
+    for _ in 0..MAX_POLLS {
+        // Older Hubs do not know the question. If a Hub does not answer, the
+        // next announcement shows it.
+        let Ok(Some(report)) = hub.reach(server).await else {
+            return true;
+        };
+        let Some(checked) = report.checked else {
+            tokio::time::sleep(schedule.poll).await;
+            continue;
+        };
+        let is_failure =
+            |outcome: Outcome| outcome.is_conclusive() && outcome != Outcome::Reachable;
+        let has_failed = checked.iter().any(|address| is_failure(address.outcome));
+        let reach = Reach {
+            time: system_clock(),
+            observed: report.observed,
+            checked: checked.clone(),
+        };
+        if board.reached(key, reach) {
+            for address in &checked {
+                let (host, port) = (address.host.escape_debug(), address.port);
+                let outcome = address.outcome.as_str();
+                println!("{}: {host}:{port} from outside: {outcome}", hub.address());
+            }
+        }
+        return !has_failed;
+    }
+    true
+}
+
 async fn deliver(hub: &HubClient, batch: &[Record]) -> Result<()> {
     let results = hub.publish(&batch.iter().collect::<Vec<_>>()).await?;
     let refused = results
@@ -370,4 +496,38 @@ async fn deliver(hub: &HubClient, batch: &[Record]) -> Result<()> {
         refused.map_or("", String::as_str).escape_debug()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crustline_core::announcement::{Purpose, Transport};
+
+    use super::*;
+
+    #[test]
+    fn a_new_address_does_not_wait_as_long_as_a_new_player() {
+        let status = |players, ports: &[u16]| Status {
+            players,
+            endpoints: ports
+                .iter()
+                .map(|port| Endpoint {
+                    kind: Kind::Relay,
+                    purpose: Purpose::Node,
+                    transport: Transport::Tcp,
+                    host: "relay.example".into(),
+                    port: *port,
+                    priority: 0,
+                })
+                .collect(),
+            ..Status::default()
+        };
+        let schedule = Schedule::default();
+        let told = status(1, &[7000]);
+        let pause = |status: Option<Status>| schedule.pause(Some(&told), status.as_ref());
+        assert_eq!(pause(Some(told.clone())), schedule.renewal);
+        assert_eq!(pause(Some(status(2, &[7000]))), schedule.spacing);
+        let both = status(1, &[7000, 7100]);
+        assert_eq!(pause(Some(both)), schedule.move_spacing);
+        assert_eq!(pause(None), schedule.move_spacing);
+    }
 }

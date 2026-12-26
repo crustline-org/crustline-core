@@ -25,6 +25,12 @@ One Hub is enough to begin with. A public server should be shown by five, so the
 
 The owner panel marks the Hubs that the node found.
 
+## Is the port open?
+
+After each Hub has accepted the announcement, the node asks it to connect to the sign-in address from outside, where the server has to prove its key. The owner panel shows the result under *Public address* and says what to do if players cannot get in. The node also prints each new result. It asks again every five minutes, or every minute while something is wrong.
+
+One Hub could be wrong, so it is a problem only if no Hub gets through. The port of the game itself is not checked, and neither is a private server, because no Hub knows it. [How a Hub checks](../crustline-hub/README.md#checking-whether-a-server-can-be-reached) is described there.
+
 ## Settings of an installed node
 
 `crustd run --home DIRECTORY` reads everything from the directory of an [installed node](src/home.rs). The owner edits `config/crustd.toml`:
@@ -37,6 +43,10 @@ max_players = 50
 visibility = "public"
 hubs = ["https://192.0.2.1:8443#<HubID>"]
 publish_to = 5  # how many Hubs should show the server
+
+[about]
+languages = ["en", "de"]  # launchers show them as flags, the main one first
+mode = "Roleplay"         # how it is played, in up to 24 characters
 
 [hub]
 enabled = false
@@ -51,7 +61,9 @@ listen = "127.0.0.1:7444"
 
 `[update]` says [when updates are installed](../../docs/installation.md#updates).
 
-`visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself.
+Both fields under `[about]` are optional. On the command line they are `--language`, which can be repeated, and `--mode`. They are part of the announcement, so players see a change as soon as the node has restarted.
+
+`visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself, and a `protected` one [hides behind relays](#protected-server).
 
 With `enabled = true` under `[hub]`, the node also runs a Hub. It listens on TCP 8443, synchronizes with the Hubs in `hubs`, and carries the updates that the owner trusts. It needs its own identity in `keys/hub.identity`. If the Hub fails, the game server is not affected.
 
@@ -63,6 +75,31 @@ enabled = true
 public_address = "hub.example.org:8443" # if it differs from the address of the server
 games = ["org.example.game"]            # store only servers of these games
 ```
+
+## Protected server
+
+Players and Hubs see the address of a [relay](../crustline-relay/README.md) instead of that of the server. Whoever runs the relay does learn it.
+
+```sh
+crustd run --hub 'https://192.0.2.1:8443#<HubID>' --name "My server" --game org.example.game \
+  --address 127.0.0.1:27015 --relay '203.0.113.5:7445#<RelayID>'
+```
+
+On an installed node:
+
+```toml
+visibility = "protected"
+address = "127.0.0.1:27015" # where this machine reaches the game, never published
+relays = ["203.0.113.5:7445#<RelayID>"] # up to four, the preferred one first
+```
+
+- **No way back.** The node announces only addresses of relays. A relay that comes or goes is announced within a few seconds. If none can be reached, the server is offline until one is back. It never shows its own address instead.
+- **Nothing is open.** The node listens for sign-ins only on this machine and opens the tunnels itself. Let the game listen on `127.0.0.1` as well, or close its port, because an open one can be found.
+- **Only named Hubs.** The node reaches them through the relay. It does not look for others, and it runs no Hub of its own.
+- **Updates by hand.** The updater would contact the Hubs directly, so it does not run by itself, not even for important updates. `crustline-setup update --reveal-address` updates once and shows your address to the Hubs.
+- **Players look different to the game.** Each one has an own address from `127.64.0.0/10` there, not the real one.
+
+A server that was public keeps its old address in the memory of others. Change the address before you protect it.
 
 ## open.mp and SA-MP
 
@@ -131,7 +168,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.
 
-An installed node also shows new versions there, and the owner [chooses when they are installed](../../docs/installation.md#updates). The panel cannot install them, because the node has no right to replace itself.
+An installed node also shows new versions there, and the owner [chooses when regular ones are installed](../../docs/installation.md#updates). The panel cannot install them, because the node has no right to replace itself.
 
 A ban applies to the key by which this server knows the player. It takes effect at the next sign-in. Somebody who is already playing is removed only if an adapter in the game, such as the one [for open.mp](../../adapters/open-mp/README.md), listens for bans over the local API. Someone who creates a new Crustline identity is a new player to the server.
 

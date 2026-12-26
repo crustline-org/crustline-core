@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
-use crustline_core::announcement::{Endpoint as Address, Purpose, Transport};
+use crustline_core::announcement::{Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::join::player_key;
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
@@ -66,6 +66,7 @@ impl Node {
 
 fn address(port: u16, priority: u64) -> Address {
     Address {
+        kind: Kind::Direct,
         purpose: Purpose::Node,
         transport: Transport::Tcp,
         host: "127.0.0.1".into(),

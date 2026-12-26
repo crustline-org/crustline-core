@@ -18,6 +18,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::compat::Descriptor;
 use crustline_core::join::{Attempt, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
+use crustline_device::{KeyRole, PublicArea, verify_login_signature};
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::random;
@@ -26,7 +27,8 @@ use crustline_net::tls::Certificate;
 use ed25519_dalek::SigningKey;
 use tokio::net::TcpListener;
 
-use crate::accounts::{Accounts, Ban, SignIn};
+use crate::accounts::{Accounts, Ban, DeviceRule, SignIn};
+use crate::device::{self, DeviceCheck};
 use crate::events::{Event, Events};
 use crate::newest::Newest;
 use crate::tokens::{Redeemed, Tokens, Visitor};
@@ -39,6 +41,10 @@ const MAX_ATTEMPTS: usize = 10_000;
 /// A sign-in takes two requests.
 const LIFETIME: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 1024;
+/// An enrollment carries the certificates of a chip.
+const MAX_ENROLLMENT_BODY: usize = 32 * 1024;
+/// Most certificates between the chip and the root of its manufacturer.
+const MAX_INTERMEDIATES: usize = 8;
 /// Longest nickname in characters.
 const MAX_NICKNAME: usize = 24;
 /// Most Hubs that players are told about.
@@ -68,6 +74,8 @@ pub struct Endpoint {
     /// The built-in test room: players who signed in, with the latest last.
     room: Mutex<Room>,
     hubs: OnceLock<HubSource>,
+    /// Set if only computers with a hardware chip may come in.
+    devices: OnceLock<DeviceCheck>,
 }
 
 impl Endpoint {
@@ -90,6 +98,7 @@ impl Endpoint {
             compat: Mutex::default(),
             room: Mutex::default(),
             hubs: OnceLock::new(),
+            devices: OnceLock::new(),
         }))
     }
 
@@ -97,6 +106,12 @@ impl Endpoint {
     /// told about none.
     pub fn show_hubs(&self, source: impl Fn() -> Vec<HubAddress> + Send + Sync + 'static) {
         let _ = self.hubs.set(Box::new(source));
+    }
+
+    /// From now on, only computers that pass the device check come in. Cannot
+    /// be undone while the node runs.
+    pub fn check_devices(&self, check: DeviceCheck) {
+        let _ = self.devices.set(check);
     }
 
     /// Serves players until `stop` completes.
@@ -107,6 +122,14 @@ impl Endpoint {
             .route("/crustline/v1/join/finish", post(finish))
             .route("/crustline/v1/hubs", get(hubs))
             .layer(DefaultBodyLimit::max(MAX_BODY))
+            .route(
+                "/crustline/v1/device/begin",
+                post(device_begin).layer(DefaultBodyLimit::max(MAX_ENROLLMENT_BODY)),
+            )
+            .route(
+                "/crustline/v1/device/finish",
+                post(device_finish).layer(DefaultBodyLimit::max(MAX_ENROLLMENT_BODY)),
+            )
             .with_state(self);
         let limits = Limits {
             lifetime: LIFETIME,
@@ -151,7 +174,76 @@ impl Endpoint {
         ];
         let compat = lock(&self.compat).as_ref().map(Descriptor::to_value);
         answer.extend(compat.map(|compat| (Value::Uint(4), compat)));
+        // So that the player knows before answering what the server asks for.
+        if self.devices.get().is_some() {
+            answer.push((Value::Uint(5), Value::Bool(true)));
+        }
         Ok(Value::Map(answer))
+    }
+
+    /// The computer that a sign-in comes from, if this server checks devices.
+    fn device_of(&self, attempt: &Attempt, answer: &Proof) -> Result<Option<[u8; 32]>, Refused> {
+        if self.devices.get().is_none() {
+            return Ok(None);
+        }
+        let proof = answer.device.as_ref().ok_or(Refused::Device(
+            "this server checks the device, and the sign-in shows none",
+        ))?;
+        let known = lock(&self.accounts).device_key(&proof.key);
+        let (device, login_key) = known.map_err(Refused::Internal)?.ok_or(Refused::Device(
+            "this device is not enrolled on this server",
+        ))?;
+        let signed = PublicArea::parse(&login_key, KeyRole::Login).and_then(|login_key| {
+            let message = attempt.device_message(&answer.player);
+            verify_login_signature(&login_key, &message, &proof.signature)
+        });
+        if signed.is_err() {
+            return Err(Refused::Unproven("the signature of the device is wrong"));
+        }
+        Ok(Some(device))
+    }
+
+    fn enroll_begin(&self, request: &EnrollmentRequest) -> Result<Value, Failure> {
+        let check = self.devices.get().ok_or(Failure::Refused(
+            "this server does not check devices".into(),
+        ))?;
+        let intermediates: Vec<&[u8]> = request.intermediates.iter().map(Vec::as_slice).collect();
+        let enrollment = check
+            .begin(
+                &request.certificate,
+                &intermediates,
+                &request.attestation_key,
+                (self.clock)(),
+            )
+            .map_err(|reason| Failure::Refused(reason.into()))?;
+        Ok(Value::Map(vec![
+            (Value::Uint(0), Value::Bytes(enrollment.id.into())),
+            (Value::Uint(1), Value::Bytes(enrollment.challenge.id_object)),
+            (
+                Value::Uint(2),
+                Value::Bytes(enrollment.challenge.encrypted_secret),
+            ),
+            (Value::Uint(3), Value::Bytes(enrollment.nonce.into())),
+            (Value::Uint(4), Value::Uint(enrollment.expires)),
+        ]))
+    }
+
+    /// Waits for the disk.
+    fn enroll_finish(&self, answer: &device::Answer<'_>) -> Result<Value, Failure> {
+        let check = self.devices.get().ok_or(Failure::Refused(
+            "this server does not check devices".into(),
+        ))?;
+        let now = (self.clock)();
+        let enrolled = check
+            .finish(answer, now)
+            .map_err(|reason| Failure::Refused(reason.into()))?;
+        lock(&self.accounts)
+            .enroll_device(&enrolled.name, &enrolled.device, &enrolled.login_key, now)
+            .map_err(Failure::Internal)?;
+        Ok(Value::Map(vec![(
+            Value::Uint(0),
+            Value::Bytes(enrolled.name),
+        )]))
     }
 
     /// Admits a player who has proven who they are. Returns the visitor and
@@ -176,9 +268,11 @@ impl Endpoint {
         if !nickname.is_none_or(is_nickname) {
             return Err(Refused::Unproven("this nickname is not possible"));
         }
+        let device = self.device_of(&attempt, answer)?;
         // The room is locked first, so that a ban cannot come in between.
         let mut room = lock(&self.room);
-        let is_new = match lock(&self.accounts).sign_in(&player, nickname, now) {
+        let signed_in = lock(&self.accounts).sign_in_from(&player, device.as_ref(), nickname, now);
+        let is_new = match signed_in {
             Ok(SignIn::New) => true,
             Ok(SignIn::Known) => false,
             Ok(SignIn::Banned(ban)) => return Err(Refused::Banned(ban)),
@@ -218,6 +312,7 @@ impl Endpoint {
         let admitted = self.admit(Place::Node, answer, now);
         let (visitor, room) = admitted.map_err(|refused| match refused {
             Refused::Unproven(reason) => Failure::Refused(reason.into()),
+            Refused::Device(reason) => Failure::NoDevice(reason),
             Refused::Banned(ban) => Failure::Refused(refusal(&ban, now)),
             Refused::Internal(error) => Failure::Internal(error),
         })?;
@@ -283,7 +378,8 @@ impl Endpoint {
         now: u64,
     ) -> Result<bool> {
         let mut room = lock(&self.room);
-        let is_known = lock(&self.accounts).ban(player, reason, expires, now)?;
+        let is_known =
+            lock(&self.accounts).ban(player, reason, expires, Some(DeviceRule::default()), now)?;
         room.retain(|present| present != player);
         if is_known {
             let ban = Ban {
@@ -316,11 +412,31 @@ pub struct Proof {
     pub player: [u8; 32],
     pub signature: [u8; 64],
     pub nickname: Option<String>,
+    /// Needed on a server that checks devices.
+    pub device: Option<DeviceProof>,
+}
+
+/// What the chip of the player's computer adds to a sign-in.
+pub struct DeviceProof {
+    /// The name of an enrolled login key.
+    pub key: Vec<u8>,
+    /// Its signature of [`Attempt::device_message`].
+    pub signature: Vec<u8>,
+}
+
+/// A computer that asks to be enrolled.
+struct EnrollmentRequest {
+    certificate: Vec<u8>,
+    intermediates: Vec<Vec<u8>>,
+    attestation_key: Vec<u8>,
 }
 
 pub enum Refused {
     /// The reason is for people.
     Unproven(&'static str),
+    /// The computer has to be enrolled first. Nothing is wrong with the
+    /// player.
+    Device(&'static str),
     Banned(Ban),
     Internal(anyhow::Error),
 }
@@ -353,6 +469,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Failure {
     Malformed,
     Refused(String),
+    /// The computer has to be enrolled before the player can sign in.
+    NoDevice(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -361,6 +479,7 @@ impl IntoResponse for Failure {
         match self {
             Self::Malformed => StatusCode::BAD_REQUEST.into_response(),
             Self::Refused(reason) => (StatusCode::FORBIDDEN, reason).into_response(),
+            Self::NoDevice(reason) => (StatusCode::PRECONDITION_REQUIRED, reason).into_response(),
             Self::Internal(error) => {
                 eprintln!("a sign-in failed: {error:#}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -419,13 +538,24 @@ async fn begin(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Res
 }
 
 async fn finish(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {
+    // Three values, then a nickname or nothing, then what the device adds.
     let mut items = read(&body)?;
+    let device = match items.len() {
+        5 => match items.pop() {
+            Some(Value::Array(device)) => {
+                let [key, signature] = byte_strings(device)?;
+                Some(DeviceProof { key, signature })
+            }
+            _ => return Err(Failure::Malformed),
+        },
+        _ => None,
+    };
     let nickname = match items.len() {
         4 => items.pop(),
         _ => None,
     };
     let nickname = match nickname {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(Value::Text(text)) => Some(text),
         Some(_) => return Err(Failure::Malformed),
     };
@@ -435,9 +565,63 @@ async fn finish(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Re
         player: sized(player)?,
         signature: sized(signature)?,
         nickname,
+        device,
     };
     // Waits for the disk.
     let task = move || endpoint.finish(&proof);
+    let result = tokio::task::spawn_blocking(task).await;
+    let value = result.map_err(|error| Failure::Internal(error.into()))??;
+    Ok(answer(&value))
+}
+
+/// A computer sends the certificate of its chip, the certificates up to the
+/// manufacturer's root and the attestation key it made.
+async fn device_begin(
+    State(endpoint): State<Arc<Endpoint>>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let Ok([certificate, intermediates, attestation_key]) = <[Value; 3]>::try_from(read(&body)?)
+    else {
+        return Err(Failure::Malformed);
+    };
+    let (Value::Bytes(certificate), Value::Array(intermediates), Value::Bytes(attestation_key)) =
+        (certificate, intermediates, attestation_key)
+    else {
+        return Err(Failure::Malformed);
+    };
+    if intermediates.len() > MAX_INTERMEDIATES {
+        return Err(Failure::Malformed);
+    }
+    let intermediates = intermediates.into_iter().map(|item| match item {
+        Value::Bytes(bytes) => Ok(bytes),
+        _ => Err(Failure::Malformed),
+    });
+    let request = EnrollmentRequest {
+        certificate,
+        intermediates: intermediates.collect::<Result<_, _>>()?,
+        attestation_key,
+    };
+    Ok(answer(&endpoint.enroll_begin(&request)?))
+}
+
+/// The computer returns the secret that only its chip could unwrap, and the
+/// login key with the chip's certification of it.
+async fn device_finish(
+    State(endpoint): State<Arc<Endpoint>>,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    let [id, secret, login_key, statement, signature] = byte_strings(read(&body)?)?;
+    let id = sized(id)?;
+    // Waits for the disk.
+    let task = move || {
+        endpoint.enroll_finish(&device::Answer {
+            id,
+            secret: &secret,
+            login_key: &login_key,
+            statement: &statement,
+            signature: &signature,
+        })
+    };
     let result = tokio::task::spawn_blocking(task).await;
     let value = result.map_err(|error| Failure::Internal(error.into()))??;
     Ok(answer(&value))
@@ -483,6 +667,7 @@ mod tests {
                 player,
                 signature,
                 nickname: None,
+                device: None,
             })
         };
         let oldest = begin();
@@ -491,5 +676,359 @@ mod tests {
         }
         assert!(finish(begin()).is_ok());
         assert!(finish(oldest).is_err());
+    }
+    mod devices {
+        use crustline_device::software::{Chip, name_of, sign};
+        use crustline_device::{Challenge, ManufacturerRoots};
+
+        use super::*;
+
+        macro_rules! certificate {
+            ($name:literal) => {
+                include_bytes!(concat!(
+                    "../../crustline-device/tests/vectors/certificates/",
+                    $name
+                ))
+                .as_slice()
+            };
+        }
+
+        /// After the certificates of the made-up manufacturer became valid.
+        const NOW: u64 = 1_800_000_000_000;
+
+        fn endpoint(checks_devices: bool) -> (Arc<Endpoint>, tempfile::TempDir) {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, secret) = (dir.path().join("identity"), Entropy::new([1; 32]));
+            let identity = LocalIdentity::create(&path, Network([1; 8]), &secret, NOW).unwrap();
+            let endpoint =
+                Endpoint::new(&identity, Accounts::in_memory().unwrap(), || NOW).unwrap();
+            if checks_devices {
+                let roots = ManufacturerRoots::from_der([certificate!("root.der")]).unwrap();
+                endpoint.check_devices(DeviceCheck::new(roots, [7; 32]));
+            }
+            (endpoint, dir)
+        }
+
+        /// A chip that the made-up manufacturer has certified.
+        fn certified_chip() -> Chip {
+            Chip::with_endorsement_key_der(certificate!("ek.key.der")).unwrap()
+        }
+
+        fn field(answer: &Value, key: u64) -> Option<&Value> {
+            let Value::Map(fields) = answer else {
+                panic!("not a map");
+            };
+            let found = fields.iter().find(|(name, _)| *name == Value::Uint(key));
+            found.map(|(_, value)| value)
+        }
+
+        fn bytes(answer: &Value, key: u64) -> Vec<u8> {
+            match field(answer, key) {
+                Some(Value::Bytes(bytes)) => bytes.clone(),
+                _ => panic!("field {key} is not bytes"),
+            }
+        }
+
+        fn request(chip: &Chip, certificate: &[u8]) -> EnrollmentRequest {
+            EnrollmentRequest {
+                certificate: certificate.to_vec(),
+                intermediates: vec![certificate!("intermediate.der").to_vec()],
+                attestation_key: chip.attestation_public(),
+            }
+        }
+
+        /// What an honest computer answers to the beginning of an enrollment.
+        struct Answered {
+            id: [u8; 32],
+            secret: Vec<u8>,
+            login_key: Vec<u8>,
+            statement: Vec<u8>,
+            signature: Vec<u8>,
+        }
+
+        impl Answered {
+            fn by(chip: &Chip, begun: &Value) -> Self {
+                let challenge = Challenge {
+                    id_object: bytes(begun, 1),
+                    encrypted_secret: bytes(begun, 2),
+                };
+                let secret = chip.activate(&name_of(&chip.attestation_public()), &challenge);
+                let login_key = chip.login_public();
+                let (statement, signature) = chip.certify(&login_key, &bytes(begun, 3));
+                Self {
+                    id: bytes(begun, 0).try_into().unwrap(),
+                    secret: secret.expect("the chip refused the challenge"),
+                    login_key,
+                    statement,
+                    signature,
+                }
+            }
+
+            fn send(&self, endpoint: &Endpoint) -> Result<Value, Failure> {
+                endpoint.enroll_finish(&device::Answer {
+                    id: self.id,
+                    secret: &self.secret,
+                    login_key: &self.login_key,
+                    statement: &self.statement,
+                    signature: &self.signature,
+                })
+            }
+        }
+
+        /// Enrolls the chip and returns the name of its login key.
+        fn enroll(endpoint: &Endpoint, chip: &Chip) -> Vec<u8> {
+            let begun = endpoint.enroll_begin(&request(chip, certificate!("ek.der")));
+            let Ok(begun) = begun else {
+                panic!("the enrollment was refused");
+            };
+            let Ok(done) = Answered::by(chip, &begun).send(endpoint) else {
+                panic!("the answer of the chip was refused");
+            };
+            bytes(&done, 0)
+        }
+
+        /// Signs in as the player with this secret. With a chip, the sign-in
+        /// names `key` and carries the chip's signature for `signs_for`.
+        fn sign_in(
+            endpoint: &Endpoint,
+            player: u8,
+            device: Option<(&Chip, &[u8], u8)>,
+        ) -> Result<Value, Failure> {
+            let begun = endpoint.begin([0; 32])?;
+            let attempt = Attempt {
+                place: Place::Node,
+                network: endpoint.network,
+                server: endpoint.server,
+                client_nonce: [0; 32],
+                server_nonce: bytes(&begun, 0).try_into().unwrap(),
+                channel: endpoint.certificate.channel(),
+                expires: NOW + ATTEMPT_LIFETIME,
+            };
+            let key_of = |player| player_key(&Entropy::new([player; 32]), endpoint.server);
+            let key = key_of(player);
+            let device = device.map(|(chip, name, signs_for)| {
+                let signs_for = key_of(signs_for).verifying_key().to_bytes();
+                DeviceProof {
+                    key: name.to_vec(),
+                    signature: sign(&chip.login, &attempt.device_message(&signs_for)),
+                }
+            });
+            endpoint.finish(&Proof {
+                server_nonce: attempt.server_nonce,
+                player: key.verifying_key().to_bytes(),
+                signature: attempt.sign_as_player(&key),
+                nickname: None,
+                device,
+            })
+        }
+
+        fn refusal_of(result: Result<Value, Failure>) -> String {
+            match result {
+                Err(Failure::Refused(reason)) => reason,
+                Err(Failure::NoDevice(reason)) => format!("no device: {reason}"),
+                Err(Failure::Malformed) => "malformed".into(),
+                Err(Failure::Internal(error)) => panic!("{error:#}"),
+                Ok(_) => panic!("it was accepted"),
+            }
+        }
+
+        #[test]
+        fn a_player_on_an_enrolled_computer_signs_in() {
+            let (endpoint, _dir) = endpoint(true);
+            // The player learns at the beginning what the server asks for.
+            let begun = endpoint.begin([0; 32]).ok().unwrap();
+            assert_eq!(field(&begun, 5), Some(&Value::Bool(true)));
+
+            let chip = certified_chip();
+            let name = enroll(&endpoint, &chip);
+            assert_eq!(name, name_of(&chip.login_public()));
+            assert!(sign_in(&endpoint, 1, Some((&chip, &name, 1))).is_ok());
+            // The second player of the same computer needs no new enrollment.
+            assert!(sign_in(&endpoint, 2, Some((&chip, &name, 2))).is_ok());
+        }
+
+        #[test]
+        fn a_server_that_does_not_check_asks_for_nothing() {
+            let (endpoint, _dir) = endpoint(false);
+            let begun = endpoint.begin([0; 32]).ok().unwrap();
+            assert_eq!(field(&begun, 5), None);
+            assert!(sign_in(&endpoint, 1, None).is_ok());
+            let chip = certified_chip();
+            let refused = endpoint.enroll_begin(&request(&chip, certificate!("ek.der")));
+            assert_eq!(refusal_of(refused), "this server does not check devices");
+        }
+
+        #[test]
+        fn nobody_signs_in_without_an_enrolled_computer() {
+            let (endpoint, _dir) = endpoint(true);
+            assert!(refusal_of(sign_in(&endpoint, 1, None)).starts_with("no device: "));
+            // A chip that never enrolled here, with a correct signature.
+            let chip = certified_chip();
+            let name = name_of(&chip.login_public());
+            let refused = sign_in(&endpoint, 1, Some((&chip, &name, 1)));
+            assert_eq!(
+                refusal_of(refused),
+                "no device: this device is not enrolled on this server"
+            );
+            // The refused players left no trace.
+            assert_eq!(
+                endpoint.with_accounts(|accounts| accounts.totals(NOW).unwrap().players),
+                0
+            );
+        }
+
+        #[test]
+        fn the_signature_of_the_chip_fits_one_player_and_one_chip() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = certified_chip();
+            let name = enroll(&endpoint, &chip);
+            // Signed for another player of the same computer.
+            let refused = sign_in(&endpoint, 1, Some((&chip, &name, 2)));
+            assert_eq!(refusal_of(refused), "the signature of the device is wrong");
+            // Another chip names the enrolled key.
+            let other = Chip::new();
+            let refused = sign_in(&endpoint, 1, Some((&other, &name, 1)));
+            assert_eq!(refusal_of(refused), "the signature of the device is wrong");
+        }
+
+        #[test]
+        fn a_ban_keeps_out_a_new_key_on_the_same_computer() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = certified_chip();
+            let name = enroll(&endpoint, &chip);
+            assert!(sign_in(&endpoint, 1, Some((&chip, &name, 1))).is_ok());
+            let banned = player_key(&Entropy::new([1; 32]), endpoint.server);
+            let banned = banned.verifying_key().to_bytes();
+            assert!(endpoint.ban(&banned, "cheat", None, NOW).unwrap());
+
+            // The banned player makes a new key, and enrolls the computer again.
+            let refused = sign_in(&endpoint, 2, Some((&chip, &name, 2)));
+            assert_eq!(
+                refusal_of(refused),
+                "you are banned from this server: cheat"
+            );
+            let chip = certified_chip();
+            let name = enroll(&endpoint, &chip);
+            let refused = sign_in(&endpoint, 3, Some((&chip, &name, 3)));
+            assert_eq!(
+                refusal_of(refused),
+                "you are banned from this server: cheat"
+            );
+        }
+
+        #[test]
+        fn a_chip_without_a_trusted_manufacturer_is_not_enrolled() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = Chip::new();
+            for certificate in [
+                certificate!("software.der"),
+                certificate!("ek-of-other-maker.der"),
+            ] {
+                let refused = endpoint.enroll_begin(&request(&chip, certificate));
+                assert_eq!(
+                    refusal_of(refused),
+                    "the chip is not certified by a manufacturer this server trusts"
+                );
+            }
+        }
+
+        #[test]
+        fn a_stolen_certificate_does_not_enroll_another_chip() {
+            let (endpoint, _dir) = endpoint(true);
+            // A software chip shows the certificate of a real one. It cannot
+            // unwrap the secret, so it guesses.
+            let thief = Chip::new();
+            let begun = endpoint.enroll_begin(&request(&thief, certificate!("ek.der")));
+            let begun = begun.ok().unwrap();
+            let challenge = Challenge {
+                id_object: bytes(&begun, 1),
+                encrypted_secret: bytes(&begun, 2),
+            };
+            assert_eq!(
+                thief.activate(&name_of(&thief.attestation_public()), &challenge),
+                None
+            );
+            let login_key = thief.login_public();
+            let (statement, signature) = thief.certify(&login_key, &bytes(&begun, 3));
+            let guess = Answered {
+                id: bytes(&begun, 0).try_into().unwrap(),
+                secret: vec![0; 32],
+                login_key,
+                statement,
+                signature,
+            };
+            assert_eq!(
+                refusal_of(guess.send(&endpoint)),
+                "the chip did not return the secret"
+            );
+        }
+
+        #[test]
+        fn the_login_key_has_to_be_certified_by_the_enrolled_chip() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = certified_chip();
+            let begun = endpoint.enroll_begin(&request(&chip, certificate!("ek.der")));
+            let mut answered = Answered::by(&chip, &begun.ok().unwrap());
+            // The login key of a software chip, certified by that chip.
+            let other = Chip::new();
+            answered.login_key = other.login_public();
+            (answered.statement, answered.signature) = other.certify(&answered.login_key, &[0; 32]);
+            assert_eq!(
+                refusal_of(answered.send(&endpoint)),
+                "the chip did not certify the login key"
+            );
+        }
+
+        #[test]
+        fn an_enrollment_gets_one_answer() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = certified_chip();
+            let begun = endpoint.enroll_begin(&request(&chip, certificate!("ek.der")));
+            let answered = Answered::by(&chip, &begun.ok().unwrap());
+            assert!(answered.send(&endpoint).is_ok());
+            assert_eq!(
+                refusal_of(answered.send(&endpoint)),
+                "this enrollment is unknown, used or too old"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_enrollment_is_read_from_its_requests() {
+            let (endpoint, _dir) = endpoint(true);
+            let chip = certified_chip();
+            let body = cbor::encode(&Value::Array(vec![
+                Value::Bytes(certificate!("ek.der").to_vec()),
+                Value::Array(vec![Value::Bytes(
+                    certificate!("intermediate.der").to_vec(),
+                )]),
+                Value::Bytes(chip.attestation_public()),
+            ]));
+            let response = device_begin(State(endpoint.clone()), body.into()).await;
+            let response = response.ok().unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let answered = Answered::by(&chip, &cbor::decode(&body).unwrap());
+            let fields = [
+                answered.id.to_vec(),
+                answered.secret,
+                answered.login_key,
+                answered.statement,
+                answered.signature,
+            ];
+            let body = cbor::encode(&Value::Array(fields.map(Value::Bytes).into()));
+            let response = device_finish(State(endpoint.clone()), body.into()).await;
+            assert_eq!(response.ok().unwrap().status(), StatusCode::OK);
+
+            // Requests of another shape are refused as such.
+            for body in [Value::Array(vec![]), Value::Uint(1)] {
+                let body = cbor::encode(&body);
+                let refused = device_begin(State(endpoint.clone()), body.clone().into()).await;
+                assert!(matches!(refused, Err(Failure::Malformed)));
+                let refused = device_finish(State(endpoint.clone()), body.into()).await;
+                assert!(matches!(refused, Err(Failure::Malformed)));
+            }
+        }
     }
 }

@@ -14,10 +14,11 @@ use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings, QuerySettings, Settings,
-    Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings,
+    QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
-use crustline_node::updates::{Mode, UpdateSettings, Urgent, Window, WithPlayers};
+use crustline_node::updates::{Mode, UpdateSettings, Window, WithPlayers};
+use crustline_relay::address::RelayAddress;
 use encoding_rs::Encoding;
 use fs_err as fs;
 
@@ -55,22 +56,21 @@ pub struct Answers {
     /// Whether the server is listed. Without a terminal, the default is private
     #[arg(long)]
     pub visibility: Option<VisibilityOption>,
+    /// Relay that hides the address of the server, such as
+    /// relay.example.org:7445#RELAYID. Repeatable. Then --address is where this
+    /// machine reaches the game, such as 127.0.0.1:27015
+    #[arg(long = "relay", value_name = "ADDRESS", conflicts_with = "visibility")]
+    pub relays: Vec<RelayAddress>,
     /// Hub to publish to, repeatable. By default the ones of the distribution
     #[arg(long = "hub", value_name = "ADDRESS")]
     pub hubs: Vec<HubAddress>,
     /// Where to listen for players who sign in (TCP)
     #[arg(long, value_name = "ADDRESS")]
     pub listen: Option<SocketAddr>,
-    /// Which updates are installed without you. By default regular releases
-    /// after 3 days, and urgent ones as the next two options say
+    /// Whether regular releases are installed without you. By default they are,
+    /// after 3 days. Important ones always are
     #[arg(long, value_name = "MODE")]
     pub updates: Option<Mode>,
-    /// When to install a mandatory release. Needed without a terminal
-    #[arg(long, value_name = "WHEN")]
-    pub mandatory_policy: Option<Urgent>,
-    /// When to install a critical release. Needed without a terminal
-    #[arg(long, value_name = "WHEN")]
-    pub critical_policy: Option<Urgent>,
     /// Whether to update while players are there: never, below:NUMBER or
     /// allowed. If the node cannot see the players, never means not at all
     #[arg(long, value_name = "RULE")]
@@ -130,9 +130,14 @@ pub fn choose_settings(
     let visibility = match (answers.visibility, &mut prompt) {
         (Some(VisibilityOption::Public), _) => Visibility::Public,
         (Some(VisibilityOption::Private), _) => Visibility::Private,
+        (None, _) if !answers.relays.is_empty() => Visibility::Protected,
         (None, Some(prompt)) => choose_visibility(prompt)?,
         // Nobody has agreed to publish the address.
         (None, None) => Visibility::Private,
+    };
+    let relays = match visibility {
+        Visibility::Protected => answers.relays.clone(),
+        Visibility::Public | Visibility::Private => Vec::new(),
     };
     let hubs = if answers.hubs.is_empty() {
         distribution.hubs.clone()
@@ -147,13 +152,16 @@ pub fn choose_settings(
         max_players,
         visibility,
         hubs,
+        relays,
         publish_to: PUBLISH_TO,
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
+        about: AboutSettings::default(),
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
         update: None,
         local_api: LocalApiSettings::default(),
+        devices: Default::default(),
         unknown: toml::Table::new(),
     })
 }
@@ -270,6 +278,14 @@ fn query_settings(address: HostPort, encoding: &'static Encoding) -> QuerySettin
     }
 }
 
+/// What every owner has to know before the installation.
+const IMPORTANT_UPDATES: &str = "
+Important updates are installed by themselves, and you cannot turn that off:
+  - Those that close a security hole: when nobody plays, at most a day later.
+  - Those that keep servers compatible: at night, at most a week later.
+They need more signatures than others. An update interrupts only new sign-ins, for
+some seconds. The game goes on.";
+
 /// Asks when updates are installed. `sees_players` is whether the game tells
 /// the node how many there are.
 pub fn choose_updates(
@@ -278,65 +294,35 @@ pub fn choose_updates(
     mut prompt: Option<&mut Prompt>,
 ) -> Result<UpdateSettings> {
     let window = Window::default();
+    match &mut prompt {
+        Some(prompt) => prompt.say(IMPORTANT_UPDATES)?,
+        None => println!("{IMPORTANT_UPDATES}"),
+    }
     let mode = match (answers.updates, &mut prompt) {
         (Some(mode), _) => mode,
         (None, Some(prompt)) => {
-            prompt.say("\nWhen should new versions be installed?")?;
+            prompt.say("\nWhen should all other new versions be installed?")?;
             let options = [
                 format!(
                     "By themselves: 3 days after they appear, during {window}, and while nobody\n     \
                      plays."
                 ),
-                "Only when I say so. You are asked about urgent ones next.".into(),
+                "Only when I say so.".into(),
             ];
             match prompt.choose("Number", &options)? {
                 0 => Mode::AutoDelayed,
-                _ => Mode::AutoSecurity,
+                _ => Mode::Manual,
             }
         }
         (None, None) => Mode::AutoDelayed,
     };
-    let mut choose = |answer: Option<Urgent>, option: &str, question: &str| {
-        let Some(prompt) = &mut prompt else {
-            return answer.map_or_else(|| missing(option), Ok);
-        };
-        if let Some(answer) = answer {
-            return Ok(answer);
-        }
-        prompt.say(question)?;
-        let options = [
-            "Install it at once.".into(),
-            format!("Install it during {window}."),
-            "Only tell me. I install it myself.".into(),
-        ];
-        let choices = [Urgent::Auto, Urgent::Window, Urgent::Notify];
-        Ok(choices[prompt.choose("Number", &options)?])
-    };
-    let critical = choose(
-        answers.critical_policy,
-        "--critical-policy",
-        "\nA critical release closes a security hole. It needs more signatures than others.\n\
-         What should happen when there is one?",
-    )?;
-    let mandatory = choose(
-        answers.mandatory_policy,
-        "--mandatory-policy",
-        "\nA mandatory release is needed to stay compatible with other servers and Hubs. Your\n\
-         node goes on without it, but may stop understanding them later. What should happen\n\
-         when there is one?",
-    )?;
-    let is_automatic = mode == Mode::AutoDelayed
-        || (mode == Mode::AutoSecurity && [critical, mandatory] != [Urgent::Notify; 2]);
     let with_players = match (answers.update_with_players, prompt) {
         (Some(rule), _) => rule,
-        (None, Some(prompt)) if is_automatic && !sees_players => {
-            prompt.say(
-                "\nThe node cannot see whether somebody plays on your server. An update interrupts\n\
-                 only new sign-ins, for some seconds. The game goes on.",
-            )?;
+        (None, Some(prompt)) if !sees_players => {
+            prompt.say("\nThe node cannot see whether somebody plays on your server.")?;
             let options = [
                 "Update without knowing whether somebody plays.",
-                "Never update by itself. I install all updates myself.",
+                "Do not. Only important updates are then installed, after a day or a week.",
             ];
             match prompt.choose("Number", &options.map(String::from))? {
                 0 => WithPlayers::Allowed,
@@ -347,12 +333,9 @@ pub fn choose_updates(
     };
     Ok(UpdateSettings {
         mode,
-        delay_days: 3,
         window,
         with_players,
-        mandatory,
-        critical,
-        unknown: toml::Table::new(),
+        ..UpdateSettings::default()
     })
 }
 
@@ -397,13 +380,31 @@ pub fn warnings(settings: &Settings) -> Vec<String> {
     if let Some(update) = &settings.update
         && settings.query.is_none()
         && update.with_players != WithPlayers::Allowed
-        && matches!(update.mode, Mode::AutoDelayed | Mode::AutoSecurity)
+        && update.mode == Mode::AutoDelayed
     {
         warnings.push(
-            "The node cannot see whether somebody plays, so no update is installed by itself.\n\
-             To allow it, set with_players = \"allowed\" in the [update] settings."
+            "The node cannot see whether somebody plays, so only important updates are\n\
+             installed by themselves. To allow the others, set with_players = \"allowed\" in the [update] settings."
                 .into(),
         );
+    }
+    if settings.visibility == Visibility::Protected {
+        warnings.push(
+            "No update is installed by itself, not even an important one, because the Hubs\n\
+             would see the address of this machine. Look for updates regularly."
+                .into(),
+        );
+        let is_open = |address: IpAddr| address.is_unspecified() || is_public(address);
+        if settings.address.host.parse().is_ok_and(is_open) {
+            warnings.push(format!(
+                "Let the game listen only on 127.0.0.1 and set address = \"127.0.0.1:{}\".\n\
+                 As long as others reach it at {}, they can find out where the server is.",
+                settings.address.port, settings.address
+            ));
+        }
+        if settings.hubs.is_empty() {
+            warnings.push("No Hub is set, so the server is not listed anywhere.".into());
+        }
     }
     if settings.visibility == Visibility::Public {
         if let Ok(address) = settings.address.host.parse()
@@ -602,33 +603,28 @@ mod tests {
 
     #[test]
     fn the_owner_chooses_when_to_update() {
-        let (settings, output) = ask_updates("1\n1\n2\n", true);
+        let (settings, output) = ask_updates("1\n", true);
         assert_eq!(settings.mode, Mode::AutoDelayed);
-        assert_eq!(settings.critical, Urgent::Auto);
-        assert_eq!(settings.mandatory, Urgent::Window);
+        assert_eq!(settings.delay_days, 3);
         assert_eq!(settings.with_players, WithPlayers::Never);
+        assert!(output.contains("cannot turn that off"), "{output}");
         assert!(!output.contains("cannot see"), "{output}");
 
-        let (settings, _) = ask_updates("2\n2\n3\n1\n", false);
-        assert_eq!(settings.mode, Mode::AutoSecurity);
+        let (settings, _) = ask_updates("2\n1\n", false);
+        assert_eq!(settings.mode, Mode::Manual);
         assert_eq!(settings.with_players, WithPlayers::Allowed);
-        // There is nothing left to ask about.
-        let (settings, _) = ask_updates("2\n3\n3\n", false);
+        let (settings, _) = ask_updates("2\n2\n", false);
         assert_eq!(settings.with_players, WithPlayers::Never);
     }
 
     #[test]
-    fn without_a_terminal_urgent_updates_need_an_answer() {
-        let mut answers = Answers {
-            critical_policy: Some(Urgent::Auto),
-            ..Answers::default()
-        };
-        let error = choose_updates(&answers, true, None).unwrap_err();
-        assert!(error.to_string().contains("--mandatory-policy"), "{error}");
-        answers.mandatory_policy = Some(Urgent::Notify);
+    fn without_a_terminal_updates_need_no_answer() {
+        let mut answers = Answers::default();
         let settings = choose_updates(&answers, true, None).unwrap();
         assert_eq!(settings.mode, Mode::AutoDelayed);
-        assert_eq!(settings.mandatory, Urgent::Notify);
+        answers.updates = Some(Mode::Manual);
+        let settings = choose_updates(&answers, true, None).unwrap();
+        assert_eq!(settings.mode, Mode::Manual);
     }
 
     /// A game that answers with this name. Returns its port.

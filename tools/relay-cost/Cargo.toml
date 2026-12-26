@@ -1,0 +1,20 @@
+[package]
+name = "crustline-relay-cost"
+description = "Compares the way through a relay with the direct one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crustline-core = { path = "../../crates/crustline-core" }
+crustline-net = { path = "../../crates/crustline-net" }
+crustline-relay = { path = "../../crates/crustline-relay" }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

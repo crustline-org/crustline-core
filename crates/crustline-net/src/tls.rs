@@ -4,11 +4,13 @@
 //! other end is proven afterwards, by a signature over the key of the
 //! certificate. That proof is up to the caller.
 
+use std::fmt;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use crustline_core::cbor::{self, Value};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
@@ -27,6 +29,8 @@ use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector, server};
 
+use crate::private_file;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// SHA-256 of the `SubjectPublicKeyInfo` of a certificate. Identifies the
@@ -44,8 +48,29 @@ impl Certificate {
     /// Creates a certificate with a new key. Because every connection is
     /// proven anew, nothing has to be kept from one start to the next.
     pub fn generate() -> Result<Self> {
-        let key = rcgen::KeyPair::generate()?;
-        let certificate = rcgen::CertificateParams::default().self_signed(&key)?;
+        Self::with_key(&rcgen::KeyPair::generate()?)
+    }
+
+    /// Creates a certificate with the key in a file, and the file if there is
+    /// none. For a program that others recognize by its [`Channel`].
+    pub fn open(path: &Path) -> Result<Self> {
+        let key = match std::fs::read(path) {
+            Ok(bytes) => rcgen::KeyPair::try_from(bytes)
+                .with_context(|| format!("{} is damaged", path.display()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let key = rcgen::KeyPair::generate()?;
+                private_file::write(path, key.serialized_der())?;
+                key
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        Self::with_key(&key)
+    }
+
+    fn with_key(key: &rcgen::KeyPair) -> Result<Self> {
+        let certificate = rcgen::CertificateParams::default().self_signed(key)?;
         let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
         let mut config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -60,6 +85,11 @@ impl Certificate {
 
     pub fn channel(&self) -> Channel {
         self.channel
+    }
+
+    /// For protocols other than TLS over TCP.
+    pub fn config(&self) -> ServerConfig {
+        self.acceptor.config().as_ref().clone()
     }
 
     /// Encrypts a connection that somebody has opened.
@@ -145,15 +175,45 @@ impl Connection {
             .await
             .map_err(|error| anyhow::anyhow!("cannot read the answer: {error}"))?
             .to_bytes();
-        ensure!(
-            status != StatusCode::FORBIDDEN,
-            "the other side refused: {}",
-            String::from_utf8_lossy(&body).escape_debug()
-        );
+        if status == StatusCode::FORBIDDEN {
+            let reason = String::from_utf8_lossy(&body).escape_debug().to_string();
+            bail!(Refused(reason));
+        }
+        if status == StatusCode::PRECONDITION_REQUIRED {
+            let reason = String::from_utf8_lossy(&body).escape_debug().to_string();
+            bail!(Unready(reason));
+        }
         ensure!(status.is_success(), "the other side answered {status}");
         cbor::decode(&body).ok().context("the answer is malformed")
     }
 }
+
+/// The other side understood the request and does not want it. The text is from
+/// the other side, without characters that could harm a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+/// The other side needs something else to be done first, after which the same
+/// request can succeed. The text is from the other side, without characters
+/// that could harm a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unready(pub String);
+
+impl fmt::Display for Unready {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the other side is not ready for this: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unready {}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the other side refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 impl Drop for Connection {
     fn drop(&mut self) {
@@ -162,7 +222,7 @@ impl Drop for Connection {
 }
 
 /// With a `channel`, only its certificate is accepted.
-pub(crate) fn client_config(channel: Option<Channel>) -> Result<ClientConfig> {
+pub fn client_config(channel: Option<Channel>) -> Result<ClientConfig> {
     let provider = provider();
     let verifier = Verifier {
         provider: provider.clone(),

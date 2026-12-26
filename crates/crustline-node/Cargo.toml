@@ -21,11 +21,14 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "http
 clap = { version = "4", features = ["derive"] }
 crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
+crustline-device = { path = "../crustline-device" }
 crustline-hub = { path = "../crustline-hub" }
 crustline-net = { path = "../crustline-net" }
+crustline-relay = { path = "../crustline-relay" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 crust-updater = { path = "../crust-updater" }
 encoding_rs = "0.8.35"
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
 hex = "0.4.3"
 http-body-util = "0.1.5"
 hyper = { version = "1", features = ["client", "http1"] }
@@ -41,6 +44,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 toml = "1"
 
 [dev-dependencies]
+crustline-device = { path = "../crustline-device", features = ["software-chip"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 tokio = { version = "1", features = ["io-util", "test-util"] }
 axum = "0.8.9"

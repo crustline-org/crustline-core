@@ -212,10 +212,12 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
     let schedule = Schedule {
         renewal: Duration::from_millis(200),
         spacing: Duration::from_millis(100),
+        move_spacing: Duration::from_millis(100),
         retry: Duration::from_millis(50),
         patience: Duration::from_millis(500),
         search: Duration::from_millis(200),
         farewell: Duration::from_secs(5),
+        ..Schedule::default()
     };
     let (stop, stopped) = oneshot::channel::<()>();
     let node = tokio::spawn(async move {
@@ -226,6 +228,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
             players: 0,
             max_players: 8,
             compat: None,
+            about: Default::default(),
         };
         let reports = status::fixed(Status {
             name: "one".into(),

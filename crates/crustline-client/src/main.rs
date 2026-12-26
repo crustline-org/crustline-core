@@ -1,25 +1,27 @@
-mod hubs;
-
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_client::catalog::Server;
 use crustline_client::gather::Question;
-use crustline_client::join::{Joined, Target, join};
+use crustline_client::hub_list::HubList;
+use crustline_client::hubs::{HubChoice, Hubs};
+use crustline_client::join::Joined;
 use crustline_client::launch;
 use crustline_client::play::{self, Ticket};
 use crustline_client::profile::{Profile, SavedServer};
+use crustline_client::visit::{self, Visited};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
-use crustline_net::{random, system_clock};
-
-use crate::hubs::{HubOptions, Hubs};
+use crustline_net::hub::HubAddress;
+use crustline_net::outgoing::AddressRange;
+use crustline_net::random;
 
 /// Experimental Crustline client.
 #[derive(Parser)]
@@ -42,6 +44,14 @@ enum Command {
     },
     /// Create a player and show the recovery phrase once.
     CreatePlayer {
+        #[command(flatten)]
+        player: PlayerFile,
+        #[command(flatten)]
+        network: NetworkOption,
+    },
+    /// Bring a player to this computer. Reads the recovery phrase from the
+    /// standard input. Servers recognize the player.
+    RestorePlayer {
         #[command(flatten)]
         player: PlayerFile,
         #[command(flatten)]
@@ -119,6 +129,39 @@ struct Visit {
 }
 
 #[derive(Args)]
+struct HubOptions {
+    /// Hub to ask, such as https://192.0.2.1:8443#HUBID. Repeat it for
+    /// several Hubs. Without the HubID, whoever answers is accepted. Not
+    /// needed once the list has Hubs.
+    #[arg(long = "hub", value_name = "ADDRESS")]
+    named: Vec<HubAddress>,
+    /// How many Hubs to ask. If fewer are named, others are found.
+    #[arg(long, value_name = "NUMBER", default_value_t = 3)]
+    ask: usize,
+    /// File with the Hubs that have answered before. Another file of this kind
+    /// can be used as well, one address per line.
+    #[arg(long = "hub-list", value_name = "FILE", default_value = "hubs.txt")]
+    list: PathBuf,
+    /// Local network in which servers and Hubs may be, such as 192.168.1.0/24.
+    /// Other addresses that are not public are refused, except those of --hub.
+    #[arg(long = "allow-network", value_name = "NETWORK")]
+    allowed: Vec<AddressRange>,
+}
+
+impl HubOptions {
+    fn open(self, network: Network) -> Result<Hubs> {
+        let list = HubList::open(&self.list)?;
+        let choice = HubChoice {
+            named: self.named,
+            wanted: self.ask,
+            list,
+            allowed: self.allowed,
+        };
+        Ok(Hubs::new(choice, network, |note| eprintln!("{note}")))
+    }
+}
+
+#[derive(Args)]
 struct PlayerFile {
     /// File with the secret of the player and the saved servers.
     #[arg(long = "player", default_value = "player.profile")]
@@ -155,12 +198,16 @@ async fn main() -> Result<ExitCode> {
             create_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Command::RestorePlayer { player, network } => {
+            restore_player(&player.path, network.id)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Join { visit, nickname } => {
-            let visited = join_server(visit, nickname.as_deref()).await?;
+            let (visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
             if let Some(token) = &visited.joined.token {
                 println!("  token for the game, valid once: {}", token.text);
             }
-            visited.remember_hubs().await;
+            hubs.remember(visited.joined.hubs).await;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Launch {
@@ -174,7 +221,7 @@ async fn main() -> Result<ExitCode> {
             let nickname = nickname.as_deref();
             let (path, id) = (visit.player.path.clone(), visit.server);
             let allowed = visit.hubs.allowed.clone();
-            let visited = join_server(visit, nickname).await?;
+            let (visited, mut hubs) = join_server(visit, nickname).await?;
             let profile = Profile::open(&path)?;
             let saved = profile.server(id).and_then(SavedServer::announcement);
             let game = saved.context("the server is not saved")?.game;
@@ -183,7 +230,7 @@ async fn main() -> Result<ExitCode> {
             let helper = launch::helper(&profile, id, &allowed, nickname).await?;
             // The player does not have to wait for the Hubs.
             let game = launch::run(helper, &command);
-            let (is_success, ()) = tokio::join!(game, visited.remember_hubs());
+            let (is_success, ()) = tokio::join!(game, hubs.remember(visited.joined.hubs));
             return Ok(if is_success? {
                 ExitCode::SUCCESS
             } else {
@@ -201,7 +248,7 @@ async fn main() -> Result<ExitCode> {
                 .context("name the player with --nickname")?;
             play::check_nickname(&nickname)?;
             let allowed = visit.hubs.allowed.clone();
-            let mut visited = join_server(visit, Some(&nickname)).await?;
+            let (mut visited, mut hubs) = join_server(visit, Some(&nickname)).await?;
             let token = visited.joined.token.take();
             let ticket = Ticket {
                 address: play::game_address(&visited.endpoints, &allowed).await?,
@@ -214,12 +261,12 @@ async fn main() -> Result<ExitCode> {
             } else {
                 play::start(&ticket, game_directory.as_deref())?;
             }
-            visited.remember_hubs().await;
+            hubs.remember(visited.joined.hubs).await;
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let mut hubs = Hubs::new(hubs, network)?;
-    let found = hubs.ask(network, &question).await?;
+    let mut hubs = hubs.open(network)?;
+    let found = hubs.ask(&question).await?;
     for server in &found.catalog.servers {
         println!("{}", describe(server, found.asked));
     }
@@ -241,108 +288,41 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
         path.display()
     );
     println!("the same secret without a password, so keep both private.");
+    println!("On another computer, `crustline restore-player` asks for the phrase.");
     Ok(())
 }
 
-struct Visited {
-    joined: Joined,
-    /// The addresses that the server announced.
-    endpoints: Vec<Endpoint>,
-    hubs: Hubs,
-}
-
-impl Visited {
-    /// The server may use Hubs that the player does not know yet.
-    async fn remember_hubs(self) {
-        self.hubs.remember(self.joined.hubs).await;
+fn restore_player(path: &Path, network: Network) -> Result<()> {
+    // Profile::create checks this too, but only after the phrase was typed.
+    ensure!(
+        !path.exists(),
+        "{} already contains a player",
+        path.display()
+    );
+    if stdin().is_terminal() {
+        eprintln!("Enter the recovery phrase of 24 words on one line:");
     }
+    let mut phrase = String::new();
+    stdin().read_line(&mut phrase)?;
+    Profile::create(path, network, Entropy::from_phrase(&phrase)?)?;
+    println!(
+        "The player is restored. The file {} contains the secret",
+        path.display()
+    );
+    println!("without a password, so keep it private. Join your servers by their ServerID");
+    println!("once more, because the phrase does not contain the list of them.");
+    Ok(())
 }
 
-async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<Visited> {
-    let Visit {
-        player,
-        hubs,
-        server: id,
-    } = visit;
-    let mut profile = Profile::open(&player.path)?;
-    let network = profile.network();
-    let allowed = hubs.allowed.clone();
-    let mut hubs = Hubs::new(hubs, network)?;
-    let saved = profile.server(id).cloned();
-    if let Some(saved) = &saved {
-        let target = Target {
-            network,
-            server: id,
-            identity: &saved.identity,
-        };
-        let start = Instant::now();
-        let endpoints = saved.endpoints();
-        match join(
-            &target,
-            &endpoints,
-            &allowed,
-            profile.secret(),
-            system_clock(),
-            nickname,
-        )
-        .await
-        {
-            Ok(joined) => {
-                report(&joined, start);
-                let server = SavedServer {
-                    identity: joined.identity.clone(),
-                    announcement: saved.announcement.clone(),
-                };
-                profile.remember(id, server)?;
-                return Ok(Visited {
-                    joined,
-                    endpoints,
-                    hubs,
-                });
-            }
-            Err(error) => eprintln!("not at the saved address: {error:#}"),
-        }
-    }
-    let start = Instant::now();
-    let found = hubs.ask(network, &Question::Server(id)).await?;
-    let mut identity = found.identity;
-    let server = found
-        .catalog
-        .servers
-        .iter()
-        .max_by_key(|server| server.ts)
-        .context("no Hub knows this server")?;
-    identity.extend(saved.into_iter().flat_map(|saved| saved.identity));
-    let target = Target {
-        network,
-        server: id,
-        identity: &identity,
-    };
-    let endpoints = &server.announcement.endpoints;
-    let joined = join(
-        &target,
-        endpoints,
-        &allowed,
-        profile.secret(),
-        system_clock(),
-        nickname,
-    )
-    .await?;
-    report(&joined, start);
-    let saved = SavedServer {
-        identity: joined.identity.clone(),
-        announcement: server.record.wire().to_vec(),
-    };
-    let endpoints = endpoints.clone();
-    profile.remember(id, saved)?;
-    Ok(Visited {
-        joined,
-        endpoints,
-        hubs,
-    })
+async fn join_server(visit: Visit, nickname: Option<&str>) -> Result<(Visited, Hubs)> {
+    let mut profile = Profile::open(&visit.player.path)?;
+    let mut hubs = visit.hubs.open(profile.network())?;
+    let visited = visit::visit(&mut profile, &mut hubs, visit.server, nickname).await?;
+    report(&visited.joined, visited.took);
+    Ok((visited, hubs))
 }
 
-fn report(joined: &Joined, start: Instant) {
+fn report(joined: &Joined, took: Duration) {
     let greeting = if joined.is_new {
         "Welcome"
     } else {
@@ -351,7 +331,7 @@ fn report(joined: &Joined, start: Instant) {
     println!(
         "{greeting}, player {} (signed in within {} ms)",
         short(&joined.player),
-        start.elapsed().as_millis()
+        took.as_millis()
     );
     for player in &joined.present {
         println!("  in the room: {}", short(player));
@@ -373,6 +353,13 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    let about = &info.about;
+    if let Some(mode) = &about.mode {
+        let _ = writeln!(text, "  mode     {}", printable(mode));
+    }
+    if !about.languages.is_empty() {
+        let _ = writeln!(text, "  speaks   {}", about.languages.join(", "));
+    }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));
     }

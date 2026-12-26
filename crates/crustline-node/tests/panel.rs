@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crustline_client::join::{Target, join};
-use crustline_core::announcement::{Announcement, Endpoint as Address, Purpose, Transport};
+use crustline_client::join::{Refusal, Target, join};
+use crustline_core::announcement::{Announcement, Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::identity::LocalIdentity;
@@ -75,10 +75,12 @@ impl Node {
                 players: 0,
                 max_players: 50,
                 compat: None,
+                about: Default::default(),
             },
             visibility: Visibility::Public,
             query: Some("127.0.0.1:7777".parse().unwrap()),
             reports,
+            relays: None,
         };
         let hubs = Arc::new(HubBoard::default());
         hubs.add("https://hub.example".into(), false);
@@ -167,6 +169,7 @@ impl Node {
             identity: &[],
         };
         let address = Address {
+            kind: Kind::Direct,
             purpose: Purpose::Node,
             transport: Transport::Tcp,
             host: "127.0.0.1".into(),
@@ -278,7 +281,9 @@ async fn a_banned_player_cannot_sign_in_until_the_ban_is_lifted() {
     let ban = json!({ "player": player, "reason": "Cheating", "days": 7 });
     let result = status(node.post("/api/bans", ban).bearer_auth(&session)).await;
     assert_eq!(result, StatusCode::NO_CONTENT);
-    let error = node.join(1).await.unwrap_err().to_string();
+    let error = node.join(1).await.unwrap_err();
+    assert!(error.is::<Refusal>(), "{error}");
+    let error = error.to_string();
     assert!(
         error.contains("banned from this server for another 7 days: Cheating"),
         "{error}"
@@ -382,10 +387,12 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
             players: 0,
             max_players: 0,
             compat: None,
+            about: Default::default(),
         },
         visibility: Visibility::Public,
         query: None,
         reports: watch::channel(None).1,
+        relays: None,
     };
     let hubs = Arc::new(HubBoard::default());
     let access = Arc::new(Access::new().unwrap());
@@ -469,7 +476,7 @@ async fn the_owner_sees_new_versions_and_chooses_when_to_install_them() {
     install(&node.home, "1.2.3");
     let report = json!({
         "checked": "2027-01-01T12:00:00Z",
-        "available": { "version": "1.3.0", "kind": "critical", "wait": { "for": "owner" } },
+        "available": { "version": "1.3.0", "kind": "critical", "wait": { "for": "players" } },
     });
     fs::write(node.home.update_report(), report.to_string()).unwrap();
     assert!(titles(&read().await).contains(&json!("Updates")));
@@ -485,15 +492,13 @@ async fn the_owner_sees_new_versions_and_chooses_when_to_install_them() {
         status(request.bearer_auth(&session).body(body.to_string()))
     };
     let choice = json!({
-        "mode": "auto-security",
+        "mode": "manual",
         "delay_days": 3,
         "window": "23:00-04:30",
         "with_players": "below:5",
-        "mandatory": "window",
-        "critical": "auto",
     });
     for (name, value) in [
-        ("critical", Value::Null),
+        ("mode", json!("never")),
         ("window", json!("at night")),
         ("with_players", json!("below:0")),
     ] {

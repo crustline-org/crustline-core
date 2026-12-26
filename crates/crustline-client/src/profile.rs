@@ -10,15 +10,34 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_net::private_file;
+use zeroize::Zeroizing;
 
 /// Keeps the file within the limits of the CBOR profile.
 const MAX_SERVERS: usize = 1000;
 
-/// The secret is stored without a password. The architecture plan requires
-/// protection by the operating system or a password (section 6.2), which is
-/// not implemented yet.
+/// Encrypts the file of a player, for example with a key that the operating
+/// system keeps (section 6.2 of the architecture plan).
+pub trait Protection: Send + Sync {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>>;
+    fn unseal(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>>;
+}
+
+/// Leaves the file readable for every program of the user.
+pub struct Unprotected;
+
+impl Protection for Unprotected {
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        Ok(plain.to_vec())
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        Ok(sealed.to_vec().into())
+    }
+}
+
 pub struct Profile {
     path: PathBuf,
+    protection: Box<dyn Protection>,
     network: Network,
     secret: Entropy,
     servers: BTreeMap<[u8; 32], SavedServer>,
@@ -45,7 +64,17 @@ impl SavedServer {
 }
 
 impl Profile {
+    /// The secret is stored without a password.
     pub fn create(path: &Path, network: Network, secret: Entropy) -> Result<Self> {
+        Self::create_protected(path, network, secret, Box::new(Unprotected))
+    }
+
+    pub fn create_protected(
+        path: &Path,
+        network: Network,
+        secret: Entropy,
+        protection: Box<dyn Protection>,
+    ) -> Result<Self> {
         ensure!(
             !path.exists(),
             "{} already contains a player",
@@ -53,6 +82,7 @@ impl Profile {
         );
         let profile = Self {
             path: path.to_owned(),
+            protection,
             network,
             secret,
             servers: BTreeMap::new(),
@@ -62,12 +92,23 @@ impl Profile {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let bytes =
+        Self::open_protected(path, Box::new(Unprotected))
+    }
+
+    pub fn open_protected(path: &Path, protection: Box<dyn Protection>) -> Result<Self> {
+        let sealed =
             std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let profile = read(&bytes).with_context(|| format!("{} is damaged", path.display()))?;
+        let plain = protection
+            .unseal(&sealed)
+            .with_context(|| format!("cannot decrypt {}", path.display()))?;
+        let (network, secret, servers) =
+            read(&plain).with_context(|| format!("{} is damaged", path.display()))?;
         Ok(Self {
             path: path.to_owned(),
-            ..profile
+            protection,
+            network,
+            secret,
+            servers,
         })
     }
 
@@ -81,6 +122,12 @@ impl Profile {
 
     pub fn server(&self, id: SubjectId) -> Option<&SavedServer> {
         self.servers.get(&id.0)
+    }
+
+    /// The servers that the player has joined, in the order of their ServerIDs.
+    pub fn servers(&self) -> impl Iterator<Item = (SubjectId, &SavedServer)> {
+        let servers = self.servers.iter();
+        servers.map(|(id, server)| (SubjectId(*id), server))
     }
 
     pub fn remember(&mut self, id: SubjectId, server: SavedServer) -> Result<()> {
@@ -108,11 +155,14 @@ impl Profile {
             Value::Bytes(self.secret.as_bytes().to_vec()),
             Value::Array(servers.collect()),
         ]);
-        private_file::write(&self.path, &cbor::encode(&fields))
+        let plain = Zeroizing::new(cbor::encode(&fields));
+        private_file::write(&self.path, &self.protection.seal(&plain)?)
     }
 }
 
-fn read(bytes: &[u8]) -> Result<Profile> {
+type Contents = (Network, Entropy, BTreeMap<[u8; 32], SavedServer>);
+
+fn read(bytes: &[u8]) -> Result<Contents> {
     let [
         Value::Bytes(network),
         Value::Bytes(secret),
@@ -125,12 +175,11 @@ fn read(bytes: &[u8]) -> Result<Profile> {
         Value::Bytes(server) => read_server(&server),
         _ => bail!("unexpected fields"),
     });
-    Ok(Profile {
-        path: PathBuf::new(),
-        network: Network(network.try_into().ok().context("wrong length")?),
-        secret: Entropy::new(secret.try_into().ok().context("wrong length")?),
-        servers: servers.collect::<Result<_>>()?,
-    })
+    Ok((
+        Network(network.try_into().ok().context("wrong length")?),
+        Entropy::new(secret.try_into().ok().context("wrong length")?),
+        servers.collect::<Result<_>>()?,
+    ))
 }
 
 fn read_server(bytes: &[u8]) -> Result<([u8; 32], SavedServer)> {
@@ -163,6 +212,39 @@ fn array<const N: usize>(bytes: &[u8]) -> Result<[Value; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Mirrored;
+
+    impl Protection for Mirrored {
+        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
+            Ok(plain.iter().map(|byte| !byte).collect())
+        }
+
+        fn unseal(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+            self.seal(sealed).map(Zeroizing::new)
+        }
+    }
+
+    #[test]
+    fn a_protected_profile_needs_its_protection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("player.profile");
+        let secret = Entropy::new([2; 32]);
+        Profile::create_protected(&path, Network([1; 8]), secret, Box::new(Mirrored)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(32).any(|part| part == [2; 32]));
+        assert!(Profile::open(&path).is_err());
+        let mut profile = Profile::open_protected(&path, Box::new(Mirrored)).unwrap();
+        let server = SavedServer {
+            identity: Vec::new(),
+            announcement: vec![3],
+        };
+        // Saving again does not remove the protection.
+        profile.remember(SubjectId([4; 32]), server).unwrap();
+        assert!(Profile::open(&path).is_err());
+        let again = Profile::open_protected(&path, Box::new(Mirrored)).unwrap();
+        assert_eq!(again.servers().count(), 1);
+    }
 
     #[test]
     fn a_full_profile_can_be_read_again() {

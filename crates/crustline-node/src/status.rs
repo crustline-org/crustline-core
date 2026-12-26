@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crustline_core::announcement::Endpoint;
 use crustline_core::compat::Descriptor;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -19,6 +20,8 @@ pub struct Status {
     pub compat: Option<Descriptor>,
     /// The game has told it over the local API.
     pub is_told: bool,
+    /// Where players connect now, if that can change. See [`crate::protected`].
+    pub endpoints: Vec<Endpoint>,
 }
 
 /// The latest status. `None` while the game does not answer.
@@ -60,6 +63,7 @@ pub fn prefer(mut told: watch::Receiver<Option<Told>>, mut other: Reports) -> Re
                     max_players: told.max_players,
                     compat: told.compat.clone(),
                     is_told: true,
+                    endpoints: Vec::new(),
                 }),
                 None if latest.is_some() && other.has_changed().is_err() => None,
                 None => known,
@@ -104,8 +108,8 @@ mod tests {
             name: name.into(),
             players,
             max_players: 10,
-            compat: None,
             is_told,
+            ..Status::default()
         })
     }
 

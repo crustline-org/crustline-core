@@ -241,6 +241,7 @@ async fn the_catalog_carries_the_identity_of_each_server() {
         players: 0,
         max_players: 8,
         compat: None,
+        about: Default::default(),
     }
     .to_body();
     let records = [

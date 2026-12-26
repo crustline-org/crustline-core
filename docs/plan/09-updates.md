@@ -9,7 +9,7 @@ The update system is one of the three top priorities, along with identity and se
 | U-A | A node installs only what has been signed by a threshold of keys of the root of trust chosen by the operator |
 | U-B | The source of files and metadata does not affect the result of verification |
 | U-C | No single developer can issue a release that a node will accept |
-| U-D | Nobody but the operator can initiate an installation. There is no channel from the developer to a node |
+| U-D | Only the operator decides on REGULAR releases. The official implementation installs MANDATORY and CRITICAL ones without asking ([0.9](00-revision-summary.md#09-decision-on-important-updates)). It asks the sources itself: there is no channel from the developer to a node |
 | U-E | Unavailable or expired updates do not stop or degrade the installed components |
 | U-F | A failure at any step of the installation, including a power failure, leaves the node working on either the previous or the new version |
 | U-G | A game server with active players is not restarted without a policy explicitly permitted by the owner |
@@ -33,7 +33,7 @@ The update system is one of the three top priorities, along with identity and se
 
 **Limits of this right.** It applies to the official repository and to the name of the official implementation. It does not prohibit, and technically cannot prohibit, other people from building the code and releasing it under another RepoID: the node operator chooses the root of trust ([9.7](#97-operator-policy)). Such a release is not official, and nodes with the official RepoID will not accept it.
 
-**Consequence for centralization.** Development of the official implementation depends on one team. This is a deliberate decision of the audit, and it is recorded in [18.2](18-open-questions.md#182-residual-points-of-centralization). It does not affect the operation of nodes already installed (U-E) and does not give the team a channel for controlling other people's servers (U-D, U-H).
+**Consequence for centralization.** Development of the official implementation depends on one team. This is a deliberate decision of the audit, and it is recorded in [18.2](18-open-questions.md#182-residual-points-of-centralization). It does not affect the operation of nodes already installed (U-E) and does not give the team a channel for stopping other people's servers (U-H). The team can bring MANDATORY and CRITICAL releases to them (U-D).
 
 ## 9.2 Trust model: TUF
 
@@ -174,7 +174,7 @@ Notes:
 
 - The build system cannot release anything but Nightly. Its key is not part of the other roles.
 - Each signer builds a Stable or LTS release independently and signs the matching hash ([9.5](#95-distribution)).
-- The higher threshold for MANDATORY and CRITICAL is justified by the fact that these types bypass the delay and staged rollout chosen by the operator. A stronger power requires more signatures. The cost: two people cannot issue an urgent release.
+- The higher threshold for MANDATORY and CRITICAL is justified by the fact that these types bypass the operator's decision, the delay and the staged rollout. A stronger power requires more signatures. The cost: two people cannot issue an urgent release.
 - A node takes the release type and the value `min_supported_version` into account only if the release file is in the directory of a `*-priority` role ([9.2](#92-trust-model-tuf)). The same attribute on a file in another directory is ignored, and the release is treated as REGULAR.
 - A Beta release cannot be "promoted" to Stable by changing a label: Stable requires signatures of the Stable role over the same hash.
 - The operator chooses the channel. The MVP implements the channel mechanism and verifies it on a test LTS line ([0.4](00-revision-summary.md#04-where-the-audit-was-accepted-with-clarifications), item 2).
@@ -184,12 +184,12 @@ Notes:
 | Type | Purpose | How it differs from REGULAR |
 |---|---|---|
 | REGULAR | An ordinary update | — |
-| MANDATORY | A mandatory update of the official implementation. For example, end of support for an old version of the protocol or a data format | Installed under the mandatory update policy chosen at installation ([9.7](#97-operator-policy)). Cannot be skipped: later releases are accepted only after it. Carries `min_supported_version` and the date `enforce_after` |
-| CRITICAL | A priority security fix | Installed under the urgent update policy ([9.7](#97-operator-policy)). The `delay_days` delay and the staged rollout percentage do not apply. Nodes learn about it earlier ([9.5a](#95a-distributing-fresh-metadata-without-transferring-authority)) |
+| MANDATORY | A mandatory update of the official implementation. For example, end of support for an old version of the protocol or a data format | Installed without the owner's consent, within 7 days ([9.7](#97-operator-policy)). Cannot be skipped: later releases are accepted only after it. Carries `min_supported_version` and the date `enforce_after` |
+| CRITICAL | A priority security fix | Installed without the owner's consent, within 24 hours ([9.7](#97-operator-policy)). The `delay_days` delay and the staged rollout percentage do not apply. Nodes learn about it earlier ([9.5a](#95a-distributing-fresh-metadata-without-transferring-authority)) |
 
 **What exactly "mandatory" means.** A node of the official implementation for which a MANDATORY release has come out:
 
-1. Installs it under the chosen policy, but only after all the checks in [9.8](#98-compatibility-check-before-installation), only by the safe procedure in [9.10](#910-atomic-installation-and-recovery-after-a-failure)–[9.11](#911-migration-of-local-databases-rollback-and-preservation-of-new-records) and only if the condition on players is met (U-G, U-J).
+1. Installs it within 7 days without asking the owner, but only after all the checks in [9.8](#98-compatibility-check-before-installation), only by the safe procedure in [9.10](#910-atomic-installation-and-recovery-after-a-failure)–[9.11](#911-migration-of-local-databases-rollback-and-preservation-of-new-records) (U-J). The game server is not restarted (U-G).
 2. If installation is impossible (sources are unavailable, the download failed, the compatibility check did not pass, the migration did not pass, the installation ended in a rollback), **continues to work on the previous version without any restriction of functions**. The operator receives a permanent warning with the reason.
 3. After the date `enforce_after`, a version lower than `min_supported_version` is considered unsupported by the official implementation: no fixes are released for it, and the official client may show the player the mark "the server is running an unsupported version" by comparing the version from the server's profile with its own verified metadata. Connecting is not prohibited.
 
@@ -201,39 +201,36 @@ A natural consequence that is not a command: if a mandatory release changes the 
 
 ## 9.7 Operator policy
 
-The policy is stored locally and belongs to the node's owner.
+The policy is stored locally. The owner decides on regular releases, and on the best moment for important ones.
 
 ```text
 [update]
 repo_id          = "..."                # root of trust
 channel          = "stable"             # stable | lts | beta | nightly
-mode             = "auto-delayed"       # manual | auto-delayed | auto-security | off
+mode             = "auto-delayed"       # manual | auto-delayed. For REGULAR releases
 delay_days       = 3                    # delay after release
 window           = "02:00-05:00"        # maintenance window, local time
 with_players     = "never"              # never | below:<N> | allowed
 restart_game     = false                # whether the updater may restart the game server
 rebuilders_min   = 0                    # how many independent build confirmations to require
 sources          = ["hub", "mirror:https://...", "file:/media/..."]
-mandatory        = "window"             # auto | window | notify. Set at installation, there is no default value
-critical         = "auto"               # auto | window | notify. Set at installation, there is no default value
 ```
 
-**The policy for mandatory and urgent updates is set explicitly at installation.** The setup wizard of the official implementation explains the three options and does not continue until the owner chooses. In unattended mode the parameters `--mandatory-policy` and `--critical-policy` are required: without them the installation stops. The owner can change the choice later.
+**[DECISION after revision 2.2]** The policy covers REGULAR releases. The owner cannot refuse a MANDATORY or CRITICAL release ([0.9](00-revision-summary.md#09-decision-on-important-updates)). The setup wizard says so before the installation. The owner's window and the `with_players` condition put such a release off, but no longer than this:
 
-| Value | MANDATORY | CRITICAL |
+| Type | Installed | At the latest after the node first saw it |
 |---|---|---|
-| `auto` | Installed immediately after verification, without `delay_days` and without the rollout percentage | The same |
-| `window` | The same, but only in the maintenance window | The same |
-| `notify` | No automatic installation. A permanent warning to the operator | The same |
+| CRITICAL | As soon as the condition on players is met | 24 hours |
+| MANDATORY | In the maintenance window, when the condition on players is met | 7 days |
 
-In all three options, the `with_players` condition, the `restart_game` prohibition, the checks in [9.8](#98-compatibility-check-before-installation) and the procedure in [9.10](#910-atomic-installation-and-recovery-after-a-failure)–[9.11](#911-migration-of-local-databases-rollback-and-preservation-of-new-records) apply. The value `mode = off` disables requests for updates entirely, including mandatory ones: this is the operator's right, and the node then shows a warning.
+The two periods are **[ASSUMPTIONS]**. After them, the release is installed even while players are present or their number is unknown. The `restart_game` prohibition, the checks in [9.8](#98-compatibility-check-before-installation) and the procedure in [9.10](#910-atomic-installation-and-recovery-after-a-failure)–[9.11](#911-migration-of-local-databases-rollback-and-preservation-of-new-records) always apply.
 
-| Mode | Behavior |
+Not covered: a node that its owner has stopped, until it runs again; a node in Docker, where the image is replaced; and a node in Protected mode, as long as updates do not come through relays, because it would show its address to the Hubs. The owner can also go back to the previous version with a command.
+
+| Mode | Behavior for REGULAR releases |
 |---|---|
 | `manual` | The node reports that an update is available. Installation only by the operator's command |
 | `auto-delayed` | Installation `delay_days` after release, in the window, if the `with_players` condition is met |
-| `auto-security` | Like `manual` for releases of type REGULAR. CRITICAL and MANDATORY releases are installed under their own policies |
-| `off` | The node does not request updates |
 
 **Active players.** The value `with_players = never` applies by default. The node determines the number of players from the adapter's status. If the status is unknown, players are assumed to be present. The updater never restarts the game server process if `restart_game = false`. Updating the node itself in sidecar mode does not restart the game but interrupts new sign-ins for a few seconds, and is therefore subject to the same condition.
 
@@ -533,7 +530,7 @@ Each scenario is checked on a test bench with real processes and is part of the 
 | U-8 | All sources are unavailable for a long time | Nodes work without change | All other tests pass with the sources unavailable. A year is simulated by speeding up the clock | No updates arrive |
 | U-9 | Update metadata has expired | The standard update, automatic and manual, rejects expired metadata. The node works. Emergency offline installation of a known release is possible ([9.12a](#912a-standard-update-and-emergency-offline-installation)) | The node does not stop. The standard update command is rejected with any flags. Offline installation is performed with full signature verification and an audit entry | Freshness is not confirmed |
 | U-10 | Independent continuation after the team has ceased its activity | A new repository with a new root is accepted by the operator manually | A node switched to the new RepoID accepts the new group's release. A node that has not been switched rejects it | Each operator switches manually. There may be no single continuation. Such a release is not official |
-| U-11 | **Scenario A.** The official infrastructure is off, the team and keys are available | The team builds and signs a new release on its own computers and passes the set to an independent Hub by a `mirror/offer` request. The release spreads across Hubs and is installed by standard automatic update | There is not a single request to official addresses during the whole test. A release of type REGULAR and a release of type CRITICAL are installed on nodes with the `auto` policy. A Hub that received a set with a missing signature rejects it | At least one Hub or mirror available to the team is needed |
+| U-11 | **Scenario A.** The official infrastructure is off, the team and keys are available | The team builds and signs a new release on its own computers and passes the set to an independent Hub by a `mirror/offer` request. The release spreads across Hubs and is installed by standard automatic update | There is not a single request to official addresses during the whole test. A release of type REGULAR and a release of type CRITICAL are installed on nodes in the `auto-delayed` mode. A Hub that received a set with a missing signature rejects it | At least one Hub or mirror available to the team is needed |
 | U-12 | **Scenario B.** The team has ceased its activity completely | Nodes work. A previously issued release is served by Hubs. After the timestamp expires, the standard update stops. A new node is set up by offline installation | A year is simulated by speeding up the clock: all network functions work. An attempt to issue a release with fewer keys than the threshold is rejected by all nodes. A Hub's attempt to serve a modified or extended timestamp is rejected. Offline installation of the last release on a new node succeeds | There are no new official releases |
 
 ---

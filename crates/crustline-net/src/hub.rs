@@ -149,6 +149,9 @@ impl fmt::Display for HubAddress {
 
 pub struct HubConnector {
     address: HubAddress,
+    /// Where requests go. Not the address of the Hub if something in between
+    /// forwards them.
+    base: Url,
     network: Network,
     /// Where to connect, if the host must not be looked up again.
     resolved: Option<Vec<SocketAddr>>,
@@ -168,6 +171,7 @@ struct State {
 impl HubConnector {
     pub fn new(address: HubAddress, network: Network) -> Self {
         Self {
+            base: address.url.clone(),
             address,
             network,
             resolved: None,
@@ -184,6 +188,18 @@ impl HubConnector {
             resolved: Some(resolved),
             ..Self::new(address, network)
         }
+    }
+
+    /// For a program on this machine that forwards all connections to the Hub.
+    /// Nothing is sent to the address of the Hub itself, and its name is not
+    /// looked up.
+    pub fn new_forwarded(address: HubAddress, network: Network, by: SocketAddr) -> Result<Self> {
+        ensure!(address.is_encrypted, "the Hub cannot prove its identity");
+        Ok(Self {
+            base: Url::parse(&format!("https://{by}"))?,
+            resolved: Some(vec![by]),
+            ..Self::new(address, network)
+        })
     }
 
     pub fn address(&self) -> &HubAddress {
@@ -233,7 +249,7 @@ impl HubConnector {
 
     /// The address of something that the Hub serves.
     pub fn url(&self, path: &str) -> Result<Url> {
-        Ok(self.address.url.join(&format!("/crustline/v1/{path}"))?)
+        Ok(self.base.join(&format!("/crustline/v1/{path}"))?)
     }
 
     /// Returns `None` if the Hub does not have what was asked for.

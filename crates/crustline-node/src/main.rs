@@ -10,7 +10,7 @@ use crust_updater::RepoId;
 use crustline_client::finder::Finder;
 use crustline_client::hub::HubClient;
 use crustline_client::hub_list::HubList;
-use crustline_core::announcement::{self, Announcement, Purpose, Transport};
+use crustline_core::announcement::{self, Announcement, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::Network;
 use crustline_hub::service;
@@ -20,6 +20,7 @@ use crustline_net::outgoing::AddressRange;
 use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::adapters::{self, Adapters, Right};
+use crustline_node::device::{DeviceCheck, read_roots};
 use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
@@ -28,13 +29,16 @@ use crustline_node::panel::Panel;
 use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
+use crustline_node::protected::{Protected, find_game};
 use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings, QuerySettings, Settings,
-    Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
+    PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
+use crustline_relay::address::RelayAddress;
+use crustline_relay::tunnel::Targets;
 use encoding_rs::Encoding;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot, watch};
@@ -154,12 +158,28 @@ struct ManualOptions {
     /// Identifier of the game, such as org.example.game.
     #[arg(long)]
     game: String,
-    /// Public address of the game server, such as 192.0.2.7:27015 (UDP).
+    /// Public address of the game server, such as 192.0.2.7:27015 (UDP). With
+    /// --relay, where this machine reaches it, such as 127.0.0.1:27015.
     #[arg(long, value_name = "HOST:PORT")]
     address: HostPort,
+    /// Hide the address of the server behind this relay. Can be repeated. The
+    /// node then uses only the Hubs that are named with --hub.
+    #[arg(
+        long = "relay",
+        value_name = "HOST:PORT#RELAYID",
+        conflicts_with = "sign_in_address"
+    )]
+    relays: Vec<RelayAddress>,
     /// Most players at the same time. Comes from the game with --query.
     #[arg(long, default_value_t = 0, conflicts_with = "query")]
     max_players: u64,
+    /// A language of the server, such as en. Can be repeated, the main one
+    /// first.
+    #[arg(long = "language", value_name = "CODE")]
+    languages: Vec<String>,
+    /// How it is played, in a word or two, such as Roleplay.
+    #[arg(long)]
+    mode: Option<String>,
     /// Where an SA-MP or open.mp server on this machine or network answers, such
     /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
     #[arg(long, value_name = "HOST:PORT")]
@@ -358,11 +378,21 @@ impl Node {
                     encoding: options.query_encoding,
                     unknown: toml::Table::new(),
                 }),
-                visibility: Visibility::Public,
+                visibility: if options.relays.is_empty() {
+                    Visibility::Public
+                } else {
+                    Visibility::Protected
+                },
+                relays: options.relays,
                 hubs: options.hubs,
                 publish_to: options.publish_to,
                 listen: options.listen,
                 sign_in_address: options.sign_in_address,
+                about: AboutSettings {
+                    languages: options.languages,
+                    mode: options.mode,
+                    unknown: toml::Table::new(),
+                },
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
                 update: None,
@@ -370,6 +400,7 @@ impl Node {
                     listen: options.local_api,
                     unknown: toml::Table::new(),
                 },
+                devices: DeviceSettings::default(),
                 unknown: toml::Table::new(),
             },
             home: None,
@@ -427,9 +458,20 @@ impl Node {
         let mut settings = self.settings;
         let accounts = Accounts::open(&self.accounts)?;
         let endpoint = Endpoint::new(&identity, accounts, system_clock)?;
-        let listener = TcpListener::bind(settings.listen)
+        settings.check()?;
+        if let (DeviceCheckKind::Tpm2, Some(roots)) =
+            (settings.devices.check, &settings.devices.roots)
+        {
+            let roots = read_roots(roots)?;
+            let fresh = crustline_net::random()?;
+            let salt = endpoint.with_accounts(|accounts| accounts.device_salt(fresh))?;
+            endpoint.check_devices(DeviceCheck::new(roots, salt));
+            println!("only computers with a hardware TPM 2.0 chip may sign in");
+        }
+        let listen = settings.sign_in_listen();
+        let listener = TcpListener::bind(listen)
             .await
-            .with_context(|| format!("cannot listen on {}", settings.listen))?;
+            .with_context(|| format!("cannot listen on {listen}"))?;
         // Port 0 means any free port.
         settings.listen = listener.local_addr()?;
         println!("ServerID: {}", hex::encode(identity.id().0));
@@ -446,11 +488,28 @@ impl Node {
         };
 
         let hubs = match settings.visibility {
-            Visibility::Public => std::mem::take(&mut settings.hubs),
+            Visibility::Public | Visibility::Protected => std::mem::take(&mut settings.hubs),
             Visibility::Private => Vec::new(),
         };
         let network = identity.network();
-        let hubs = hubs.into_iter().map(|hub| HubClient::new(hub, network));
+        let mut protected = match settings.visibility {
+            Visibility::Protected => {
+                let HostPort { host, port } = &settings.address;
+                let targets = Targets {
+                    sign_in: settings.listen,
+                    game: find_game(host, *port).await?,
+                };
+                Some(Protected::start(&settings.relays, &identity, targets))
+            }
+            Visibility::Public | Visibility::Private => None,
+        };
+        let mut chosen = Vec::new();
+        for hub in hubs {
+            chosen.push(match &mut protected {
+                Some(protected) => protected.hub(hub, network).await?,
+                None => HubClient::new(hub, network),
+            });
+        }
         let board = Arc::new(HubBoard::default());
         endpoint.show_hubs({
             let (board, allowed) = (board.clone(), self.allowed.clone());
@@ -458,8 +517,9 @@ impl Node {
         });
         let list = HubList::open(&self.hub_list)?;
         let destinations = Destinations {
-            chosen: hubs.collect(),
-            search: (settings.publish_to > 0).then(|| HubSearch {
+            chosen,
+            // A search would show the address of this machine to strangers.
+            search: (settings.publish_to > 0 && protected.is_none()).then(|| HubSearch {
                 finder: Finder::new(network, self.allowed, list),
                 wanted: settings.publish_to,
             }),
@@ -468,6 +528,7 @@ impl Node {
         let announcement = announcement(&settings);
         let (told, told_by_game) = watch::channel(None);
         let reports = status::prefer(told_by_game, reports(&settings));
+        let relays = protected.as_ref().map(Protected::relays);
         let local_api = LocalApi {
             endpoint: endpoint.clone(),
             game: settings.game.clone(),
@@ -490,6 +551,7 @@ impl Node {
                 visibility: settings.visibility,
                 query: settings.query.as_ref().map(|query| query.address.clone()),
                 reports: reports.clone(),
+                relays,
             };
             let mut panel = Panel::new(server, board.clone(), endpoint, access, system_clock);
             if let Some(home) = self.home {
@@ -514,7 +576,11 @@ impl Node {
             None
         };
         let result = match settings.visibility {
-            Visibility::Public => {
+            Visibility::Public | Visibility::Protected => {
+                let reports = match &mut protected {
+                    Some(protected) => protected.reports(reports),
+                    None => reports,
+                };
                 let (schedule, stop) = (Schedule::default(), closed(stopped));
                 run(
                     &mut identity,
@@ -532,6 +598,8 @@ impl Node {
                 Ok(())
             }
         };
+        // Not earlier, because the farewell goes through the relays.
+        drop(protected);
         drop(stopping_panel);
         if let Some(mut panel) = panel {
             // A request that does not end must not keep the node.
@@ -609,29 +677,30 @@ fn reports(settings: &Settings) -> Reports {
 /// What does not change while the node runs. The name and the players are only
 /// the first guess, because the reports replace them.
 fn announcement(settings: &Settings) -> Announcement {
-    let sign_in = settings.sign_in_address();
+    let direct = |purpose, transport, HostPort { host, port }| announcement::Endpoint {
+        kind: Kind::Direct,
+        purpose,
+        transport,
+        host,
+        port,
+        priority: 0,
+    };
+    let endpoints = match settings.visibility {
+        // They come with the reports, as soon as a relay has given them.
+        Visibility::Protected => Vec::new(),
+        Visibility::Public | Visibility::Private => vec![
+            direct(Purpose::Node, Transport::Tcp, settings.sign_in_address()),
+            direct(Purpose::Game, Transport::Udp, settings.address.clone()),
+        ],
+    };
     Announcement {
         name: settings.name.clone().unwrap_or_default(),
         game: settings.game.clone(),
-        endpoints: vec![
-            announcement::Endpoint {
-                purpose: Purpose::Node,
-                transport: Transport::Tcp,
-                host: sign_in.host,
-                port: sign_in.port,
-                priority: 0,
-            },
-            announcement::Endpoint {
-                purpose: Purpose::Game,
-                transport: Transport::Udp,
-                host: settings.address.host.clone(),
-                port: settings.address.port,
-                priority: 0,
-            },
-        ],
+        endpoints,
         players: 0,
         max_players: settings.max_players,
         compat: None,
+        about: settings.about.to_about(),
     }
 }
 
@@ -661,7 +730,7 @@ fn hub_options(home: &Home, settings: &Settings) -> Result<service::Options> {
         // Connecting to strangers would show them the address of the machine.
         neighbours: match settings.visibility {
             Visibility::Public => HUB_NEIGHBOURS,
-            Visibility::Private => 0,
+            Visibility::Private | Visibility::Protected => 0,
         },
         public_address: public_address.transpose()?,
         allowed_networks: Vec::new(),

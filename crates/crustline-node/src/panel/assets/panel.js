@@ -167,6 +167,9 @@ const checkRow = (check) =>
 
 function serverState(overview) {
   if (overview.visibility === 'private') return ['', 'Private'];
+  if (overview.visibility === 'protected' && !overview.relays.some((relay) => relay.state === 'open')) {
+    return ['problem', 'No relay'];
+  }
   if (overview.game_state === 'silent') return ['problem', 'Game does not answer'];
   const states = overview.hubs.map((hub) => hub.state);
   if (states.includes('listed')) return ['good', 'Listed'];
@@ -357,9 +360,14 @@ function nodePage(overview) {
         detail('Sign-in address', address('sign_in')),
         detail(
           'Visibility',
-          overview.visibility === 'public'
-            ? 'Public. Anyone can see the server and its address.'
-            : 'Private. No Hub is told about the server.',
+          {
+            public: 'Public. Anyone can see the server and its address.',
+            private: 'Private. No Hub is told about the server.',
+            protected: 'Protected. Anyone can see the server, but only the address of its relays.',
+          }[overview.visibility],
+        ),
+        overview.relays.map((relay) =>
+          detail('Relay', h('span', { class: 'mono wrap-anywhere' }, relay.address), relayText(relay)),
         ),
       ),
     ),
@@ -377,6 +385,12 @@ function nodePage(overview) {
       ),
     ),
   ];
+}
+
+function relayText(relay) {
+  if (relay.state === 'open') return ` Open, ${relay.round_trip_ms} ms there and back.`;
+  if (relay.state === 'opening') return ' Connecting.';
+  return ` Not reached: ${relay.reason}`;
 }
 
 // Settings
@@ -430,10 +444,19 @@ async function settingsPage() {
     h('input', { name, value: settings[name], autocomplete: 'off', ...attributes });
   const hubs = h('textarea', { name: 'hubs', rows: 5, wrap: 'off', class: 'mono', spellcheck: 'false' });
   hubs.value = settings.hubs.join('\n');
+  const relays = h('textarea', { name: 'relays', rows: 2, wrap: 'off', class: 'mono', spellcheck: 'false' });
+  relays.value = settings.relays.join('\n');
   const warning = h(
     'p',
     { class: 'warning', hidden: true },
     'Once published, the address of your server stays known, even if you make it private again.',
+  );
+  const knownAlready = h(
+    'p',
+    { class: 'warning', hidden: true },
+    'Your address has been public, so others may have saved it. To hide the server, get a new ',
+    'address from your hosting provider. Enter as game address where this machine reaches the ',
+    'game, such as 127.0.0.1:7777, and let the game listen only there.',
   );
   const error = h('p', { class: 'field-error', role: 'alert' });
   const button = h('button', { class: 'btn btn-primary' }, 'Save and restart node');
@@ -442,8 +465,9 @@ async function settingsPage() {
     {
       class: 'card settings',
       onchange: () => {
-        const isNew = settings.visibility === 'private';
-        warning.hidden = !(isNew && form.elements.visibility.value === 'public');
+        const { value } = form.elements.visibility;
+        warning.hidden = !(settings.visibility !== 'public' && value === 'public');
+        knownAlready.hidden = !(settings.visibility === 'public' && value === 'protected');
       },
       onsubmit: (event) => {
         event.preventDefault();
@@ -477,7 +501,7 @@ async function settingsPage() {
       field(
         'Game address',
         text('address', { required: true }),
-        'Public address and UDP port of the game.',
+        'Public address and UDP port of the game. If the server is protected, where this machine reaches the game.',
       ),
       field(
         'Sign-in address',
@@ -496,10 +520,24 @@ async function settingsPage() {
         'Hubs show the server and its address to everybody.',
         settings.visibility,
       ),
+      choice(
+        'visibility',
+        'protected',
+        'Protected.',
+        'Hubs show the server with the address of a relay. Players connect through it.',
+        settings.visibility,
+      ),
       choice('visibility', 'private', 'Private.', 'No Hub is told anything.', settings.visibility),
       warning,
+      knownAlready,
     ),
     field('Hubs', hubs, 'One address per line, such as https://hub.example:8443#HUBID.'),
+    field(
+      'Relays',
+      relays,
+      'Only for a protected server. One address per line, such as relay.example:7445#RELAYID. The relay ' +
+        'shows its address when it starts. Whoever runs it knows the address of your server.',
+    ),
     error,
     button,
   );
@@ -515,6 +553,7 @@ async function saveSettings(form, { revision }, { error, button }) {
     revision,
     max_players: Number(values.max_players),
     hubs: values.hubs.split('\n'),
+    relays: values.relays.split('\n'),
   };
   error.textContent = '';
   button.disabled = true;
@@ -566,9 +605,12 @@ function waitText(wait) {
 
 function newestVersion({ available, checked }) {
   if (!available) return checked ? 'None' : 'Unknown';
+  const { latest } = available;
   return [
     h('p', {}, `${available.version} `, pill(...RELEASES[available.kind])),
     h('p', { class: 'hint' }, waitText(available.wait)),
+    latest &&
+      h('p', { class: 'hint' }, 'It is important, so it is installed in any case after ', time(Date.parse(latest)), '.'),
   ];
 }
 
@@ -628,17 +670,6 @@ async function updatesPage(_, overview) {
 
 /** When updates are installed. Nothing is preselected that the owner has not chosen. */
 function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
-  const urgent = (name) =>
-    h(
-      'select',
-      { name, required: true },
-      h('option', { value: '' }, 'Choose'),
-      Object.entries({
-        auto: 'Install it at once',
-        window: 'Install it in the hours below',
-        notify: 'Only tell me',
-      }).map(([value, text]) => h('option', { value, selected: value === chosen?.[name] }, text)),
-    );
   const [from, to] = (chosen?.window ?? '02:00-05:00').split('-');
   const [rule, limit] = (chosen?.with_players ?? 'never').split(':');
   const players = h(
@@ -666,14 +697,13 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     'Number of players',
     h('input', { name: 'limit', type: 'number', min: 1, required: true, value: limit ?? 5 }),
   );
-  const automatic = h(
+  const moment = h(
     'fieldset',
     {},
+    h('legend', {}, 'The best moment for an update'),
     h(
       'div',
       { class: 'pair' },
-      field('Critical version', urgent('critical'), 'It closes a security hole.'),
-      field('Mandatory version', urgent('mandatory'), 'It is needed to stay compatible with others.'),
       field('From', h('input', { name: 'from', type: 'time', required: true, value: from })),
       field(
         'Until',
@@ -686,7 +716,7 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
         players,
         seesPlayers
           ? 'Only new sign-ins stop, for some seconds.'
-          : 'The node cannot see players of your game. Only the last choice lets it update itself.',
+          : 'The node cannot see players of your game. Only the last choice lets it install regular versions.',
       ),
       below,
     ),
@@ -694,10 +724,8 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
   const error = h('p', { class: 'field-error', role: 'alert' });
   const button = h('button', { class: 'btn btn-primary' }, 'Save');
   const modes = [
-    ['auto-delayed', 'By themselves.', 'Regular versions after some days, urgent ones as you choose.'],
-    ['auto-security', 'Only urgent ones by themselves.', 'You install regular versions.'],
+    ['auto-delayed', 'By themselves.', 'After some days, at the best moment.'],
     ['manual', 'Only by me.', 'The panel tells you about new versions.'],
-    ['off', 'Do not look for updates.', 'You are not told about security holes that are closed.'],
   ];
   const form = h(
     'form',
@@ -705,10 +733,17 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     h(
       'fieldset',
       {},
-      h('legend', {}, 'When to install new versions'),
+      h('legend', {}, 'When to install regular versions'),
       modes.map(([value, title, text]) => choice('mode', value, title, text, chosen?.mode)),
     ),
-    automatic,
+    h(
+      'p',
+      { class: 'hint' },
+      'Important versions are always installed by themselves. One that closes a security hole waits for the ' +
+        'players, but at most a day. One that keeps servers compatible waits for the hours and the players, ' +
+        'but at most a week.',
+    ),
+    moment,
     error,
     button,
   );
@@ -718,10 +753,7 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
     for (const input of part.querySelectorAll('input, select')) input.disabled = !isNeeded;
   };
   const arrange = () => {
-    const mode = form.elements.mode.value;
-    showIf(automatic, mode.startsWith('auto'));
-    if (automatic.hidden) return;
-    showIf(delay, mode === 'auto-delayed');
+    showIf(delay, form.elements.mode.value === 'auto-delayed');
     showIf(below, players.value === 'below');
   };
   form.addEventListener('change', arrange);
@@ -733,9 +765,6 @@ function policyForm({ revision, choice: chosen, sees_players: seesPlayers }) {
       delay_days: Number(elements.delay_days.value),
       window: `${elements.from.value}-${elements.to.value}`,
       with_players: players.value === 'below' ? `below:${elements.limit.value}` : players.value,
-      // Without a choice, nothing urgent is installed without the owner.
-      mandatory: elements.mandatory.value || 'notify',
-      critical: elements.critical.value || 'notify',
     };
     error.textContent = '';
     button.disabled = true;

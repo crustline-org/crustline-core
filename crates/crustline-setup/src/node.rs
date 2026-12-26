@@ -27,9 +27,9 @@ use crate::owner::{
 };
 use crate::prompt::Prompt;
 use crate::service::{self, State};
+use crate::updates::check_node;
 
-/// How long the node must keep running before it counts as started.
-const TRIAL: Duration = Duration::from_secs(5);
+/// For the node to start, and for the Hubs to list it.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 pub struct Installation {
@@ -75,12 +75,12 @@ impl Installation {
         if was_running {
             service::stop()?;
         } else {
-            check_port(settings.listen)?;
+            check_port(settings.sign_in_listen())?;
         }
         self.start_and_report(&settings)?;
         if !is_new {
             println!("\nLooking for the newest version ...");
-            self.update(version)?;
+            self.update(version, false)?;
         }
         service::register_updates(&self.home)
     }
@@ -169,7 +169,7 @@ impl Installation {
             println!();
             choose_settings(answers, distribution, prompt.as_deref_mut())?
         };
-        let has_answer = prompt.is_some() || answers.critical_policy.is_some();
+        let has_answer = prompt.is_some() || answers.updates.is_some();
         if self.fixed.is_none() && settings.update.is_none() && (is_new || has_answer) {
             let sees_players = settings.query.is_some();
             let update = choose_updates(answers, sees_players, prompt.as_deref_mut())?;
@@ -267,7 +267,8 @@ impl Installation {
     }
 
     /// Shows whether there is a newer version, and installs nothing.
-    pub fn check(&self) -> Result<()> {
+    pub fn check(&self, reveal_address: bool) -> Result<()> {
+        self.ensure_not_hidden(reveal_address)?;
         let distribution = Distribution::load(&self.home)?;
         let updater = self.updater(&distribution)?;
         let report = block_on(updater.check(Timestamp::now()))?;
@@ -332,6 +333,9 @@ impl Installation {
         }
         if self.fixed.is_none() {
             let state = match service::state()? {
+                State::Running if block_on(check_node(&self.home)).is_err() => {
+                    "running, but players cannot sign in"
+                }
                 State::Running => "running",
                 State::Stopped => "stopped",
                 State::Changing => "starting or stopping",
@@ -356,6 +360,14 @@ impl Installation {
         }
         match settings.visibility {
             Visibility::Private => println!("Visibility: private, no Hub is told"),
+            Visibility::Protected => {
+                println!("Visibility: protected, players come through");
+                for relay in &settings.relays {
+                    println!("  {}", relay.host_and_port());
+                }
+                // To ask the Hubs from here would show them this address.
+                println!("  The panel shows whether they work: crustline-setup panel");
+            }
             Visibility::Public => {
                 println!("Visibility: public");
                 for (hub, result) in block_on(listing(&settings, identity.id(), identity.network()))
@@ -374,10 +386,11 @@ impl Installation {
     pub fn start_and_report(&self, settings: &Settings) -> Result<()> {
         service::start()?;
         let start = Instant::now();
-        while start.elapsed() < TRIAL {
+        // The service can be running although the node in it keeps failing.
+        while let Err(error) = block_on(check_node(&self.home)) {
             ensure!(
-                service::state()? == State::Running,
-                "the node does not keep running; see {}",
+                start.elapsed() < PATIENCE,
+                "the node does not work: {error:#}; see {}",
                 service::LOG_HINT
             );
             sleep(Duration::from_millis(500));
@@ -415,6 +428,13 @@ impl Installation {
     }
 
     fn report_ports(&self, settings: &Settings) -> Result<()> {
+        if settings.visibility == Visibility::Protected {
+            println!(
+                "Nobody needs to reach this machine from outside. Keep the port of the game closed\n\
+                 in the firewall, because the address can be found where it is open."
+            );
+            return Ok(());
+        }
         let mut ports = vec![settings.listen.port()];
         if settings.hub.enabled {
             ports.push(settings.hub.listen.port());
@@ -448,12 +468,13 @@ impl Installation {
             println!("The Hub is already {}.", if enable { "on" } else { "off" });
             return Ok(());
         }
+        settings.hub.enabled = enable;
+        settings.check()?;
         let path = self.home.hub_identity();
         if enable && !path.exists() {
             println!("The Hub gets an identity and a recovery phrase of its own.");
             create_identity(&path, distribution.network()?, phrase_to, prompt)?;
         }
-        settings.hub.enabled = enable;
         settings.save(&self.home.settings())?;
         if self.fixed.is_some() {
             println!("Restart the container to apply this.");

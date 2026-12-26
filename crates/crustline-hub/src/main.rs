@@ -69,7 +69,8 @@ struct RunOptions {
     #[arg(long, value_name = "HOST:PORT", value_parser = parse_public_address)]
     public_address: Option<HubAddress>,
     /// Allow Hubs that are found to be in this local network, such as
-    /// 192.168.1.0/24. Can be repeated.
+    /// 192.168.1.0/24, and check whether servers in it can be reached. Can be
+    /// repeated.
     #[arg(long = "allow-network", value_name = "NETWORK")]
     allowed_networks: Vec<AddressRange>,
     /// Store only servers of this game, such as org.example.game. Can be

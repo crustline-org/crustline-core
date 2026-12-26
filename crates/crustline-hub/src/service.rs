@@ -22,6 +22,7 @@ use crate::announcer::Announcer;
 use crate::discovery::Discovery;
 use crate::http::{Hub, router};
 use crate::neighbour::{Context as NeighbourContext, Introduction, Neighbour};
+use crate::reach::{self, Checker};
 use crate::store::{Scope, Store};
 
 const PURGE_INTERVAL: Duration = Duration::from_secs(60);
@@ -43,7 +44,8 @@ pub struct Options {
     /// Where others reach this Hub. It is announced to everybody. Without it,
     /// other Hubs do not find this one.
     pub public_address: Option<HubAddress>,
-    /// Networks that are not public, in which found Hubs may be.
+    /// Networks that are not public, in which found Hubs may be, and servers
+    /// that ask whether they can be reached.
     pub allowed_networks: Vec<AddressRange>,
     /// Store only servers of these games. Empty for all games.
     pub games: Vec<String>,
@@ -87,7 +89,15 @@ pub async fn start(
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
     let address = listener.local_addr()?;
-    let app = router(hub.clone()).merge(crust_mirror::router(mirror.clone()));
+    let checker = Checker::new(
+        hub.clone(),
+        network,
+        options.allowed_networks.clone(),
+        options.public_address.clone(),
+    );
+    let app = router(hub.clone())
+        .merge(reach::router(checker))
+        .merge(crust_mirror::router(mirror.clone()));
     let certificate = Certificate::generate()?;
     let hello = hello::router(&identity, certificate.channel());
     let id = identity.id();

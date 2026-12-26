@@ -51,15 +51,14 @@ class Repository:
             self.run("sign", *self.options, "--key", key, "--yes")
         self.run("publish", *self.options, "--online-key", self.base / "keys/online-1.pem")
 
-    def release(self, version, artifacts):
+    def release(self, version, artifacts, *options, channel="stable"):
         chosen = [
-            part
-            for name, file in artifacts.items()
-            for part in ("--artifact", f"{name}={file}")
+            part for name, file in artifacts.items() for part in ("--artifact", f"{name}={file}")
         ]
         self.run(
-            "add-release", *self.options, "--channel", "stable", "--version", version, *chosen
-        )
+            "add-release", *self.options, "--channel", channel, "--version", version,
+            *chosen, *options,
+        )  # fmt: skip
         self.sign_and_publish()
 
 
@@ -132,6 +131,9 @@ port = 27015
     for version, program in {"1.1.0": working, "1.2.0": broken, "1.3.0": working}.items():
         repository.release(version, {machine: program})
         shutil.copytree(repository.directory, releases / version)
+    critical = ("--type", "CRITICAL")
+    repository.release("1.4.0", {machine: working}, *critical, channel="stable-priority")
+    shutil.copytree(repository.directory, releases / "1.4.0")
     shutil.rmtree(repository.directory)
     shutil.copytree(releases / "1.0.0", repository.directory)
 

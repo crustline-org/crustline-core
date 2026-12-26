@@ -17,11 +17,16 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::SLOT;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
-use crustline_net::tls::Connection;
+use crustline_net::tls::{Connection, Refused, Unready};
 use tokio::net::ToSocketAddrs;
+
+use crate::device::{Chip, DeviceRequired, key_name};
 
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// For an attempt in which the computer may have to enroll first. A chip can
+/// take half a minute to make its keys.
+const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(150);
 const MAX_ANSWER: usize = 64 * 1024;
 /// For the list of Hubs, without which the player is signed in as well.
 const HUBS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -74,6 +79,22 @@ pub async fn join(
     now: u64,
     nickname: Option<&str>,
 ) -> Result<Joined> {
+    join_from(target, endpoints, allowed, secret, now, nickname, None).await
+}
+
+/// As [`join`], from a computer with a chip. On a server that checks devices
+/// the computer enrolls if it has not yet, which can take a while, and the
+/// chip signs the sign-in. Without a chip, such a server ends the attempt
+/// with [`DeviceRequired`]. Other servers do not learn about the chip.
+pub async fn join_from(
+    target: &Target<'_>,
+    endpoints: &[Endpoint],
+    allowed: &[AddressRange],
+    secret: &Entropy,
+    now: u64,
+    nickname: Option<&str>,
+    chip: Option<&dyn Chip>,
+) -> Result<Joined> {
     let mut endpoints: Vec<_> = endpoints
         .iter()
         .filter(|endpoint| {
@@ -83,9 +104,18 @@ pub async fn join(
     endpoints.sort_by_key(|endpoint| endpoint.priority);
     let mut last = None;
     for Endpoint { host, port, .. } in endpoints {
-        let attempt = join_at(target, (host, *port), allowed, secret, now, nickname);
-        match tokio::time::timeout(TIMEOUT, attempt).await {
+        let attempt = join_at(target, (host, *port), allowed, secret, now, nickname, chip);
+        let limit = if chip.is_some() {
+            ENROLLMENT_TIMEOUT
+        } else {
+            TIMEOUT
+        };
+        match tokio::time::timeout(limit, attempt).await {
             Ok(Ok(joined)) => return Ok(joined),
+            // It is the right server, so its other addresses say the same.
+            Ok(Err(error)) if error.is::<Refusal>() || error.is::<DeviceRequired>() => {
+                return Err(error);
+            }
             Ok(Err(error)) => last = Some(error),
             Err(_) => last = Some(anyhow::anyhow!("the server does not answer")),
         }
@@ -100,16 +130,34 @@ async fn join_at(
     secret: &Entropy,
     now: u64,
     nickname: Option<&str>,
+    chip: Option<&dyn Chip>,
 ) -> Result<Joined> {
     let addresses = resolve(host, port, allowed).await?;
     let mut connection = NodeConnection::open(addresses.as_slice()).await?;
-    let started = connection.begin(target, now).await?;
+    let mut started = connection.begin(target, now).await?;
     let key = player_key(secret, target.server);
     let player = key.verifying_key().to_bytes();
-    let signature = started.attempt.sign_as_player(&key);
-    let accepted = connection
-        .finish(&started.attempt.server_nonce, &player, &signature, nickname)
-        .await?;
+    // A server that does not check devices is not shown the chip.
+    let chip = match (started.checks_device, chip) {
+        (false, _) => None,
+        (true, Some(chip)) => Some(chip),
+        (true, None) => bail!(DeviceRequired),
+    };
+    let mut accepted = connection.sign_in(&started, secret, nickname, chip).await;
+    if let (Some(chip), Err(error)) = (chip, &accepted)
+        && error.is::<Unready>()
+    {
+        // The computer is new to this server. The attempt is used up.
+        connection.enroll(chip).await?;
+        started = connection.begin(target, now).await?;
+        accepted = connection
+            .sign_in(&started, secret, nickname, Some(chip))
+            .await;
+    }
+    let accepted = accepted.map_err(|error| match error.downcast::<Refused>() {
+        Ok(Refused(reason)) => Refusal(reason).into(),
+        Err(error) => error,
+    })?;
     let hubs = tokio::time::timeout(HUBS_TIMEOUT, connection.hubs()).await;
     Ok(Joined {
         player,
@@ -131,6 +179,8 @@ pub struct Started {
     pub attempt: Attempt,
     pub identity: Vec<Vec<u8>>,
     pub compat: Descriptor,
+    /// The server lets in only computers that pass the device check.
+    pub checks_device: bool,
 }
 
 /// The answer of the server to a player who has signed in.
@@ -140,6 +190,16 @@ pub struct Accepted {
     /// Who is in the test room.
     pub present: Vec<[u8; 32]>,
     pub token: Option<Token>,
+}
+
+/// What the chip of the computer adds to a sign-in.
+#[derive(Clone, Copy)]
+pub struct DeviceProof<'a> {
+    /// The name of the login key that the computer enrolled.
+    pub key: &'a [u8],
+    /// The signature of the login key over
+    /// [`Attempt::device_message`].
+    pub signature: &'a [u8],
 }
 
 /// The server at this address could not prove that it is the right one.
@@ -162,6 +222,19 @@ impl fmt::Display for Impostor {
 
 impl std::error::Error for Impostor {}
 
+/// The server has proven who it is and does not let the player in, for example
+/// because of a ban. The text is from the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal(pub String);
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the server refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 impl NodeConnection {
     pub async fn open(address: impl ToSocketAddrs) -> Result<Self> {
         Ok(Self(Connection::open(address).await?))
@@ -177,6 +250,7 @@ impl NodeConnection {
             Ok([_, _, _, _, compat]) => Descriptor::from_value(&compat),
             _ => Descriptor::default(),
         };
+        let checks_device = field(&answer, 5) == Some(&Value::Bool(true));
         let [server_nonce, expires, identity, signature] = fields(answer)?;
         let (Value::Uint(expires), Value::Array(identity)) = (expires, identity) else {
             bail!(MALFORMED);
@@ -203,6 +277,71 @@ impl NodeConnection {
             attempt,
             identity,
             compat,
+            checks_device,
+        })
+    }
+
+    /// Answers the attempt as the player, and with the chip if there is one.
+    async fn sign_in(
+        &mut self,
+        started: &Started,
+        secret: &Entropy,
+        nickname: Option<&str>,
+        chip: Option<&dyn Chip>,
+    ) -> Result<Accepted> {
+        let attempt = &started.attempt;
+        let key = player_key(secret, attempt.server);
+        let player = key.verifying_key().to_bytes();
+        let device = match chip {
+            Some(chip) => Some((
+                key_name(&chip.login_key()?),
+                chip.sign(&attempt.device_message(&player))?,
+            )),
+            None => None,
+        };
+        let device = device.as_ref().map(|(name, signature)| DeviceProof {
+            key: name,
+            signature,
+        });
+        let signature = attempt.sign_as_player(&key);
+        self.finish_from(&attempt.server_nonce, &player, &signature, nickname, device)
+            .await
+    }
+
+    /// Proves to the server that this computer has a hardware chip, and has
+    /// the chip vouch for its login key. Returns the name of that key.
+    pub async fn enroll(&mut self, chip: &dyn Chip) -> Result<Vec<u8>> {
+        let mut certificates = chip.certificates()?.into_iter().map(Value::Bytes);
+        let certificate = certificates.next().context("the chip has no certificate")?;
+        let request = vec![
+            certificate,
+            Value::Array(certificates.collect()),
+            Value::Bytes(chip.attestation_key()?),
+        ];
+        let begun = self.device("begin", request).await?;
+        let [id, id_object, encrypted_secret, nonce] = fields(begun)?;
+        let (id, id_object, encrypted_secret, nonce) = (
+            bytes(id)?,
+            bytes(id_object)?,
+            bytes(encrypted_secret)?,
+            bytes(nonce)?,
+        );
+        let secret = chip.activate(&id_object, &encrypted_secret)?;
+        let (statement, signature) = chip.certify_login_key(&nonce)?;
+        let answer = [id, secret, chip.login_key()?, statement, signature];
+        let done = self
+            .device("finish", answer.map(Value::Bytes).into())
+            .await?;
+        let [name] = fields(done)?;
+        bytes(name)
+    }
+
+    async fn device(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {
+        let path = format!("/crustline/v1/device/{step}");
+        let answer = self.0.post(&path, items, MAX_ANSWER).await;
+        answer.map_err(|error| match error.downcast::<Refused>() {
+            Ok(Refused(reason)) => Refusal(reason).into(),
+            Err(error) => error,
         })
     }
 
@@ -213,9 +352,34 @@ impl NodeConnection {
         signature: &[u8; 64],
         nickname: Option<&str>,
     ) -> Result<Accepted> {
+        self.finish_from(server_nonce, player, signature, nickname, None)
+            .await
+    }
+
+    /// As [`Self::finish`], with what the chip of the computer adds on a
+    /// server that checks devices.
+    pub async fn finish_from(
+        &mut self,
+        server_nonce: &[u8; 32],
+        player: &[u8; 32],
+        signature: &[u8; 64],
+        nickname: Option<&str>,
+        device: Option<DeviceProof<'_>>,
+    ) -> Result<Accepted> {
         let bytes = [server_nonce.as_slice(), player, signature];
         let mut items: Vec<_> = bytes.map(|bytes| Value::Bytes(bytes.to_vec())).into();
-        items.extend(nickname.map(Value::text));
+        match device {
+            None => items.extend(nickname.map(Value::text)),
+            // The place of the nickname is kept, so that the server can tell
+            // the two apart.
+            Some(device) => {
+                items.push(nickname.map_or(Value::Null, Value::text));
+                let proof = [device.key, device.signature];
+                items.push(Value::Array(
+                    proof.map(|part| Value::Bytes(part.to_vec())).into(),
+                ));
+            }
+        }
         let answer = self.post("finish", items).await?;
         let token = match fields(answer.clone()) {
             Ok([_, _, Value::Text(text), Value::Uint(expires)]) => Some(Token { text, expires }),
@@ -295,6 +459,21 @@ fn fields<const N: usize>(value: Value) -> Result<[Value; N]> {
         .take(N)
         .collect();
     values.try_into().ok().context(MALFORMED)
+}
+
+fn field(value: &Value, key: u64) -> Option<&Value> {
+    let Value::Map(entries) = value else {
+        return None;
+    };
+    let found = entries.iter().find(|(name, _)| *name == Value::Uint(key));
+    found.map(|(_, value)| value)
+}
+
+fn bytes(value: Value) -> Result<Vec<u8>> {
+    match value {
+        Value::Bytes(bytes) => Ok(bytes),
+        _ => bail!(MALFORMED),
+    }
 }
 
 fn sized<const N: usize>(value: Value) -> Result<[u8; N]> {

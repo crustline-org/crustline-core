@@ -12,7 +12,7 @@ The Crustline node runs beside your game server. It announces the server to seve
 | 64-bit Linux with systemd, 64-bit Windows, or Docker | The node runs as a service |
 | Administrator rights | To create the service. The node itself runs without them |
 | The public address of your game server | Players connect to it directly |
-| TCP port 7443 reachable from the internet | Players sign in there |
+| TCP port 7443 reachable from the internet | Players sign in there. For a public server, the [panel](../crates/crustline-node/README.md#is-the-port-open) shows whether Hubs can reach it |
 | The RepoID from an independent source | To recognize a fake installer |
 | Pen and paper | For the recovery phrase |
 
@@ -80,39 +80,49 @@ On Linux and Windows, run these as administrator. On Windows, the program is in 
 
 ## Updates
 
-You decide during the installation when new versions are installed. The system looks for them about every half hour.
+> [!IMPORTANT]
+> Important updates are installed by themselves, and you cannot turn that off. You decide only about regular ones.
 
-| Release | What it is | Your choice |
+The system looks for new versions about every half hour.
+
+| Release | What it is | When it is installed |
 |---|---|---|
-| **Regular** | An ordinary new version | By itself after 3 days, from 02:00 to 05:00, while nobody plays. Or only by you |
-| **Critical** | Closes a security hole | At once, only in those hours, or only by you |
-| **Mandatory** | Needed to stay compatible with other servers and Hubs | At once, only in those hours, or only by you |
+| **Regular** | An ordinary new version | Your choice: after 3 days, from 02:00 to 05:00, while nobody plays. Or only by you |
+| **Critical** | Closes a security hole | When nobody plays, but at most a day after your node has seen it |
+| **Mandatory** | Needed to stay compatible with other servers and Hubs | From 02:00 to 05:00 while nobody plays, but at most a week after your node has seen it |
 
-**An update interrupts only new sign-ins**, for some seconds. The game server is never restarted. The node does not update by itself while players are there. It sees them only in SA-MP and open.mp servers, so for other games the installer asks whether to update anyway.
+You can change the hours and the number of players that are too many. After the day or the week, an important update no longer waits for them.
+
+**Why this is not your choice.** One server with a known hole endangers its players, and an outdated one stops working with the others. The price is trust: whoever holds enough signing keys can bring a program to all these servers. That is why important updates need more signatures than regular ones, and no single person can publish one. Nobody can switch your server off. If an update cannot be installed, the present version goes on.
+
+**Two kinds of nodes do not update themselves.** A [protected server](#public-private-or-protected) would show its address to the Hubs, and in Docker you replace the image. Please watch for new versions there.
+
+**An update interrupts only new sign-ins**, for some seconds. The game server is never restarted. The node sees players only in SA-MP and open.mp servers, so for other games the installer asks whether to install regular updates anyway.
 
 **A new version is on trial for 10 minutes.** If it does not start, or players cannot sign in, the version before comes back by itself. That takes about two minutes. New accounts and bans are kept. The failed version is not installed again, unless you ask for it with `crustline-setup update --version <version>`. An update also survives a power failure at any moment.
 
-If you notice a problem later, go back with `crustline-setup update --previous`. `crustline-setup status` shows what is available, what it waits for and what has failed.
+If you notice a problem later, go back with `crustline-setup update --previous`. This works after important updates too. The next version is installed again as described above. `crustline-setup status` shows what is available, what it waits for and what has failed.
 
 To change your choice, open **Updates** in the owner panel, or edit `config/crustd.toml`. It applies from the next look for updates:
 
 ```toml
 [update]
-mode = "auto-delayed"      # auto-delayed, auto-security (urgent ones only), manual or off
-delay_days = 3             # for regular releases
+mode = "auto-delayed"      # regular releases: auto-delayed or manual
+delay_days = 3             # regular releases
 window = "02:00-05:00"     # local time, "00:00-00:00" is the whole day
 with_players = "never"     # never, below:5 or allowed
-mandatory = "window"       # auto, window or notify
-critical = "auto"          # auto, window or notify
 ```
 
 > [!NOTE]
 > The installer itself, which also does the updates, is not updated by itself yet. Run a newer installer to replace it. Your settings and identity stay.
 
-## Public or private
+## Public, private or protected
 
 - **Public:** the Hubs list your server. The node finds more Hubs by itself, so the server stays visible when some disappear. Everybody can learn its address, and this cannot be undone.
 - **Private:** no Hub is told. Invitations do not exist yet, so players cannot join for now.
+- **Protected:** the Hubs list your server with the address of a [relay](../crates/crustline-relay/README.md), which forwards the players. Only whoever runs the relay learns your address. You need a relay first, best on a second machine of your own.
+
+To install a protected server, add `--relay '<address>:7445#<RelayID>'` to the command, and give as `--address` where the machine reaches the game, such as `127.0.0.1:27015`. Such a node does not update by itself, not even when the update is important, because the Hubs would see its address. The [README of the node](../crates/crustline-node/README.md#protected-server) has the details.
 
 ## Your own Hub
 
@@ -146,10 +156,10 @@ For scripts and hosting panels, give all answers as options:
 sudo ./crustline-setup-linux-x86_64 install --repo-id <RepoID> \
     --name "My server" --game org.example.game --address 192.0.2.7:27015 \
     --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt \
-    --critical-policy auto --mandatory-policy window --update-with-players allowed
+    --update-with-players allowed
 ```
 
-`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private. `--critical-policy` and `--mandatory-policy` are required, because there is no safe guess. Without `--update-with-players allowed`, a node that cannot see the players never updates by itself. For SA-MP and open.mp, leave out `--name` and `--max-players`, and add `--query-encoding windows-1251` if the name has Cyrillic letters.
+`--phrase-to` writes the recovery phrase to a file that only you can read. Move it to a safe place and delete the file. Without `--visibility`, the server is private. With `--updates manual`, regular updates are left to you. Without `--update-with-players allowed`, a node that cannot see the players installs only important updates by itself. For SA-MP and open.mp, leave out `--name` and `--max-players`, and add `--query-encoding windows-1251` if the name has Cyrillic letters.
 
 ## Not included yet
 

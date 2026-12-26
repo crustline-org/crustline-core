@@ -63,7 +63,6 @@ impl Updates {
     fn check(&self, now: u64) -> (Level, String) {
         let now = i64::try_from(now).unwrap_or(i64::MAX);
         let is_stale = |checked: jiff::Timestamp| now - checked.as_millisecond() > STALE;
-        let mode = self.choice.as_ref().map(|choice| choice.mode);
         if let Some(version) = &self.on_trial {
             let text = format!(
                 "Version {version} is on trial. If it fails, the version before returns by itself."
@@ -78,24 +77,29 @@ impl Updates {
         if let Some(Available {
             version,
             kind,
-            wait: Some(Wait::Owner),
+            wait: Some(wait),
+            ..
         }) = &self.report.available
         {
-            let (level, reason) = match kind {
-                Kind::Critical => (Level::Problem, "closes a security hole and "),
-                Kind::Mandatory => (Level::Notice, "is needed to stay compatible and "),
-                Kind::Regular => (Level::Notice, ""),
+            let reason = match kind {
+                Kind::Critical => Some("closes a security hole"),
+                Kind::Mandatory => Some("is needed to stay compatible"),
+                Kind::Regular => None,
             };
-            return (level, format!("Version {version} {reason}waits for you."));
+            if let Some(reason) = reason {
+                let text = match wait {
+                    Wait::Stopped => "It is installed when the node runs again.",
+                    _ => "It is installed by itself soon.",
+                };
+                return (Level::Notice, format!("Version {version} {reason}. {text}"));
+            }
+            if *wait == Wait::Owner {
+                return (Level::Notice, format!("Version {version} waits for you."));
+            }
         }
-        let Some(mode) = mode else {
-            let text = "You have not chosen when updates are installed, so none is installed by \
-                        itself.";
-            return (Level::Notice, text.into());
-        };
-        if mode == Mode::Off {
-            let text = "Nobody looks for updates, as you chose. You are not told about security \
-                        holes that are closed.";
+        if self.choice.is_none() {
+            let text = "You have not chosen when updates are installed, so only important ones are \
+                        installed by themselves.";
             return (Level::Notice, text.into());
         }
         if let Some(problem) = &self.report.problem {
@@ -103,8 +107,9 @@ impl Updates {
             return (Level::Notice, text);
         }
         if self.is_blind() {
-            let text = "The node cannot see whether somebody plays, so no update is installed by \
-                        itself. Allow updates while players are online to change this.";
+            let text = "The node cannot see whether somebody plays, so only important updates \
+                        are installed by themselves. Allow updates while players are online to \
+                        change this.";
             return (Level::Notice, text.into());
         }
         match (&self.report.checked, &self.report.available) {
@@ -127,12 +132,11 @@ impl Updates {
         }
     }
 
-    /// Whether updates wait for a number of players that nobody can tell.
+    /// Whether regular updates wait for a number of players that nobody can tell.
     fn is_blind(&self) -> bool {
         !self.sees_players
             && self.choice.as_ref().is_some_and(|choice| {
-                choice.with_players != WithPlayers::Allowed
-                    && matches!(choice.mode, Mode::AutoDelayed | Mode::AutoSecurity)
+                choice.with_players != WithPlayers::Allowed && choice.mode == Mode::AutoDelayed
             })
     }
 }
@@ -173,14 +177,13 @@ mod tests {
     const NOW: &str = "2027-01-02T12:00:00Z";
 
     fn updates(choice: &str) -> Updates {
-        let choice = format!("mandatory = \"window\"\ncritical = \"auto\"\n{choice}");
         Updates {
             revision: String::new(),
             installed: Version::new(1, 0, 0),
             on_trial: None,
             is_insecure: false,
             sees_players: true,
-            choice: Some(toml::from_str(&choice).unwrap()),
+            choice: Some(toml::from_str(choice).unwrap()),
             report: Report {
                 checked: Some("2027-01-02T11:40:00Z".parse().unwrap()),
                 ..Report::default()
@@ -193,6 +196,7 @@ mod tests {
             version: Version::new(1, 1, 0),
             kind,
             wait,
+            latest: None,
         })
     }
 
@@ -205,17 +209,17 @@ mod tests {
     fn a_node_that_updates_itself_needs_no_attention() {
         let mut updates = updates("");
         assert_eq!(level(&updates), Level::Good);
-        updates.report.available = available(Kind::Critical, Some(Wait::Players));
+        updates.report.available = available(Kind::Regular, Some(Wait::Players));
         assert_eq!(level(&updates), Level::Good);
     }
 
     #[test]
-    fn security_holes_are_a_problem() {
+    fn the_owner_hears_of_versions_that_wait() {
         let mut updates = updates("mode = \"manual\"");
         updates.report.available = available(Kind::Regular, Some(Wait::Owner));
         assert_eq!(level(&updates), Level::Notice);
-        updates.report.available = available(Kind::Critical, Some(Wait::Owner));
-        assert_eq!(level(&updates), Level::Problem);
+        updates.report.available = available(Kind::Critical, Some(Wait::Players));
+        assert_eq!(level(&updates), Level::Notice);
         updates.report.available = None;
         updates.is_insecure = true;
         assert_eq!(level(&updates), Level::Problem);
@@ -223,8 +227,6 @@ mod tests {
 
     #[test]
     fn the_owner_hears_why_nothing_is_installed() {
-        assert_eq!(level(&updates("mode = \"off\"")), Level::Notice);
-
         let mut not_chosen = updates("");
         not_chosen.choice = None;
         assert_eq!(level(&not_chosen), Level::Notice);
