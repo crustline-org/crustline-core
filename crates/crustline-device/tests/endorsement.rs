@@ -131,3 +131,48 @@ fn a_tool_can_read_the_key_without_trusting_the_certificate() {
     crustline_device::unverified_endorsement_key(certificate).unwrap();
     assert!(crustline_device::unverified_endorsement_key(b"not a certificate").is_err());
 }
+
+#[test]
+fn an_issuer_under_another_name_is_found_by_its_key() {
+    // Chips of one manufacturer name their issuer as it was called before
+    // an update. The signature is by the same key.
+    let certificate = certificate!("ek-of-renamed-issuer");
+    let key = verify_endorsement_certificate(&roots(), certificate, &[INTERMEDIATE], NOW).unwrap();
+    assert_eq!(
+        key,
+        verify_endorsement_certificate(&roots(), EK, &[INTERMEDIATE], NOW).unwrap()
+    );
+    assert_eq!(
+        verify_endorsement_certificate(&roots(), certificate, &[], NOW),
+        Err(Error::UntrustedChip)
+    );
+}
+
+#[test]
+fn the_identifier_of_a_key_is_no_proof_of_the_key() {
+    // The forger's certificate claims the identifier of the manufacturer's
+    // key, and so does the certificate it has issued.
+    let (certificate, forger) = (certificate!("ek-of-forger"), certificate!("forger"));
+    for between in [
+        &[forger, INTERMEDIATE][..],
+        &[INTERMEDIATE, forger],
+        &[forger],
+    ] {
+        assert_eq!(
+            verify_endorsement_certificate(&roots(), certificate, between, NOW),
+            Err(Error::UntrustedChip)
+        );
+    }
+}
+
+#[test]
+fn certificates_in_any_order_and_with_strangers_among_them_are_followed() {
+    let between = [
+        certificate!("forger"),
+        b"not a certificate".as_slice(),
+        certificate!("other-root"),
+        INTERMEDIATE,
+        EK,
+    ];
+    assert!(verify_endorsement_certificate(&roots(), EK, &between, NOW).is_ok());
+}

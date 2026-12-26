@@ -63,6 +63,22 @@ sign ek intermediate ek
 sign_as() { cp ek.csr "$1.csr"; sign "$1" "$2" "$3"; }
 sign_as ek-without-usage intermediate ek_without_usage
 
+# A chip whose certificate names its issuer as the issuer was called before.
+# The key of the issuer is the same, and so is its identifier.
+request_as() { openssl req -new -key "$1.key" -subj "$3" -out "$2.csr"; }
+request_as intermediate intermediate-before "/O=Test Chip Maker/CN=Test Intermediate 04"
+sign intermediate-before root ca
+cp intermediate.key intermediate-before.key
+sign_as ek-of-renamed-issuer intermediate-before ek
+
+# A chip that claims the identifier of that key for an issuer of its own.
+openssl ecparam -name secp384r1 -genkey -noout -out forger.key
+openssl req -x509 -new -key forger.key -subj "/CN=Forger" -days "$days" -sha256 \
+    -addext "basicConstraints = critical, CA:TRUE" -addext "keyUsage = critical, keyCertSign" \
+    -addext "subjectKeyIdentifier = $(openssl x509 -in intermediate.pem -noout -ext subjectKeyIdentifier | tail -1 | tr -d ' ')" \
+    -out forger.pem
+sign_as ek-of-forger forger ek
+
 # A software chip: it signs its own certificate.
 rsa software 2048
 openssl req -x509 -new -key software.key -subj "/CN=Software TPM" -days "$days" \
@@ -87,7 +103,7 @@ sign short intermediate ek
 
 mkdir -p "$out"
 for name in root intermediate ek ek-without-usage software other-root \
-    ek-of-other-maker leaf ek-under-leaf short; do
+    ek-of-other-maker leaf ek-under-leaf short ek-of-renamed-issuer forger ek-of-forger; do
     openssl x509 -in "$name.pem" -outform DER -out "$out/$name.der"
 done
 openssl rsa -in ek.key -pubout -outform DER 2>/dev/null |

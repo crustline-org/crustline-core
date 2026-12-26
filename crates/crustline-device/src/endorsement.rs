@@ -1,8 +1,8 @@
 //! The endorsement certificate: the manufacturer's statement that a key
 //! lives in one of its chips.
 
-use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
-use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
+use rustls_pki_types::CertificateDer;
+use webpki::anchor_from_trusted_cert;
 
 use crate::Error;
 use crate::credential::EndorsementKey;
@@ -18,6 +18,9 @@ const RSA_KEY_ALGORITHMS: [&[u8]; 2] = [
     &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x07],
 ];
 
+/// More certificates between a chip and a root than any manufacturer has.
+const MAX_BETWEEN: usize = 8;
+
 /// The chip manufacturers a node trusts, as their root certificates.
 ///
 /// Which roots to trust is the node's choice. A root in this list vouches for
@@ -25,7 +28,7 @@ const RSA_KEY_ALGORITHMS: [&[u8]; 2] = [
 /// added.
 #[derive(Debug, Clone)]
 pub struct ManufacturerRoots {
-    anchors: Vec<TrustAnchor<'static>>,
+    roots: Vec<Vec<u8>>,
 }
 
 impl ManufacturerRoots {
@@ -35,15 +38,15 @@ impl ManufacturerRoots {
     ///
     /// Fails when one of them is not a certificate that can anchor a chain.
     pub fn from_der<'a>(roots: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, Error> {
-        let anchors = roots
+        let roots = roots
             .into_iter()
             .map(|der| {
-                anchor_from_trusted_cert(&CertificateDer::from(der))
-                    .map(|anchor| anchor.to_owned())
-                    .map_err(|_| Error::BadRoot)
+                anchor_from_trusted_cert(&CertificateDer::from(der)).map_err(|_| Error::BadRoot)?;
+                Certificate::parse(der).ok_or(Error::BadRoot)?;
+                Ok(der.to_vec())
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { anchors })
+        Ok(Self { roots })
     }
 }
 
@@ -52,10 +55,16 @@ impl ManufacturerRoots {
 /// `certificate` and `intermediates` come from the client, in DER form.
 /// `now` is the current time in seconds since the Unix epoch.
 ///
-/// The certificate must chain to one of `roots`, every certificate of the
-/// chain must be within its validity period, every issuer must be allowed to
-/// issue certificates, and the certificate must be marked as an endorsement
-/// certificate. Revocation is not checked.
+/// The certificate must lead to one of `roots` through `intermediates`, in
+/// any order: each certificate on the way is signed by the next one, is
+/// within its validity period, and each signer is allowed to issue
+/// certificates. The certificate itself must be marked as an endorsement
+/// certificate. Revocation and name constraints are not checked.
+///
+/// A signer is found by its name or by the identifier of its key. Chips of
+/// at least one manufacturer name their issuer differently than the issuer's
+/// own certificate does, so the name alone is not enough. What counts is the
+/// signature.
 ///
 /// # Errors
 ///
@@ -67,32 +76,30 @@ pub fn verify_endorsement_certificate(
     intermediates: &[&[u8]],
     now: u64,
 ) -> Result<EndorsementKey, Error> {
-    let certificate = CertificateDer::from(certificate);
-    let intermediates: Vec<CertificateDer<'_>> = intermediates
+    let certificate = Certificate::parse(certificate).ok_or(Error::UntrustedChip)?;
+    // A certificate that cannot be read cannot be on the way either.
+    let between: Vec<Certificate<'_>> = intermediates
         .iter()
-        .map(|der| CertificateDer::from(*der))
+        .take(MAX_BETWEEN)
+        .filter_map(|der| Certificate::parse(der))
         .collect();
-    let end_entity = EndEntityCert::try_from(&certificate).map_err(|_| Error::UntrustedChip)?;
-    end_entity
-        .verify_for_usage(
-            webpki::ALL_VERIFICATION_ALGS,
-            &roots.anchors,
-            &intermediates,
-            UnixTime::since_unix_epoch(std::time::Duration::from_secs(now)),
-            // The certificates of a manufacturer's own authorities usually
-            // name no usage at all, and this rule applies to the whole chain.
-            KeyUsage::required_if_present(EK_CERTIFICATE_USAGE),
-            None,
-            None,
-        )
-        .map_err(|_| Error::UntrustedChip)?;
-    // The endorsement certificate itself has to name the usage.
-    if !names_ek_usage(&certificate).unwrap_or(false) {
+    let roots: Vec<Certificate<'_>> = roots
+        .roots
+        .iter()
+        .filter_map(|der| Certificate::parse(der))
+        .collect();
+    let chain = Chain {
+        roots: &roots,
+        between: &between,
+        now,
+    };
+    if !certificate.names_ek_usage
+        || !certificate.is_valid_at(now)
+        || !chain.reaches_a_root(&certificate, &mut Vec::new())
+    {
         return Err(Error::UntrustedChip);
     }
-
-    let spki = end_entity.subject_public_key_info();
-    let (modulus, exponent) = rsa_public_key(spki.as_ref()).ok_or(Error::BadEndorsementKey)?;
+    let (modulus, exponent) = rsa_public_key(certificate.spki).ok_or(Error::BadEndorsementKey)?;
     EndorsementKey::from_rsa(modulus, exponent)
 }
 
@@ -107,57 +114,252 @@ pub fn verify_endorsement_certificate(
 /// [`Error::UntrustedChip`] when it is not a certificate, and
 /// [`Error::BadEndorsementKey`] when the key in it is not RSA 2048.
 pub fn unverified_endorsement_key(certificate: &[u8]) -> Result<EndorsementKey, Error> {
-    let certificate = CertificateDer::from(certificate);
-    let end_entity = EndEntityCert::try_from(&certificate).map_err(|_| Error::UntrustedChip)?;
-    let spki = end_entity.subject_public_key_info();
-    let (modulus, exponent) = rsa_public_key(spki.as_ref()).ok_or(Error::BadEndorsementKey)?;
+    let certificate = Certificate::parse(certificate).ok_or(Error::UntrustedChip)?;
+    let (modulus, exponent) = rsa_public_key(certificate.spki).ok_or(Error::BadEndorsementKey)?;
     EndorsementKey::from_rsa(modulus, exponent)
 }
 
+struct Chain<'a> {
+    roots: &'a [Certificate<'a>],
+    between: &'a [Certificate<'a>],
+    now: u64,
+}
+
+impl Chain<'_> {
+    /// Whether a root has signed `certificate`, or a certificate in between
+    /// that reaches a root itself. `below` are the ones in between that are
+    /// already on the way.
+    fn reaches_a_root(&self, certificate: &Certificate<'_>, below: &mut Vec<usize>) -> bool {
+        // A root is trusted as it is: nobody has given it a period.
+        let by_a_root = |root: &Certificate<'_>| root.has_signed(certificate, below.len(), true);
+        if self.roots.iter().any(by_a_root) {
+            return true;
+        }
+        for (index, signer) in self.between.iter().enumerate() {
+            if below.contains(&index)
+                || !signer.is_valid_at(self.now)
+                || !signer.has_signed(certificate, below.len(), false)
+            {
+                continue;
+            }
+            below.push(index);
+            if self.reaches_a_root(signer, below) {
+                return true;
+            }
+            below.pop();
+        }
+        false
+    }
+}
+
+const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13];
+const KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x0F];
+const SUBJECT_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x0E];
+const AUTHORITY_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1D, 0x23];
 /// `id-ce-extKeyUsage`, 2.5.29.37.
 const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x25];
 
-/// Whether a certificate lists the endorsement usage among its extended key
-/// usages. `None` when the certificate cannot be walked.
-fn names_ek_usage(certificate: &[u8]) -> Option<bool> {
-    let (certificate, _) = der(certificate, 0x30)?;
-    let (mut fields, _) = der(certificate, 0x30)?;
-    // Everything before the extensions, which sit in the field tagged [3].
-    let extensions = loop {
-        let (tag, content, rest) = tlv(fields)?;
-        if tag == 0xA3 {
-            break content;
+/// What the check reads in a certificate.
+struct Certificate<'a> {
+    /// What the issuer has signed.
+    signed: &'a [u8],
+    signature_algorithm: &'a [u8],
+    signature: &'a [u8],
+    issuer: &'a [u8],
+    subject: &'a [u8],
+    not_before: u64,
+    not_after: u64,
+    /// The whole `SubjectPublicKeyInfo`.
+    spki: &'a [u8],
+    key_algorithm: &'a [u8],
+    key: &'a [u8],
+    key_identifier: Option<&'a [u8]>,
+    issuer_key_identifier: Option<&'a [u8]>,
+    /// May issue certificates.
+    is_issuer: bool,
+    /// How many issuers may follow below it, if it says so.
+    max_below: Option<usize>,
+    names_ek_usage: bool,
+}
+
+impl<'a> Certificate<'a> {
+    fn parse(der_bytes: &'a [u8]) -> Option<Self> {
+        let (certificate, rest) = der(der_bytes, 0x30)?;
+        if !rest.is_empty() {
+            return None;
         }
-        if rest.is_empty() {
-            return Some(false);
+        let (signed, after) = whole(certificate)?;
+        let (fields, _) = der(signed, 0x30)?;
+        let (signature_algorithm, after) = der(after, 0x30)?;
+        let (signature, after) = bits(after)?;
+        if !after.is_empty() {
+            return None;
         }
-        fields = rest;
-    };
-    let (mut extensions, _) = der(extensions, 0x30)?;
-    while !extensions.is_empty() {
-        let (extension, rest) = der(extensions, 0x30)?;
-        extensions = rest;
-        let (oid, after_oid) = der(extension, 0x06)?;
-        if oid != EXTENDED_KEY_USAGE {
-            continue;
-        }
-        // An optional "critical" flag, then the value.
-        let after_flag = match tlv(after_oid)? {
-            (0x01, _, rest) => rest,
-            _ => after_oid,
+
+        // The version, if it is there, then the serial number and the
+        // algorithm again.
+        let fields = match tlv(fields)? {
+            (0xA0, _, rest) => rest,
+            _ => fields,
         };
-        let (value, _) = der(after_flag, 0x04)?;
-        let (mut usages, _) = der(value, 0x30)?;
-        while !usages.is_empty() {
-            let (usage, rest) = der(usages, 0x06)?;
-            if usage == EK_CERTIFICATE_USAGE {
-                return Some(true);
+        let (_serial, fields) = der(fields, 0x02)?;
+        let (_algorithm, fields) = der(fields, 0x30)?;
+        let (issuer, fields) = der(fields, 0x30)?;
+        let (validity, fields) = der(fields, 0x30)?;
+        let (not_before, validity) = time(validity)?;
+        let (not_after, _) = time(validity)?;
+        let (subject, fields) = der(fields, 0x30)?;
+        let (spki, mut fields) = whole(fields)?;
+        let (key_info, _) = der(spki, 0x30)?;
+        let (key_algorithm, key_bits) = der(key_info, 0x30)?;
+        let (key, _) = bits(key_bits)?;
+
+        let mut certificate = Self {
+            signed,
+            signature_algorithm,
+            signature,
+            issuer,
+            subject,
+            not_before,
+            not_after,
+            spki,
+            key_algorithm,
+            key,
+            key_identifier: None,
+            issuer_key_identifier: None,
+            is_issuer: false,
+            max_below: None,
+            names_ek_usage: false,
+        };
+        // The extensions sit in the field tagged [3].
+        let mut may_sign = true;
+        while !fields.is_empty() {
+            let (tag, content, rest) = tlv(fields)?;
+            fields = rest;
+            if tag != 0xA3 {
+                continue;
             }
-            usages = rest;
+            let (mut extensions, _) = der(content, 0x30)?;
+            while !extensions.is_empty() {
+                let (extension, rest) = der(extensions, 0x30)?;
+                extensions = rest;
+                let (oid, after_oid) = der(extension, 0x06)?;
+                // An optional "critical" flag, then the value.
+                let after_flag = match tlv(after_oid)? {
+                    (0x01, _, rest) => rest,
+                    _ => after_oid,
+                };
+                let (value, _) = der(after_flag, 0x04)?;
+                match oid {
+                    BASIC_CONSTRAINTS => {
+                        let (mut constraints, _) = der(value, 0x30)?;
+                        if let Some((flag, rest)) = der(constraints, 0x01) {
+                            certificate.is_issuer = flag != [0];
+                            constraints = rest;
+                        }
+                        if let Some((count, _)) = der(constraints, 0x02) {
+                            let count = count.iter().try_fold(0usize, |count, byte| {
+                                count.checked_mul(256)?.checked_add((*byte).into())
+                            });
+                            certificate.max_below = Some(count?);
+                        }
+                    }
+                    // `keyCertSign` is the sixth bit.
+                    KEY_USAGE => may_sign = bits(value)?.0.first()? & 0x04 != 0,
+                    SUBJECT_KEY_IDENTIFIER => {
+                        certificate.key_identifier = Some(der(value, 0x04)?.0)
+                    }
+                    AUTHORITY_KEY_IDENTIFIER => {
+                        let (identifier, _) = der(value, 0x30)?;
+                        certificate.issuer_key_identifier = der(identifier, 0x80).map(|(id, _)| id);
+                    }
+                    EXTENDED_KEY_USAGE => {
+                        let (mut usages, _) = der(value, 0x30)?;
+                        while !usages.is_empty() {
+                            let (usage, rest) = der(usages, 0x06)?;
+                            certificate.names_ek_usage |= usage == EK_CERTIFICATE_USAGE;
+                            usages = rest;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
-        return Some(false);
+        certificate.is_issuer &= may_sign;
+        Some(certificate)
     }
-    Some(false)
+
+    fn is_valid_at(&self, now: u64) -> bool {
+        (self.not_before..=self.not_after).contains(&now)
+    }
+
+    /// Whether this one may issue certificates and has issued `other`, with
+    /// `below` issuers between `other` and the chip. A root may issue
+    /// whatever it says about itself: the node has chosen to trust it.
+    fn has_signed(&self, other: &Certificate<'_>, below: usize, is_root: bool) -> bool {
+        let is_named = other.issuer == self.subject
+            || (other.issuer_key_identifier.is_some()
+                && other.issuer_key_identifier == self.key_identifier);
+        (self.is_issuer || is_root)
+            && is_named
+            && self.max_below.is_none_or(|max| below <= max)
+            && webpki::ALL_VERIFICATION_ALGS.iter().any(|algorithm| {
+                algorithm.signature_alg_id().as_ref() == other.signature_algorithm
+                    && algorithm.public_key_alg_id().as_ref() == self.key_algorithm
+                    && algorithm
+                        .verify_signature(self.key, other.signed, other.signature)
+                        .is_ok()
+            })
+    }
+}
+
+/// Splits a bit string without unused bits off the front.
+fn bits(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (content, rest) = der(input, 0x03)?;
+    match content.split_first()? {
+        (0, content) => Some((content, rest)),
+        // A key usage has unused bits, and the check reads its first byte.
+        (1..=7, content) if content.len() <= 2 => Some((content, rest)),
+        _ => None,
+    }
+}
+
+/// Splits a time off the front, in seconds since the Unix epoch.
+fn time(input: &[u8]) -> Option<(u64, &[u8])> {
+    let (tag, text, rest) = tlv(input)?;
+    let text = std::str::from_utf8(text).ok()?.strip_suffix('Z')?;
+    if !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (year, text) = match (tag, text.len()) {
+        // Two digits for the years 1950 to 2049.
+        (0x17, 12) => {
+            let year: u64 = text[..2].parse().ok()?;
+            (
+                if year < 50 { 2000 + year } else { 1900 + year },
+                &text[2..],
+            )
+        }
+        (0x18, 14) => (text[..4].parse().ok()?, &text[4..]),
+        _ => return None,
+    };
+    let part = |at: usize| text[at..at + 2].parse::<u64>().ok();
+    let (month, day, hour, minute, second) = (part(0)?, part(2)?, part(4)?, part(6)?, part(8)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Days since 1970, counting years from March so that the leap day is
+    // the last one of a year.
+    let year = if month <= 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second, rest))
+}
+
+/// Splits one DER value off the front, with its tag and length.
+fn whole(input: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (_, _, rest) = tlv(input)?;
+    Some(input.split_at(input.len() - rest.len()))
 }
 
 /// Reads the modulus and the exponent out of a `SubjectPublicKeyInfo`.
@@ -236,4 +438,27 @@ fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     }
     let (content, rest) = rest.split_at(len);
     Some((tag, content, rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::time;
+
+    fn seconds(tag: u8, text: &str) -> Option<u64> {
+        let der = [&[tag, text.len() as u8][..], text.as_bytes()].concat();
+        time(&der).map(|(seconds, _)| seconds)
+    }
+
+    #[test]
+    fn times_of_certificates_are_read() {
+        assert_eq!(seconds(0x18, "19700101000000Z"), Some(0));
+        assert_eq!(seconds(0x17, "000301000000Z"), Some(951_868_800));
+        assert_eq!(seconds(0x18, "20240229120000Z"), Some(1_709_208_000));
+        assert_eq!(seconds(0x17, "991231235959Z"), Some(946_684_799));
+        // Manufacturers use this for "never".
+        assert_eq!(seconds(0x18, "99991231235959Z"), Some(253_402_300_799));
+        assert_eq!(seconds(0x18, "20240229120000"), None);
+        assert_eq!(seconds(0x18, "20241329120000Z"), None);
+        assert_eq!(seconds(0x17, "20240229120000Z"), None);
+    }
 }
