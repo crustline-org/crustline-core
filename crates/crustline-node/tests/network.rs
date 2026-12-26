@@ -207,6 +207,7 @@ fn announcement(name: &str) -> Announcement {
         players: 0,
         max_players: 8,
         compat: None,
+        about: Default::default(),
     }
 }
 

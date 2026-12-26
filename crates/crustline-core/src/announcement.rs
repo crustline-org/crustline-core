@@ -23,6 +23,53 @@ pub struct Announcement {
     pub max_players: u64,
     /// What the game of a player has to be like.
     pub compat: Option<Descriptor>,
+    pub about: About,
+}
+
+/// What people see in a list to choose a server. Longer texts belong in
+/// `server.profile`, because an announcement is repeated all the time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// Codes such as `en`, the main one first.
+    pub languages: Vec<String>,
+    /// How it is played, in a word or two, such as `Roleplay`.
+    pub mode: Option<String>,
+}
+
+impl About {
+    pub const MAX_LANGUAGES: usize = 4;
+    /// In characters.
+    pub const MAX_MODE: usize = 24;
+
+    /// Two or three small letters, as in ISO 639.
+    pub fn is_language(text: &str) -> bool {
+        matches!(text.len(), 2 | 3) && text.bytes().all(|c| c.is_ascii_lowercase())
+    }
+
+    fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
+        let languages = self.languages.iter().map(Value::text);
+        let languages = (!self.languages.is_empty()).then(|| Value::Array(languages.collect()));
+        let mode = self.mode.as_ref().map(Value::text);
+        [(5, languages), (6, mode)]
+            .into_iter()
+            .filter_map(|(key, value)| Some((Value::Uint(key), value?)))
+    }
+
+    /// What breaks a rule is left out, because the server can still be joined.
+    fn from_body(body: &Value) -> Self {
+        let languages = match field(body, 5) {
+            Some(Value::Array(items)) => items.as_slice(),
+            _ => &[],
+        };
+        let languages = languages.iter().filter_map(|item| match item {
+            Value::Text(code) if Self::is_language(code) => Some(code.clone()),
+            _ => None,
+        });
+        Self {
+            languages: languages.take(Self::MAX_LANGUAGES).collect(),
+            mode: text(body, 6).filter(|mode| mode.chars().count() <= Self::MAX_MODE),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +118,7 @@ impl Announcement {
         ];
         let compat = self.compat.as_ref().map(Descriptor::to_value);
         fields.extend(compat.map(|compat| (Value::Uint(4), compat)));
+        fields.extend(self.about.fields());
         Value::Map(fields)
     }
 
@@ -92,6 +140,7 @@ impl Announcement {
             players: uint(body, 2)?,
             max_players: uint(body, 3)?,
             compat: field(body, 4).map(Descriptor::from_value),
+            about: About::from_body(body),
         })
     }
 }
@@ -193,6 +242,10 @@ mod tests {
                 engine: Some("engine".into()),
                 ..Descriptor::default()
             }),
+            about: About {
+                languages: vec!["en".into(), "de".into()],
+                mode: Some("Roleplay".into()),
+            },
         }
     }
 
@@ -233,6 +286,19 @@ mod tests {
         body.push((Value::Uint(99), Value::Null));
         let record = record(Value::Map(body), &[]);
         assert_eq!(Announcement::from_record(&record), Some(announcement()));
+    }
+
+    #[test]
+    fn a_wrong_mode_or_language_does_not_hide_the_server() {
+        let mut wrong = announcement();
+        wrong.about = About {
+            languages: vec!["EN".into(), "../x".into(), "pl".into()],
+            mode: Some("x".repeat(About::MAX_MODE + 1)),
+        };
+        let read = Announcement::from_record(&record(wrong.to_body(), &[])).unwrap();
+        assert_eq!(read.name, wrong.name);
+        assert_eq!(read.about.languages, ["pl"]);
+        assert_eq!(read.about.mode, None);
     }
 
     #[test]

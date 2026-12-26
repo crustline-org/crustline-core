@@ -228,6 +228,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
             players: 0,
             max_players: 8,
             compat: None,
+            about: Default::default(),
         };
         let reports = status::fixed(Status {
             name: "one".into(),

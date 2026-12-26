@@ -141,6 +141,7 @@ fn announce(server: &Server, ts: u64, name: &str) -> Record {
         players: 1,
         max_players: 2,
         compat: None,
+        about: Default::default(),
     };
     let mut draft = server.draft(ts, name);
     draft.body = announcement.to_body();
