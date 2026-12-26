@@ -179,6 +179,10 @@ impl Connection {
             let reason = String::from_utf8_lossy(&body).escape_debug().to_string();
             bail!(Refused(reason));
         }
+        if status == StatusCode::PRECONDITION_REQUIRED {
+            let reason = String::from_utf8_lossy(&body).escape_debug().to_string();
+            bail!(Unready(reason));
+        }
         ensure!(status.is_success(), "the other side answered {status}");
         cbor::decode(&body).ok().context("the answer is malformed")
     }
@@ -188,6 +192,20 @@ impl Connection {
 /// the other side, without characters that could harm a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused(pub String);
+
+/// The other side needs something else to be done first, after which the same
+/// request can succeed. The text is from the other side, without characters
+/// that could harm a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unready(pub String);
+
+impl fmt::Display for Unready {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the other side is not ready for this: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unready {}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -128,7 +128,7 @@ def interactive_install(work):
     words = re.findall(r"\d+\. ([a-z]+)", output[start:position])
     read_until(": ")
     number = int(re.search(r"enter word (\d+): $", output)[1])
-    os.write(terminal, b"wrong\n")
+    os.write(terminal, b"0\n")  # not a word of any phrase, unlike "wrong"
     answer(f"enter word {number}: ", words[number - 1])
     read_until("crustline-setup update")
     os.close(terminal)
