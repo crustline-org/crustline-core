@@ -17,7 +17,7 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::SLOT;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
-use crustline_net::tls::Connection;
+use crustline_net::tls::{Connection, Refused};
 use tokio::net::ToSocketAddrs;
 
 /// For a complete attempt with one address.
@@ -86,6 +86,8 @@ pub async fn join(
         let attempt = join_at(target, (host, *port), allowed, secret, now, nickname);
         match tokio::time::timeout(TIMEOUT, attempt).await {
             Ok(Ok(joined)) => return Ok(joined),
+            // It is the right server, so its other addresses say the same.
+            Ok(Err(error)) if error.is::<Refusal>() => return Err(error),
             Ok(Err(error)) => last = Some(error),
             Err(_) => last = Some(anyhow::anyhow!("the server does not answer")),
         }
@@ -109,7 +111,11 @@ async fn join_at(
     let signature = started.attempt.sign_as_player(&key);
     let accepted = connection
         .finish(&started.attempt.server_nonce, &player, &signature, nickname)
-        .await?;
+        .await
+        .map_err(|error| match error.downcast::<Refused>() {
+            Ok(Refused(reason)) => Refusal(reason).into(),
+            Err(error) => error,
+        })?;
     let hubs = tokio::time::timeout(HUBS_TIMEOUT, connection.hubs()).await;
     Ok(Joined {
         player,
@@ -161,6 +167,19 @@ impl fmt::Display for Impostor {
 }
 
 impl std::error::Error for Impostor {}
+
+/// The server has proven who it is and does not let the player in, for example
+/// because of a ban. The text is from the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal(pub String);
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the server refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 impl NodeConnection {
     pub async fn open(address: impl ToSocketAddrs) -> Result<Self> {

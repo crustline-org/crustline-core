@@ -533,6 +533,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "winreg",
+ "zeroize",
 ]
 
 [[package]]

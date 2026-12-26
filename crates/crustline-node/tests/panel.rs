@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crustline_client::join::{Target, join};
+use crustline_client::join::{Refusal, Target, join};
 use crustline_core::announcement::{Announcement, Endpoint as Address, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
@@ -280,7 +280,9 @@ async fn a_banned_player_cannot_sign_in_until_the_ban_is_lifted() {
     let ban = json!({ "player": player, "reason": "Cheating", "days": 7 });
     let result = status(node.post("/api/bans", ban).bearer_auth(&session)).await;
     assert_eq!(result, StatusCode::NO_CONTENT);
-    let error = node.join(1).await.unwrap_err().to_string();
+    let error = node.join(1).await.unwrap_err();
+    assert!(error.is::<Refusal>(), "{error}");
+    let error = error.to_string();
     assert!(
         error.contains("banned from this server for another 7 days: Cheating"),
         "{error}"
