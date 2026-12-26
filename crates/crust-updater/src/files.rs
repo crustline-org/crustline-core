@@ -117,6 +117,10 @@ mod tests {
                 scope.spawn(|| {
                     while !is_done.load(Ordering::Relaxed) {
                         assert!(read_optional(&path).unwrap().is_some());
+                        // Real readers are done within moments. Two that never
+                        // pause can keep the file open for as long as Windows
+                        // lets the writer wait.
+                        std::thread::sleep(Duration::from_millis(1));
                     }
                 });
             }
