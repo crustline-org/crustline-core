@@ -197,9 +197,9 @@ What a server can do to raise the cost of evasion:
 - Restrict the rights of new accounts for a time.
 - Admit by invitation only.
 
-None of these measures is a guarantee. Device fingerprinting is not part of the core: it can be bypassed, creates privacy risks and requires trust in client code.
+None of these measures is a guarantee. A device fingerprint reported by the client is not part of the core: it can be bypassed, creates privacy risks and requires trust in client code. A check of the computer's TPM 2.0 chip does not depend on what the client reports and is part of the core since the decision recorded in [Device check and bans by device](../device-check.md).
 
-**Sharing bans between servers** is not part of the core. Servers of one owner can use a common account database. Shared lists are considered at stage P8 and are limited by the fact that a player's identifiers on different servers differ by construction.
+**Sharing bans between servers** by player key is not possible: a player's identifiers on different servers differ by construction. Servers of one owner can use a common account database. Servers that check the device exchange ban records through a Hub, as described in [Device check and bans by device](../device-check.md).
 
 ## 6.8 Protection against replay and relaying at sign-in
 
