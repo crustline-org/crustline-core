@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get_service, post, put};
 use crust_updater::{RepoId, Source, fetch_verified};
 use crustline_core::cbor::{self, Value};
+use crustline_net::failure::LastFailure;
 use crustline_net::hub::HubConnector;
 use http_body_util::BodyExt;
 use jiff::Timestamp;
@@ -130,16 +131,18 @@ impl Mirror {
                 };
                 // A Hub need not carry the same repositories, so a failure that
                 // repeats is reported once.
-                let failure = result.await.err().map(|error| format!("{error:#}"));
-                if let Some(failure) = &failure
-                    && last_failures.get(id) != Some(failure)
-                {
-                    eprintln!("cannot read updates {id} from {}: {failure}", hub.address());
+                let last_failure: &mut LastFailure = last_failures.entry(id).or_default();
+                match result.await {
+                    Ok(()) => {
+                        last_failure.end();
+                    }
+                    Err(error) => {
+                        let failure = format!("{error:#}");
+                        if last_failure.is_news(&failure) {
+                            eprintln!("cannot read updates {id} from {}: {failure}", hub.address());
+                        }
+                    }
                 }
-                match failure {
-                    Some(failure) => last_failures.insert(id, failure),
-                    None => last_failures.remove(id),
-                };
             }
         }
     }

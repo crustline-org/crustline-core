@@ -8,6 +8,7 @@ use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{Announcement, Endpoint, Kind};
 use crustline_core::record::{Record, SubjectId};
+use crustline_net::failure::LastFailure;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::reach::Outcome;
 use crustline_net::system_clock;
@@ -257,6 +258,7 @@ impl Delivery {
     async fn run(mut self, patience: Option<Duration>) {
         let address = self.hub.address();
         let mut was_delivered = false;
+        let mut last_failure = LastFailure::default();
         let mut last_success = Instant::now();
         let mut next_check = Instant::now();
         loop {
@@ -274,6 +276,7 @@ impl Delivery {
             let is_delivered = result.is_ok();
             match result {
                 Ok(()) => {
+                    last_failure.end();
                     if !was_delivered {
                         println!("{address}: announced");
                     }
@@ -282,8 +285,11 @@ impl Delivery {
                         .accepted(self.key, proven, listed_until(&batch), now);
                 }
                 Err(error) => {
-                    eprintln!("{address}: {error:#}");
-                    self.board.failed(self.key, format!("{error:#}"), now);
+                    let failure = format!("{error:#}");
+                    if last_failure.is_news(&failure) {
+                        eprintln!("{address}: {failure}");
+                    }
+                    self.board.failed(self.key, failure, now);
                 }
             }
             was_delivered = is_delivered;
