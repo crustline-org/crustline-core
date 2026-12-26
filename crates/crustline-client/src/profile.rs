@@ -81,9 +81,14 @@ impl Profile {
         Self::create_with(path, network, Some(secret), protection)
     }
 
-    /// For a player whose secret the keeper of this computer has.
-    pub fn create_in_keeper(path: &Path, network: Network) -> Result<Self> {
-        Self::create_with(path, network, None, Box::new(Unprotected))
+    /// For a player whose secret the keeper of this computer has. The file
+    /// still says which servers the player has joined.
+    pub fn create_in_keeper(
+        path: &Path,
+        network: Network,
+        protection: Box<dyn Protection>,
+    ) -> Result<Self> {
+        Self::create_with(path, network, None, protection)
     }
 
     fn create_with(

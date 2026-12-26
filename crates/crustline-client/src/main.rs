@@ -15,7 +15,7 @@ use crustline_client::hubs::{HubChoice, Hubs};
 use crustline_client::join::Joined;
 use crustline_client::launch;
 use crustline_client::play::{self, Ticket};
-use crustline_client::profile::{Profile, SavedServer};
+use crustline_client::profile::{Profile, SavedServer, Unprotected};
 use crustline_client::visit::{self, Visited};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
@@ -330,12 +330,12 @@ fn create_player_in_keeper(path: &Path, network: Network) -> Result<()> {
     if is_new {
         keeper.create()?;
     }
-    Profile::create_in_keeper(path, network)?;
+    Profile::create_in_keeper(path, network, Box::new(Unprotected))?;
     if is_new {
         println!("The keeper has made a player. Write down the 24 words, which are the only");
-        println!("way to another computer. In a window opened with \"Run as administrator\":");
+        println!("way to another computer. In a console opened with \"Run as administrator\":");
         println!(
-            "\n  crustline-chip.exe player show --network {}\n",
+            "\n  crustline-chip.exe player --network {}\n",
             hex::encode(network.0)
         );
     } else {

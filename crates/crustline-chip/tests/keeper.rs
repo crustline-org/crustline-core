@@ -1,8 +1,9 @@
 //! The keeper without Windows: the messages, the files and who may do what.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use crustline_chip::keeper::{Caller, Keeper, Player, Question, Vault};
+use crustline_chip::keeper::{Caller, Keeper, Player, Question, State, Vault};
 use crustline_core::identity::{D_MAX, ENDPOINT, NODE_SLOT, NewDelegation, RootKeys};
 use crustline_core::join::{Attempt, Place, player_key};
 use crustline_core::phrase::Entropy;
@@ -144,6 +145,76 @@ fn a_player_is_never_replaced_and_only_removed_on_purpose() {
     refused(window.forget(None), "there is no player");
     window.restore(None, &Entropy::new([6; 32])).unwrap();
     assert_ne!(window.key(SubjectId([5; 32])).unwrap(), before);
+}
+
+/// Keepers of the same service, for a program and for the window.
+fn program_and_window(directory: &Path) -> (Keeper, Keeper) {
+    let vault = Arc::new(Vault::new(directory.into()));
+    let of = |person: &str, is_administrator| {
+        let vault = Arc::clone(&vault);
+        let caller = Caller {
+            person: person.into(),
+            is_administrator,
+        };
+        let answer = move |request: &[u8]| Ok(vault.answer(&caller, request, NOW));
+        Keeper::new(NET, Box::new(answer))
+    };
+    (of("S-1-5-21-1", false), of("S-1-5-21-500", true))
+}
+
+#[test]
+fn an_offered_player_counts_only_after_an_administrator_has_accepted_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (program, window) = program_and_window(directory.path());
+    let player = Some("S-1-5-21-1");
+    let server = SubjectId([5; 32]);
+    assert_eq!(program.look(None).unwrap(), State::Nothing);
+    refused(window.accept(player), "no program has offered");
+
+    program.offer(&Entropy::new([6; 32])).unwrap();
+    assert_eq!(program.look(None).unwrap(), State::Offered);
+    refused(program.key(server), "there is no player");
+    refused(program.accept(None), "only an administrator");
+    // The administrator has offered nothing.
+    assert_eq!(window.look(None).unwrap(), State::Nothing);
+
+    assert_eq!(window.look(player).unwrap(), State::Offered);
+    window.accept(player).unwrap();
+    assert_eq!(program.look(None).unwrap(), State::Player);
+    let key = Entropy::new([6; 32]).key(server).unwrap();
+    assert_eq!(program.key(server).unwrap(), key);
+    refused(program.offer(&Entropy::new([7; 32])), "already");
+    refused(window.accept(player), "no program has offered");
+}
+
+#[test]
+fn a_program_cannot_look_at_other_people() {
+    let directory = tempfile::tempdir().unwrap();
+    let (program, _) = program_and_window(directory.path());
+    assert_eq!(program.look(Some("S-1-5-21-1")).unwrap(), State::Nothing);
+    refused(program.look(Some("S-1-5-21-500")), "only an administrator");
+}
+
+#[test]
+fn an_offer_is_for_one_network() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::new(directory.path().into()));
+    let of = |network| {
+        let vault = Arc::clone(&vault);
+        let caller = Caller {
+            person: "S-1-5-21-1".into(),
+            is_administrator: true,
+        };
+        let answer = move |request: &[u8]| Ok(vault.answer(&caller, request, NOW));
+        Keeper::new(network, Box::new(answer))
+    };
+    let (one, other) = (of(NET), of(Network([2; 8])));
+    one.offer(&Entropy::new([6; 32])).unwrap();
+    assert_eq!(other.look(None).unwrap(), State::Nothing);
+    refused(other.accept(None), "no program has offered");
+    // The next offer of the same person takes the place of the first.
+    other.offer(&Entropy::new([7; 32])).unwrap();
+    assert_eq!(one.look(None).unwrap(), State::Nothing);
 }
 
 #[test]
