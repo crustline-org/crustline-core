@@ -184,7 +184,8 @@ impl<T: Transport> Tpm<T> {
     }
 
     /// Unwraps the secret that a server wrapped for the endorsement key of
-    /// this chip and for `key`.
+    /// this chip and for `key`. The two parts of the challenge are as the
+    /// server sends them: `TPM2B_ID_OBJECT` and `TPM2B_ENCRYPTED_SECRET`.
     ///
     /// Windows lets only the system and administrators do this.
     pub fn activate(
@@ -266,8 +267,9 @@ impl<T: Transport> Tpm<T> {
         // No nonce, the session goes on, no proof of a secret.
         policy_session.extend([0x00, 0x00, 0x01, 0x00, 0x00]);
         body.extend(authorization(&[password(), policy_session]));
-        body.extend(sized(id_object));
-        body.extend(sized(encrypted_secret));
+        // Both come from the server with their lengths in front.
+        body.extend(id_object);
+        body.extend(encrypted_secret);
         let name = "ActivateCredential";
         let answer = self.send(name, SESSIONS, command::ACTIVATE_CREDENTIAL, &body)?;
         let mut answer = Reader::new(name, &answer);

@@ -16,6 +16,8 @@ use sha2::Sha256;
 const BLOCKED: u32 = 0x8028_0400;
 const INTEGRITY: u32 = 0x9F;
 const BAD_HANDLE: u32 = 0x18B;
+/// `TPM_RC_SIZE`
+const BAD_SIZE: u32 = 0x95;
 const BAD_KEY: u32 = 0x1DF;
 /// What `PolicySecret` for the endorsement hierarchy leaves in a session.
 const POLICY: [u8; 32] = [
@@ -159,10 +161,15 @@ impl StandIn {
                     return Err(BLOCKED);
                 }
                 let (key, public) = state.keys.get(&key).ok_or(BAD_HANDLE)?;
+                // A chip reads two fields with their lengths, and nothing
+                // may follow them.
                 let challenge = Challenge {
-                    id_object: body.sized(),
-                    encrypted_secret: body.sized(),
+                    id_object: body.whole_sized().ok_or(BAD_SIZE)?,
+                    encrypted_secret: body.whole_sized().ok_or(BAD_SIZE)?,
                 };
+                if !body.rest().is_empty() {
+                    return Err(BAD_SIZE);
+                }
                 let chip = Chip {
                     endorsement: self.endorsement.clone(),
                     attestation: key.clone(),
@@ -254,6 +261,12 @@ impl Fields {
     fn sized(&mut self) -> Vec<u8> {
         let len = self.u16();
         self.take(len.into())
+    }
+
+    /// A field together with its length, if it is all there.
+    fn whole_sized(&mut self) -> Option<Vec<u8>> {
+        let len = 2 + usize::from(u16::from_be_bytes([*self.0.first()?, *self.0.get(1)?]));
+        (len <= self.0.len()).then(|| self.take(len))
     }
 
     fn rest(&mut self) -> Vec<u8> {
