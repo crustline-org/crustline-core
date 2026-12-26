@@ -518,12 +518,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustline-chip"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crustline-device",
+ "getrandom 0.4.4",
+ "rsa",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "windows-service",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "crustline-client"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "crustline-chip",
  "crustline-core",
  "crustline-net",
  "hex",
@@ -566,6 +582,17 @@ dependencies = [
  "rustls-webpki",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "crustline-device-trial"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crustline-chip",
+ "crustline-device",
+ "getrandom 0.4.4",
+ "tempfile",
 ]
 
 [[package]]
