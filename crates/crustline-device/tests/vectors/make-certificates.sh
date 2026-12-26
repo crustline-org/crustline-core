@@ -6,8 +6,9 @@
 #
 # Run it from any directory. It needs OpenSSL 3 and overwrites
 # tests/vectors/certificates. The tests do not depend on the keys, which are
-# thrown away, and pin their own clock, so the files only need regenerating
-# when a test needs a new shape of certificate.
+# thrown away except the one of the made-up chip, and pin their own clock, so
+# the files only need regenerating when a test needs a new shape of
+# certificate.
 set -eu
 
 out="$(cd "$(dirname "$0")" && pwd)/certificates"
@@ -91,3 +92,5 @@ for name in root intermediate ek ek-without-usage software other-root \
 done
 openssl rsa -in ek.key -pubout -outform DER 2>/dev/null |
     openssl rsa -pubin -inform DER -modulus -noout | sed 's/^Modulus=//' > "$out/ek.modulus.hex"
+# The private half of the made-up chip, so that tests can play its part.
+openssl rsa -in ek.key -traditional -outform DER -out "$out/ek.key.der" 2>/dev/null

@@ -556,6 +556,7 @@ version = "0.0.0"
 dependencies = [
  "aes",
  "cfb-mode",
+ "crustline-device",
  "getrandom 0.4.4",
  "hex",
  "hmac",
@@ -2052,6 +2053,7 @@ dependencies = [
  "rand_core",
  "sha2 0.11.3",
  "signature",
+ "spki 0.8.1",
  "zeroize",
 ]
 
