@@ -5,6 +5,7 @@
 
 use crate::cbor::Value;
 use crate::compat::Descriptor;
+use crate::picture::PictureHash;
 use crate::project::read_id;
 use crate::record::{Record, SubjectId};
 
@@ -42,6 +43,8 @@ pub struct About {
     pub mode: Option<String>,
     /// One short line that says what awaits the player.
     pub summary: Option<String>,
+    /// For the list, see [`crate::picture`].
+    pub picture: Option<PictureHash>,
 }
 
 impl About {
@@ -69,7 +72,8 @@ impl About {
         let languages = (!self.languages.is_empty()).then(|| Value::Array(languages.collect()));
         let mode = self.mode.as_ref().map(Value::text);
         let summary = self.summary.as_ref().map(Value::text);
-        [(5, languages), (6, mode), (7, summary)]
+        let picture = self.picture.map(|hash| Value::Bytes(hash.0.into()));
+        [(5, languages), (6, mode), (7, summary), (10, picture)]
             .into_iter()
             .filter_map(|(key, value)| Some((Value::Uint(key), value?)))
     }
@@ -88,6 +92,7 @@ impl About {
             languages: languages.take(Self::MAX_LANGUAGES).collect(),
             mode: text(body, 6).filter(|mode| mode.chars().count() <= Self::MAX_MODE),
             summary: text(body, 7).filter(|summary| Self::is_summary(summary)),
+            picture: field(body, 10).and_then(read_hash).map(PictureHash),
         }
     }
 }
@@ -145,6 +150,11 @@ impl Announcement {
         }
         let project = self.project.map(|id| Value::Bytes(id.0.into()));
         fields.extend(project.map(|id| (Value::Uint(9), id)));
+        // The keys of `About` lie on both sides of those above.
+        fields.sort_by_key(|(key, _)| match key {
+            Value::Uint(key) => *key,
+            _ => u64::MAX,
+        });
         Value::Map(fields)
     }
 
@@ -231,6 +241,13 @@ pub(crate) fn field(map: &Value, key: u64) -> Option<&Value> {
     entry.map(|(_, value)| value)
 }
 
+pub(crate) fn read_hash(value: &Value) -> Option<[u8; 32]> {
+    match value {
+        Value::Bytes(hash) => hash.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn text(map: &Value, key: u64) -> Option<String> {
     match field(map, key)? {
         Value::Text(text) => Some(text.clone()),
@@ -275,6 +292,7 @@ mod tests {
                 languages: vec!["en".into(), "de".into()],
                 mode: Some("Roleplay".into()),
                 summary: Some("A town by the sea".into()),
+                picture: Some(PictureHash([5; 32])),
             },
             project: Some(SubjectId([4; 32])),
         }
@@ -326,6 +344,7 @@ mod tests {
             languages: vec!["EN".into(), "../x".into(), "pl".into()],
             mode: Some("x".repeat(About::MAX_MODE + 1)),
             summary: Some("two\nlines".into()),
+            picture: None,
         };
         let read = Announcement::from_record(&record(wrong.to_body(), &[])).unwrap();
         assert_eq!(read.name, wrong.name);

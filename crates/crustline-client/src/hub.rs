@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
+use crustline_core::picture::{Picture, PictureHash};
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::verifier::Verifier;
 use crustline_net::hub::{HubAddress, HubConnector};
@@ -104,6 +105,32 @@ impl HubClient {
         };
         let report = Report::from_value(decode(&answer)?);
         report.context(MALFORMED).map(Some)
+    }
+
+    /// Gives the Hub those of the pictures that it lacks. It wants only pictures
+    /// that a record published before names. Older Hubs want none.
+    pub async fn give_pictures(&self, pictures: &[Picture]) -> Result<()> {
+        if pictures.is_empty() {
+            return Ok(());
+        }
+        let hashes = pictures.iter().map(|picture| picture.hash().0.into());
+        let body = cbor::encode(&Value::Array(hashes.map(Value::Bytes).collect()));
+        let Some(answer) = self.connector.post("pictures/wanted", body).await? else {
+            return Ok(());
+        };
+        let wanted = byte_strings(decode(&answer)?)?;
+        for picture in pictures {
+            if wanted.iter().any(|hash| *hash == picture.hash().0) {
+                let body = cbor::encode(&Value::Bytes(picture.bytes().to_vec()));
+                self.connector.post("pictures", body).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `None` if the Hub does not have the picture. Another one may.
+    pub async fn picture(&self, hash: PictureHash) -> Result<Option<Picture>> {
+        self.connector.picture(hash).await
     }
 
     /// Delivers the catalog, or the part that belongs to one game, page by page.

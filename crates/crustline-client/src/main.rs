@@ -373,6 +373,9 @@ fn describe(server: &Server, project: Option<&Project>, asked: usize) -> String 
     if !about.languages.is_empty() {
         let _ = writeln!(text, "  speaks   {}", about.languages.join(", "));
     }
+    if let Some(picture) = &about.picture {
+        let _ = writeln!(text, "  picture  {}", hex::encode(picture.0));
+    }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));
     }

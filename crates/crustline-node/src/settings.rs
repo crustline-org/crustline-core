@@ -12,6 +12,7 @@
 //! [about]
 //! languages = ["en"]
 //! mode = "Roleplay"
+//! picture = "picture.png"
 //!
 //! [hub]
 //! enabled = false
@@ -45,13 +46,14 @@
 
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
+use crustline_core::picture::Picture;
 use crustline_core::project::Project;
 use crustline_core::record::SubjectId;
 use crustline_net::hub::HubAddress;
@@ -168,6 +170,9 @@ pub struct AboutSettings {
     /// One short line that says what awaits the player.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// A PNG or JPEG file. A relative path starts at the settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
     /// What this version does not know, see [`Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
@@ -178,12 +183,32 @@ impl AboutSettings {
         *self == Self::default()
     }
 
+    /// Without the picture, which has to be read first.
     pub fn to_about(&self) -> About {
         About {
             languages: self.languages.clone(),
             mode: self.mode.clone(),
             summary: self.summary.clone(),
+            picture: None,
         }
+    }
+
+    /// `None` if no picture is set. A relative path starts at `directory`.
+    pub fn read_picture(&self, directory: &Path) -> Result<Option<Picture>> {
+        let Some(path) = &self.picture else {
+            return Ok(None);
+        };
+        let path = directory.join(path);
+        // Not more than needed to see that it is too large.
+        let mut bytes = Vec::new();
+        let file = fs::File::open(&path)
+            .with_context(|| format!("cannot open the picture {}", path.display()))?;
+        file.take(Picture::MAX_SIZE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("cannot read the picture {}", path.display()))?;
+        let picture = Picture::new(bytes)
+            .with_context(|| format!("{} cannot be the picture", path.display()))?;
+        Ok(Some(picture))
     }
 
     /// Others would leave out what is not allowed, and the owner would wonder.
@@ -227,7 +252,7 @@ pub struct ProjectSettings {
     /// The ServerIDs of the other servers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<String>,
-    /// `languages`, `mode` and `summary` of the whole project. What this version
+    /// `languages`, `mode`, `summary` and `picture` of the whole project. What this version
     /// does not know is kept there too, see [`Settings`].
     #[serde(flatten)]
     pub about: AboutSettings,
@@ -261,7 +286,9 @@ impl ProjectSettings {
         let name = match (&self.id, &self.name) {
             (Some(id), None) => {
                 ensure!(
-                    others.is_empty() && self.about.to_about() == About::default(),
+                    others.is_empty()
+                        && self.about.to_about() == About::default()
+                        && self.about.picture.is_none(),
                     "[project] has `id`, so the server with that ServerID says everything else"
                 );
                 return read_id(id).map(Membership::Member);
@@ -747,6 +774,35 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_is_read_from_beside_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |path: &str| {
+            let about = AboutSettings {
+                picture: Some(path.into()),
+                ..AboutSettings::default()
+            };
+            about.read_picture(dir.path())
+        };
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+        fs::write(dir.path().join("a.png"), png).unwrap();
+        fs::write(dir.path().join("large.png"), vec![0; 1 << 20]).unwrap();
+        fs::write(dir.path().join("a.gif"), "GIF89a").unwrap();
+        assert_eq!(read("a.png").unwrap().unwrap().bytes(), png);
+        let absolute = dir.path().join("a.png");
+        assert!(read(absolute.to_str().unwrap()).unwrap().is_some());
+        for (path, expected) in [
+            ("missing.png", "cannot open"),
+            ("large.png", "larger than 96 KiB"),
+            ("a.gif", "neither PNG nor JPEG"),
+        ] {
+            let error = format!("{:#}", read(path).unwrap_err());
+            assert!(error.contains(expected), "{error}");
+        }
+        let none = AboutSettings::default().read_picture(dir.path());
+        assert_eq!(none.unwrap(), None);
+    }
+
+    #[test]
     fn a_project_is_led_by_one_server() {
         let own = SubjectId([1; 32]);
         let other = "ab".repeat(32);
@@ -770,6 +826,10 @@ mod tests {
             (format!("name = \"x\"\nid = \"{other}\""), "either"),
             (
                 format!("id = \"{other}\"\nsummary = \"x\""),
+                "everything else",
+            ),
+            (
+                format!("id = \"{other}\"\npicture = \"x.png\""),
                 "everything else",
             ),
             ("id = \"ab\"".into(), "64 hexadecimal"),

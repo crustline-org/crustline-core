@@ -4,9 +4,11 @@
 //! - `replicate` serves changes to neighbours and takes in theirs.
 //! - `room` limits how much is stored.
 //! - `hubs` is the address book of other Hubs.
+//! - `pictures` keeps the pictures that records name.
 
 mod accept;
 mod hubs;
+mod pictures;
 mod replicate;
 mod room;
 mod run_file;
@@ -26,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use accept::Admission;
 pub use accept::Outcome;
 pub use hubs::{KnownHub, MAX_SAMPLE};
+pub use pictures::{MAX_PICTURES, PictureDesk, Reception, StoredPicture};
 pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position};
 pub use room::MAX_RECORDS;
 use run_file::{Run, RunFile};
@@ -35,6 +38,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 const SCHEMA_VERSION: i64 = 4;
 /// Largest sum of record sizes in one page, in bytes.
 const PAGE_SIZE: usize = 16 * 1024;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOCK_SAVE_INTERVAL: u64 = 60_000;
 /// How long an inception is kept without any delegation, in milliseconds.
 const LONE_INCEPTION_LIFETIME: u64 = 3_600_000;
@@ -107,6 +111,7 @@ pub struct Store {
     t_max: u64,
     saved_t_max: u64,
     max_size: u64,
+    max_pictures: u64,
 }
 
 impl Store {
@@ -123,7 +128,9 @@ impl Store {
     }
 
     fn prepare(mut db: Connection, network: Network, run_file: Option<RunFile>) -> Result<Self> {
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        // For `INSERT OR REPLACE`, which otherwise skips the triggers.
+        db.pragma_update(None, "recursive_triggers", true)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let last_run = run_file.as_ref().map(RunFile::read).transpose()?.flatten();
@@ -143,6 +150,7 @@ impl Store {
         };
         tx.execute_batch(room::INDEXES)?;
         hubs::prepare(&tx)?;
+        pictures::prepare(&tx)?;
         let (stored, t_max, run_id, is_clean, recovering) = tx.query_row(
             "SELECT network, t_max, run_id, is_clean, recovering FROM meta",
             [],
@@ -180,6 +188,7 @@ impl Store {
             t_max,
             saved_t_max: t_max,
             max_size: room::MAX_SIZE,
+            max_pictures: pictures::MAX_SIZE,
         };
         // It is not known which neighbours an earlier recovery has reached.
         if !is_as_left || recovering {
@@ -191,10 +200,18 @@ impl Store {
         Ok(store)
     }
 
-    /// Uses another limit for the size of the database, in bytes.
+    /// Uses another limit for the size of the database without its pictures, in
+    /// bytes.
     #[must_use]
     pub fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = bytes;
+        self
+    }
+
+    /// Uses another limit for the sum of all pictures, in bytes.
+    #[must_use]
+    pub fn max_pictures(mut self, bytes: u64) -> Self {
+        self.max_pictures = bytes;
         self
     }
 
@@ -426,6 +443,7 @@ impl Store {
             let sql = format!("DELETE FROM {table} WHERE keep_until < ?1");
             tx.execute(&sql, [now])?;
         }
+        pictures::purge(&tx)?;
         tx.execute(
             "DELETE FROM identities WHERE first_seen < ?1
              AND NOT EXISTS (SELECT 1 FROM delegations WHERE subject = identities.id)",

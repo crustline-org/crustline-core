@@ -202,6 +202,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
     let id = server.id();
     let board = Arc::new(HubBoard::default());
     let destinations = Destinations {
+        pictures: Arc::default(),
         chosen: vec![first.client()],
         search: Some(HubSearch {
             finder: finder(&list),

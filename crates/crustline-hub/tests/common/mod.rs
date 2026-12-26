@@ -2,9 +2,11 @@
 
 #![allow(dead_code)] // Not every test file uses every helper.
 
+use crustline_core::announcement::{About, Announcement};
 use crustline_core::cbor::Value;
 use crustline_core::identity::{NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
+use crustline_core::picture::Picture;
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
@@ -92,4 +94,35 @@ impl Server {
     pub fn announce(&self, ts: u64, name: &str) -> Record {
         self.draft(ts, name).sign(&self.key).unwrap()
     }
+
+    /// An announcement for one game that names a picture.
+    pub fn announce_picture(&self, ts: u64, game: &str, picture: &Picture) -> Record {
+        let announcement = Announcement {
+            name: "one".into(),
+            game: game.into(),
+            endpoints: Vec::new(),
+            players: 0,
+            max_players: 8,
+            queue: 0,
+            compat: None,
+            about: About {
+                picture: Some(picture.hash()),
+                ..About::default()
+            },
+            project: None,
+        };
+        let draft = Draft {
+            tag: game.into(),
+            body: announcement.to_body(),
+            ..self.draft(ts, "one")
+        };
+        draft.sign(&self.key).unwrap()
+    }
+}
+
+/// The beginning of a PNG file, which is all that a Hub looks at.
+pub fn picture(seed: u8, size: usize) -> Picture {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x02\0\0\0\x01\0".to_vec();
+    bytes.resize(size, seed);
+    Picture::new(bytes).unwrap()
 }

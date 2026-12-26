@@ -227,6 +227,7 @@ async fn a_node_learns_the_result_by_itself() {
     let port = start_node(&identity, "127.0.0.1").await;
     let board = Arc::new(HubBoard::default());
     let destinations = Destinations {
+        pictures: Arc::default(),
         chosen: vec![hub],
         search: None,
         board: board.clone(),

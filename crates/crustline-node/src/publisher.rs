@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{Announcement, Endpoint, Kind};
+use crustline_core::picture::Picture;
 use crustline_core::project::Project;
 use crustline_core::record::{Record, SubjectId};
 use crustline_net::failure::LastFailure;
@@ -72,6 +73,8 @@ pub struct Destinations {
     pub chosen: Vec<HubClient>,
     /// How to find more. `None` announces the server only to the chosen Hubs.
     pub search: Option<HubSearch>,
+    /// Those that the records name. Every Hub gets them.
+    pub pictures: Arc<[Picture]>,
     /// Shows how each Hub has answered.
     pub board: Arc<HubBoard>,
 }
@@ -108,6 +111,7 @@ pub async fn run(
     let Destinations {
         chosen,
         search,
+        pictures,
         board,
     } = destinations;
     let server = identity.id();
@@ -118,6 +122,7 @@ pub async fn run(
             server,
             batches: receiver.clone(),
             schedule: schedule.clone(),
+            pictures: pictures.clone(),
             key: board.add(hub.address().to_string(), false),
             board: board.clone(),
         };
@@ -133,6 +138,7 @@ pub async fn run(
             chosen: chosen.into_iter().zip(keys).collect(),
             found: Vec::new(),
             batches: receiver.clone(),
+            pictures,
             board,
             schedule: schedule.clone(),
         };
@@ -286,6 +292,7 @@ struct Delivery {
     server: SubjectId,
     batches: watch::Receiver<Batch>,
     schedule: Schedule,
+    pictures: Arc<[Picture]>,
     board: Arc<HubBoard>,
     key: HubKey,
 }
@@ -298,6 +305,7 @@ impl Delivery {
         let address = self.hub.address();
         let mut was_delivered = false;
         let mut last_failure = LastFailure::default();
+        let mut last_picture_failure = LastFailure::default();
         let mut last_success = Instant::now();
         let mut next_check = Instant::now();
         loop {
@@ -335,6 +343,18 @@ impl Delivery {
             if is_delivered {
                 // A withdrawn server is not checked.
                 let is_listed = listed_until(&batch).is_some();
+                if is_listed {
+                    // The server is in the catalog with or without its pictures.
+                    match self.hub.give_pictures(&self.pictures).await {
+                        Ok(()) => drop(last_picture_failure.end()),
+                        Err(error) => {
+                            let failure = format!("cannot give the pictures: {error:#}");
+                            if last_picture_failure.is_news(&failure) {
+                                eprintln!("{address}: {failure}");
+                            }
+                        }
+                    }
+                }
                 tokio::select! {
                     result = self.batches.changed() => if result.is_err() {
                         return;
@@ -373,6 +393,7 @@ struct KeptHubs {
     chosen: Vec<(HubClient, HubKey)>,
     found: Vec<(HubClient, HubKey)>,
     batches: watch::Receiver<Batch>,
+    pictures: Arc<[Picture]>,
     board: Arc<HubBoard>,
     schedule: Schedule,
 }
@@ -438,6 +459,7 @@ impl KeptHubs {
                 server: self.server,
                 batches: self.batches.clone(),
                 schedule: self.schedule.clone(),
+                pictures: self.pictures.clone(),
                 board: self.board.clone(),
                 key,
             };

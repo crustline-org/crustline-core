@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use anyhow::{Result, ensure};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -24,6 +24,7 @@ use axum::{Json, Router};
 use crustline_core::announcement::Endpoint;
 use crustline_core::join::{Attempt, Place, game_channel, player_key};
 use crustline_core::phrase::Entropy;
+use crustline_core::picture::{Picture, PictureHash};
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::loopback::{bearer, local_host};
 use crustline_net::outgoing::AddressRange;
@@ -87,6 +88,11 @@ pub trait Guide: Send + Sync + 'static {
     /// Prepares the visit of another server. Has to refuse every server that
     /// the player could not join from the program itself.
     fn visit(&self, server: SubjectId) -> Later<'_, Visit>;
+
+    /// The picture of a server in the list. `None` if it cannot be found.
+    fn picture(&self, _hash: PictureHash) -> Later<'_, Option<Picture>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// A server in the list for the game. `name`, `players`, `max_players`,
@@ -106,6 +112,8 @@ pub struct Listed {
     pub mode: Option<String>,
     /// What awaits the player, in one line.
     pub summary: Option<String>,
+    /// SHA-256 of the picture, which the game can ask for with it.
+    pub picture: Option<String>,
     /// Whether the game of the player fits: `yes`, `no` or `unknown`.
     pub fit: &'static str,
     /// Why the game does not fit.
@@ -173,6 +181,7 @@ impl Helper {
             .route("/game/v1/hello", post(hello))
             .route("/game/v1/prove", post(prove))
             .route("/game/v1/servers", get(servers))
+            .route("/game/v1/pictures/{hash}", get(picture))
             .route("/game/v1/choose", post(choose))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .layer(from_fn_with_state(helper.clone(), only_the_game))
@@ -295,6 +304,25 @@ async fn servers(State(helper): State<Arc<Helper>>) -> Result<Json<Value>, Refus
         server.is_current = server.server_id == current.about.server_id;
     }
     Ok(Json(json!({ "servers": servers })))
+}
+
+async fn picture(
+    State(helper): State<Arc<Helper>>,
+    Path(hash): Path<String>,
+) -> Result<Response, Refusal> {
+    let mut bytes = [0; 32];
+    if hex::decode_to_slice(&hash, &mut bytes).is_err() {
+        let message = "a picture is named by 64 hexadecimal digits".into();
+        return Err(Refusal(StatusCode::BAD_REQUEST, "malformed", message));
+    }
+    let hash = PictureHash(bytes);
+    let picture = helper.guide()?.picture(hash).await?;
+    let Some(picture) = picture.filter(|picture| picture.hash() == hash) else {
+        let message = "the picture was not found".into();
+        return Err(Refusal(StatusCode::NOT_FOUND, "not_found", message));
+    };
+    let kind = [(header::CONTENT_TYPE, picture.format().media_type())];
+    Ok((kind, picture.into_bytes()).into_response())
 }
 
 #[derive(Deserialize)]
@@ -427,6 +455,11 @@ mod tests {
                 Ok(visit_of(server.0[0]))
             })
         }
+
+        /// Always gives the same one, whatever it was asked for.
+        fn picture(&self, _hash: PictureHash) -> Later<'_, Option<Picture>> {
+            Box::pin(async { Ok(Some(small_picture())) })
+        }
     }
 
     #[tokio::test]
@@ -461,6 +494,29 @@ mod tests {
         assert!(answer.contains(&second) && !answer.contains(&first));
         let (_, answer) = ask(&address, "GET /game/v1/servers", &headers, "").await;
         assert_eq!(current(&answer), [second]);
+    }
+
+    #[tokio::test]
+    async fn the_game_gets_the_pictures_that_the_guide_finds() {
+        let helper = Helper::new(visit_of(0)).with_guide(Arc::new(TwoServers));
+        let (address, password) = start_with(helper).await;
+        let headers = [
+            format!("Host: {address}"),
+            format!("Authorization: Bearer {password}"),
+        ];
+        let known = hex::encode(small_picture().hash().0);
+        let other = "01".repeat(32);
+        for (hash, expected) in [(known.as_str(), 200), (&other, 404), ("zz", 400)] {
+            let request = format!("GET /game/v1/pictures/{hash}");
+            let (status, answer) = ask(&address, &request, &headers, "").await;
+            assert_eq!(status, expected, "{hash}");
+            assert_eq!(answer.contains("content-type: image/png"), status == 200);
+        }
+    }
+
+    fn small_picture() -> Picture {
+        let bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+        Picture::new(bytes.to_vec()).unwrap()
     }
 
     /// The ids of the servers that an answer marks as current.
@@ -501,8 +557,10 @@ mod tests {
         );
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream.write_all(request.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        // A picture is not text.
+        let answer = String::from_utf8_lossy(&answer).into_owned();
         (answer[9..12].parse().unwrap(), answer)
     }
 

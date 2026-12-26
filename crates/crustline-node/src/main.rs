@@ -12,6 +12,7 @@ use crustline_client::hub::HubClient;
 use crustline_client::hub_list::HubList;
 use crustline_core::announcement::{self, Announcement, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
+use crustline_core::picture::{Picture, PictureHash};
 use crustline_core::record::Network;
 use crustline_hub::service;
 use crustline_net::hub::HubAddress;
@@ -184,6 +185,10 @@ struct ManualOptions {
     /// What awaits the player, in one line of up to 45 characters.
     #[arg(long, value_name = "TEXT")]
     summary: Option<String>,
+    /// A picture for lists of servers: PNG or JPEG, up to 96 KiB and 640 pixels
+    /// on each side.
+    #[arg(long, value_name = "FILE")]
+    picture: Option<PathBuf>,
     /// Where an SA-MP or open.mp server on this machine or network answers, such
     /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
     #[arg(long, value_name = "HOST:PORT")]
@@ -396,6 +401,7 @@ impl Node {
                     languages: options.languages,
                     mode: options.mode,
                     summary: options.summary,
+                    picture: options.picture,
                     unknown: toml::Table::new(),
                 },
                 project: None,
@@ -521,6 +527,24 @@ impl Node {
             let (board, allowed) = (board.clone(), self.allowed.clone());
             move || board.for_players(self.own_hub.as_ref(), &allowed, system_clock())
         });
+        let membership = settings.project.as_ref();
+        let membership =
+            membership.map(|project| project.membership(identity.id(), &settings.game));
+        let mut membership = membership.transpose()?;
+        let mut announcement = Announcement {
+            project: membership.as_ref().map(|project| project.id(identity.id())),
+            ..announcement(&settings)
+        };
+        let directory = self.home.as_ref().map(Home::settings);
+        let directory = directory.as_deref().and_then(Path::parent);
+        let directory = directory.unwrap_or(Path::new(""));
+        let mut pictures = Vec::new();
+        announcement.about.picture = add_picture(&mut pictures, &settings.about, directory);
+        if let (Some(Membership::Leader(project)), Some(about)) =
+            (&mut membership, &settings.project)
+        {
+            project.about.picture = add_picture(&mut pictures, &about.about, directory);
+        }
         let list = HubList::open(&self.hub_list)?;
         let destinations = Destinations {
             chosen,
@@ -529,15 +553,8 @@ impl Node {
                 finder: Finder::new(network, self.allowed, list),
                 wanted: settings.publish_to,
             }),
+            pictures: pictures.into(),
             board: board.clone(),
-        };
-        let membership = settings.project.as_ref();
-        let membership =
-            membership.map(|project| project.membership(identity.id(), &settings.game));
-        let membership = membership.transpose()?;
-        let announcement = Announcement {
-            project: membership.as_ref().map(|project| project.id(identity.id())),
-            ..announcement(&settings)
         };
         let (told, told_by_game) = watch::channel(None);
         let reports = status::prefer(told_by_game, reports(&settings));
@@ -721,6 +738,21 @@ fn announcement(settings: &Settings) -> Announcement {
         about: settings.about.to_about(),
         project: None,
     }
+}
+
+/// Reads the picture for the Hubs and returns its hash for the record. The
+/// server goes online without a picture that cannot be used.
+fn add_picture(
+    pictures: &mut Vec<Picture>,
+    about: &AboutSettings,
+    directory: &Path,
+) -> Option<PictureHash> {
+    let picture = about.read_picture(directory);
+    let picture = picture.inspect_err(|error| eprintln!("no picture is shown: {error:#}"));
+    let picture = picture.ok().flatten()?;
+    let hash = picture.hash();
+    pictures.push(picture);
+    Some(hash)
 }
 
 /// How many other Hubs the Hub of an installed node reads.

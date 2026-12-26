@@ -73,9 +73,27 @@ With `--plain-http` there are no such limits, because the server in front hides 
 
 An identity can have 1000 records at a time. The database grows to about 1 GiB. After that, the Hub forgets the identities that it has known for the shortest time, with their records. A flood of new identities therefore cannot fill the disk or push out servers that were there before, but new servers may have to wait until it is over.
 
+The pictures below have a limit of their own, also about 1 GiB, and room is made in the same way.
+
+## Pictures
+
+Servers and projects can have a small picture for lists. Their records have only its hash. The node gives the file to its Hubs, and Hubs get missing files from their neighbours. Clients compare the file with the hash.
+
+A Hub is not a place for any file. It keeps a picture only while a valid record names it, takes at most 8 for one identity, and accepts only PNG and JPEG files of up to 96 KiB with up to 640 pixels on each side. It reads only the beginning of the file, so programs that draw it must treat it like anything else from a stranger.
+
+The operator decides what the own Hub shows, also while it runs:
+
+```sh
+crustline-hub pictures --database hub.db list
+crustline-hub pictures --database hub.db block <SHA-256 of the picture or ServerID>
+crustline-hub pictures --database hub.db allow <SHA-256 of the picture or ServerID>
+```
+
+`block` hides one picture, or all pictures of a server, at once. The file is deleted within a minute and not taken again. The server stays in the list. Other Hubs are not told, because each operator decides alone.
+
 ## Interface
 
-All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of signed updates.
+All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of pictures and signed updates.
 
 | Request | Purpose |
 |---|---|
@@ -87,6 +105,9 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `GET /crustline/v1/id/{id}` | Identity records of one subject |
 | `GET /crustline/v1/servers?game=&after=` | Servers with a valid announcement, and what is needed to verify them |
 | `GET /crustline/v1/projects?game=&after=` | Records of [projects](../crustline-node/README.md#several-servers-as-one-project), in the same form |
+| `POST /crustline/v1/pictures/wanted` | Which of up to 64 pictures, given by their hashes, the Hub lacks and would keep |
+| `POST /crustline/v1/pictures` | Give the Hub a picture, as a byte string |
+| `GET /crustline/v1/pictures/{hash}` | A picture, as the file itself |
 | `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |
 | `GET /crustline/v1/sync/log?since=&games=` | Changes after a position |
 | `GET /crustline/v1/sync/heads?after=&games=` | Headers of everything |

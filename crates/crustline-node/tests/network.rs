@@ -16,6 +16,7 @@ use crustline_client::hub::{Entry, HubClient};
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
 use crustline_core::phrase::Entropy;
+use crustline_core::picture::Picture;
 use crustline_core::project::Project;
 use crustline_core::record::Network;
 use crustline_hub::http::{Hub, router};
@@ -169,13 +170,14 @@ impl RunningNode {
         reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
-        Self::leading(identity, announcement, None, reports, hubs)
+        Self::leading(identity, announcement, None, Vec::new(), reports, hubs)
     }
 
     fn leading(
         mut identity: LocalIdentity,
         announcement: Announcement,
         project: Option<Project>,
+        pictures: Vec<Picture>,
         reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
@@ -192,6 +194,7 @@ impl RunningNode {
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
             let destinations = Destinations {
+                pictures: pictures.into(),
                 chosen: hubs,
                 search: None,
                 board: Arc::default(),
@@ -273,6 +276,39 @@ async fn a_server_is_found_through_two_hubs() {
 }
 
 #[tokio::test]
+async fn the_hubs_get_the_pictures_of_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+    let picture = Picture::new(png.to_vec()).unwrap();
+    // Nothing names this one, so no Hub wants it.
+    let other = Picture::new([png, &b"other"[..]].concat()).unwrap();
+    let mut announcement = announcement("one");
+    announcement.about.picture = Some(picture.hash());
+    let node = RunningNode::leading(
+        new_identity(&dir),
+        announcement,
+        None,
+        vec![other.clone(), picture.clone()],
+        status::fixed(Status::default()),
+        &[&a, &b],
+    );
+    for hub in [&a, &b] {
+        let wait = async {
+            while hub.client.picture(picture.hash()).await.unwrap() != Some(picture.clone()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait).await.unwrap();
+        assert_eq!(hub.client.picture(other.hash()).await.unwrap(), None);
+        let catalog = merge(NET, &[hub.servers().await], system_clock());
+        let named = catalog.servers[0].announcement.about.picture;
+        assert_eq!(named, Some(picture.hash()));
+    }
+    node.stop().await;
+}
+
+#[tokio::test]
 async fn a_project_has_only_servers_that_both_sides_name() {
     let hub = TestHub::start().await;
     let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
@@ -302,6 +338,7 @@ async fn a_project_has_only_servers_that_both_sides_name() {
             leader,
             claim("leader"),
             Some(project.clone()),
+            Vec::new(),
             reports,
             &[&hub],
         ),

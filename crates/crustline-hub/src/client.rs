@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use crustline_core::cbor::{self, Value};
+use crustline_core::picture::{Picture, PictureHash};
 use crustline_core::record::{Network, RecordHash, SubjectId};
 use crustline_net::hub::{HubAddress, HubConnector};
 
@@ -52,6 +53,11 @@ impl HttpPeer {
         let wires = wires.into_iter().map(Value::Bytes).collect();
         let body = cbor::encode(&Value::Array(wires));
         self.hub.post("records", body).await.map(drop)
+    }
+
+    /// `None` if the Hub does not have it, or gives something else.
+    pub async fn picture(&self, hash: PictureHash) -> Result<Option<Picture>> {
+        self.hub.picture(hash).await
     }
 
     async fn get<T>(

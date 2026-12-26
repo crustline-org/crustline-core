@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
+use crustline_core::picture::{Picture, PictureHash};
 use crustline_core::record::{MAX_WIRE_SIZE, SubjectId};
 use serde::Deserialize;
 
@@ -82,6 +83,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/id/{id}", get(identity))
         .route("/crustline/v1/servers", get(servers))
         .route("/crustline/v1/projects", get(projects))
+        .route("/crustline/v1/pictures", post(take_picture))
+        .route("/crustline/v1/pictures/wanted", post(wanted_pictures))
+        .route("/crustline/v1/pictures/{hash}", get(picture))
         .route("/crustline/v1/hubs", get(hubs))
         .route("/crustline/v1/sync/log", get(sync_log))
         .route("/crustline/v1/sync/heads", get(sync_heads))
@@ -161,10 +165,14 @@ fn read_batch(body: &[u8]) -> Option<Vec<Vec<u8>>> {
 }
 
 fn read_id(text: &str) -> Result<SubjectId, Failure> {
-    let mut id = [0; 32];
-    hex::decode_to_slice(text, &mut id)
+    read_32_bytes(text).map(SubjectId)
+}
+
+fn read_32_bytes(text: &str) -> Result<[u8; 32], Failure> {
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(text, &mut bytes)
         .map_err(|_| Failure::BadRequest("expected an identifier of 64 hexadecimal digits"))?;
-    Ok(SubjectId(id))
+    Ok(bytes)
 }
 
 async fn identity(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Result<Cbor, Failure> {
@@ -207,6 +215,8 @@ async fn records(
 }
 
 const BAD_PLACE: Failure = Failure::BadRequest("`after` is not a place in the list");
+
+const BAD_HASHES: Failure = Failure::BadRequest("expected a CBOR array of 1 to 64 hashes");
 
 /// The database cannot count further than this.
 fn row(number: u64) -> Option<u64> {
@@ -258,6 +268,57 @@ fn write_listed(entries: Vec<ListedServer>) -> Value {
             .map(|entry| vec![entry.inception, entry.delegation, entry.announcement])
             .collect(),
     )
+}
+
+/// Which of these pictures the Hub does not have but would keep. Asked before
+/// a picture is sent, because most of the time it is there already.
+async fn wanted_pictures(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
+    let hashes = wire::read_hashes(&body).ok_or(BAD_HASHES)?;
+    let wanted = hub
+        .with_store(move |store, now| {
+            let mut wanted = Vec::new();
+            for hash in hashes {
+                if store.wants_picture(PictureHash(hash.0), now)? {
+                    wanted.push(hash);
+                }
+            }
+            Ok(wanted)
+        })
+        .await?;
+    Ok(Cbor(wire::write_hashes(&wanted)))
+}
+
+async fn take_picture(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
+    let Ok(Value::Bytes(bytes)) = cbor::decode(&body) else {
+        return Err(Failure::BadRequest("expected a CBOR byte string"));
+    };
+    let Ok(picture) = Picture::new(bytes) else {
+        return Err(Failure::BadRequest("the file cannot be used as a picture"));
+    };
+    let reception = hub
+        .with_store(move |store, now| store.take_picture(&picture, now))
+        .await?;
+    Ok(Cbor(Value::text(reception.as_str())))
+}
+
+/// The file itself, so that a web page can show it, too.
+async fn picture(
+    State(hub): State<Arc<Hub>>,
+    Path(hash): Path<String>,
+) -> Result<Response, Failure> {
+    let hash = PictureHash(read_32_bytes(&hash)?);
+    let bytes = hub
+        .with_store(move |store, now| store.picture(hash, now))
+        .await?
+        .ok_or(Failure::NotFound)?;
+    let picture = Picture::new(bytes).map_err(anyhow::Error::from)?;
+    let headers = [
+        (header::CONTENT_TYPE, picture.format().media_type()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        // It never changes, but the operator may block it.
+        (header::CACHE_CONTROL, "public, max-age=86400"),
+    ];
+    Ok((headers, picture.into_bytes()).into_response())
 }
 
 async fn hubs(State(hub): State<Arc<Hub>>) -> Result<Cbor, Failure> {
@@ -332,9 +393,7 @@ async fn sync_heads(
 }
 
 async fn sync_fetch(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
-    let hashes = wire::read_hashes(&body).ok_or(Failure::BadRequest(
-        "expected a CBOR array of 1 to 64 hashes",
-    ))?;
+    let hashes = wire::read_hashes(&body).ok_or(BAD_HASHES)?;
     let answers = hub
         .with_store(move |store, now| store.fetch(&hashes, now))
         .await?;
