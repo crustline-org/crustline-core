@@ -17,6 +17,8 @@ pub struct Status {
     pub name: String,
     pub players: u64,
     pub max_players: u64,
+    /// Players who wait for a free place. Only the local API tells it.
+    pub queue: u64,
     pub compat: Option<Descriptor>,
     /// The game has told it over the local API.
     pub is_told: bool,
@@ -39,6 +41,7 @@ pub struct Told {
     pub name: Option<String>,
     pub players: u64,
     pub max_players: u64,
+    pub queue: u64,
     pub compat: Option<Descriptor>,
     pub at: Instant,
 }
@@ -61,6 +64,7 @@ pub fn prefer(mut told: watch::Receiver<Option<Told>>, mut other: Reports) -> Re
                     },
                     players: told.players,
                     max_players: told.max_players,
+                    queue: told.queue,
                     compat: told.compat.clone(),
                     is_told: true,
                     endpoints: Vec::new(),
@@ -118,6 +122,7 @@ mod tests {
             name: name.map(Into::into),
             players,
             max_players: 10,
+            queue: 0,
             compat: None,
             at: Instant::now(),
         })

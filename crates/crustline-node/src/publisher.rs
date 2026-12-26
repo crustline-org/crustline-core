@@ -211,6 +211,7 @@ fn sign(
                 name: status.name.clone(),
                 players: status.players,
                 max_players: status.max_players,
+                queue: status.queue,
                 compat: status.compat.clone(),
                 endpoints,
                 ..announcement.clone()

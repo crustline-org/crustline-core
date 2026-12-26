@@ -353,7 +353,13 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    if info.queue > 0 {
+        let _ = writeln!(text, "  queue    {}", info.queue);
+    }
     let about = &info.about;
+    if let Some(summary) = &about.summary {
+        let _ = writeln!(text, "  about    {}", printable(summary));
+    }
     if let Some(mode) = &about.mode {
         let _ = writeln!(text, "  mode     {}", printable(mode));
     }

@@ -90,7 +90,7 @@ pub trait Guide: Send + Sync + 'static {
 }
 
 /// A server in the list for the game. `name`, `players`, `max_players`,
-/// `languages`, `mode` and the text of a ban are the word of the server.
+/// `queue`, `languages`, `mode`, `summary` and the text of a ban are the word of the server.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Listed {
     pub server_id: String,
@@ -98,10 +98,14 @@ pub struct Listed {
     /// `None` if nobody lists the server at the moment.
     pub players: Option<u64>,
     pub max_players: Option<u64>,
+    /// Players who wait for a free place.
+    pub queue: Option<u64>,
     /// Codes such as `en`.
     pub languages: Vec<String>,
     /// How it is played, such as `Roleplay`.
     pub mode: Option<String>,
+    /// What awaits the player, in one line.
+    pub summary: Option<String>,
     /// Whether the game of the player fits: `yes`, `no` or `unknown`.
     pub fit: &'static str,
     /// Why the game does not fit.

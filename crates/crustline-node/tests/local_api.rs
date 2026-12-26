@@ -222,13 +222,18 @@ async fn the_game_tells_its_status() {
     assert_eq!(node.send(put(good)).await.0, StatusCode::OK);
     let told = node.told.borrow().clone().unwrap();
     assert_eq!(told.name.as_deref(), Some("Город"));
-    assert_eq!((told.players, told.max_players), (3, 50));
+    assert_eq!((told.players, told.max_players, told.queue), (3, 50, 0));
+    let full = json!({ "players": 50, "max_players": 50, "queue": 4 });
+    assert_eq!(node.send(put(full)).await.0, StatusCode::OK);
+    assert_eq!(node.told.borrow().as_ref().unwrap().queue, 4);
     for bad in [
         json!({ "players": 3 }),
         json!({ "players": -1, "max_players": 50 }),
         json!({ "name": "", "players": 3, "max_players": 50 }),
         json!({ "name": "a\u{1b}b", "players": 3, "max_players": 50 }),
         json!({ "players": 3, "max_players": 1_000_000 }),
+        json!({ "players": 3, "max_players": 50, "queue": -1 }),
+        json!({ "players": 3, "max_players": 50, "queue": 1_000_000 }),
     ] {
         let (status, answer) = node.send(put(bad.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");

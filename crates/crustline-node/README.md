@@ -47,6 +47,7 @@ publish_to = 5  # how many Hubs should show the server
 [about]
 languages = ["en", "de"]  # launchers show them as flags, the main one first
 mode = "Roleplay"         # how it is played, in up to 24 characters
+summary = "A town by the sea"  # what awaits the player, in one line of up to 45 characters
 
 [hub]
 enabled = false
@@ -61,7 +62,7 @@ listen = "127.0.0.1:7444"
 
 `[update]` says [when updates are installed](../../docs/installation.md#updates).
 
-Both fields under `[about]` are optional. On the command line they are `--language`, which can be repeated, and `--mode`. They are part of the announcement, so players see a change as soon as the node has restarted.
+All fields under `[about]` are optional. There can be up to eight languages. On the command line the fields are `--language`, which can be repeated, `--mode` and `--summary`. They are part of the announcement, so players see a change as soon as the node has restarted.
 
 `visibility` has no default, because an address that has been published stays known. A `private` server tells no Hub about itself, and a `protected` one [hides behind relays](#protected-server).
 

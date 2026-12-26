@@ -140,6 +140,7 @@ fn announce(server: &Server, ts: u64, name: &str) -> Record {
         endpoints: vec![endpoint],
         players: 1,
         max_players: 2,
+        queue: 0,
         compat: None,
         about: Default::default(),
     };

@@ -180,6 +180,9 @@ struct ManualOptions {
     /// How it is played, in a word or two, such as Roleplay.
     #[arg(long)]
     mode: Option<String>,
+    /// What awaits the player, in one line of up to 45 characters.
+    #[arg(long, value_name = "TEXT")]
+    summary: Option<String>,
     /// Where an SA-MP or open.mp server on this machine or network answers, such
     /// as 127.0.0.1:7777 (UDP). The node asks it for the name and the players.
     #[arg(long, value_name = "HOST:PORT")]
@@ -391,6 +394,7 @@ impl Node {
                 about: AboutSettings {
                     languages: options.languages,
                     mode: options.mode,
+                    summary: options.summary,
                     unknown: toml::Table::new(),
                 },
                 hub: HubSettings::default(),
@@ -699,6 +703,7 @@ fn announcement(settings: &Settings) -> Announcement {
         endpoints,
         players: 0,
         max_players: settings.max_players,
+        queue: 0,
         compat: None,
         about: settings.about.to_about(),
     }

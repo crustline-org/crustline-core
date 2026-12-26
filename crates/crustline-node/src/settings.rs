@@ -160,6 +160,9 @@ pub struct AboutSettings {
     /// How it is played, in a word or two.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// One short line that says what awaits the player.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// What this version does not know, see [`Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
@@ -174,6 +177,7 @@ impl AboutSettings {
         About {
             languages: self.languages.clone(),
             mode: self.mode.clone(),
+            summary: self.summary.clone(),
         }
     }
 
@@ -195,6 +199,11 @@ impl AboutSettings {
             length <= About::MAX_MODE,
             "the mode in [about] has {length} characters, but at most {} are allowed",
             About::MAX_MODE
+        );
+        ensure!(
+            self.summary.as_deref().is_none_or(About::is_summary),
+            "the summary in [about] must be one line of at most {} characters",
+            About::MAX_SUMMARY
         );
         Ok(())
     }
@@ -618,11 +627,15 @@ mod tests {
             let text = format!("{MINIMAL}\n[about]\n{about}");
             toml::from_str::<Settings>(&text).unwrap().check()
         };
-        assert!(check("languages = [\"en\", \"pl\"]\nmode = \"Гонки\"").is_ok());
+        assert!(
+            check("languages = [\"en\", \"pl\"]\nmode = \"Гонки\"\nsummary = \"Ночные заезды\"")
+                .is_ok()
+        );
         let long = format!("mode = \"{}\"", "x".repeat(25));
         for (mistake, expected) in [
             ("languages = [\"English\"]", "\"English\""),
             (long.as_str(), "25 characters"),
+            ("summary = \"two\\nlines\"", "one line"),
         ] {
             let error = check(mistake).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");

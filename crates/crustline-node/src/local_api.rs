@@ -248,6 +248,9 @@ struct NewStatus {
     name: Option<String>,
     players: u64,
     max_players: u64,
+    /// Players who wait for a free place.
+    #[serde(default)]
+    queue: u64,
     compat: Option<Descriptor>,
 }
 
@@ -263,7 +266,10 @@ async fn status(State(shared): Api, headers: HeaderMap, body: Body<NewStatus>) -
             "the name must be one line of at most {MAX_NAME} characters"
         )));
     }
-    if new.players > MAX_PLAYERS || new.max_players > MAX_PLAYERS {
+    if [new.players, new.max_players, new.queue]
+        .iter()
+        .any(|count| *count > MAX_PLAYERS)
+    {
         return Err(Failure::Malformed(format!(
             "at most {MAX_PLAYERS} players are possible"
         )));
@@ -276,6 +282,7 @@ async fn status(State(shared): Api, headers: HeaderMap, body: Body<NewStatus>) -
         name,
         players: new.players,
         max_players: new.max_players,
+        queue: new.queue,
         compat: new.compat,
         at: Instant::now(),
     }));

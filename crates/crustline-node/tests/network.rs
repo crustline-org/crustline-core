@@ -206,6 +206,7 @@ fn announcement(name: &str) -> Announcement {
         endpoints: Vec::new(),
         players: 0,
         max_players: 8,
+        queue: 0,
         compat: None,
         about: Default::default(),
     }

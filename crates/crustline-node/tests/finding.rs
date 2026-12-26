@@ -227,6 +227,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
             endpoints: Vec::new(),
             players: 0,
             max_players: 8,
+            queue: 0,
             compat: None,
             about: Default::default(),
         };

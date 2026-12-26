@@ -89,6 +89,7 @@ fn announcement(host: &str, port: u16) -> Announcement {
         ],
         players: 0,
         max_players: 10,
+        queue: 0,
         compat: None,
         about: Default::default(),
     }

@@ -240,6 +240,7 @@ async fn the_catalog_carries_the_identity_of_each_server() {
         endpoints: Vec::new(),
         players: 0,
         max_players: 8,
+        queue: 0,
         compat: None,
         about: Default::default(),
     }
