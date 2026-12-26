@@ -72,7 +72,7 @@ The crate [`crustline-device`](../crates/crustline-device) is the verifier's hal
 | The list of manufacturer roots a node trusts | Not built. The check takes the roots from its caller |
 | The client's half and the Windows service | Not built |
 | Use of the check in the node at sign-in, the owner's setting | Not built |
-| Bans by device | Not built |
+| Bans by device | The node's store keeps which computers a player came from and lets a ban reach them, for a limited time. Nothing fills it yet: sign-in does not report a device |
 | Ban records in a Hub | Not built |
 
 ## What was measured, and what was not

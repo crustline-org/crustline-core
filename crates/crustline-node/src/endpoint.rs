@@ -26,7 +26,7 @@ use crustline_net::tls::Certificate;
 use ed25519_dalek::SigningKey;
 use tokio::net::TcpListener;
 
-use crate::accounts::{Accounts, Ban, SignIn};
+use crate::accounts::{Accounts, Ban, DeviceRule, SignIn};
 use crate::events::{Event, Events};
 use crate::newest::Newest;
 use crate::tokens::{Redeemed, Tokens, Visitor};
@@ -283,7 +283,8 @@ impl Endpoint {
         now: u64,
     ) -> Result<bool> {
         let mut room = lock(&self.room);
-        let is_known = lock(&self.accounts).ban(player, reason, expires, now)?;
+        let is_known =
+            lock(&self.accounts).ban(player, reason, expires, Some(DeviceRule::default()), now)?;
         room.retain(|present| present != player);
         if is_known {
             let ban = Ban {
