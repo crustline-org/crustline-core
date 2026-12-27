@@ -67,8 +67,9 @@ pub struct Answers {
     /// Where to listen for players who sign in (TCP)
     #[arg(long, value_name = "ADDRESS")]
     pub listen: Option<SocketAddr>,
-    /// Let players who have signed in enter the game through the node (UDP 7446).
-    /// The game server needs no change, and its own port stays as it is
+    /// Let players who have signed in enter the game through the node, at
+    /// the port where they sign in, but over UDP. The game server needs no
+    /// change, and its own port stays as it is
     #[arg(long, conflicts_with = "relays")]
     pub door: bool,
     /// Whether regular releases are installed without you. By default they are,
