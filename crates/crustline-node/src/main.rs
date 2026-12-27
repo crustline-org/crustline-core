@@ -175,7 +175,7 @@ struct ManualOptions {
     )]
     relays: Vec<RelayAddress>,
     /// Let players who have signed in enter the game through the node. This is
-    /// where it listens for them, such as 0.0.0.0:7446 (UDP). The game server
+    /// where it listens for them, such as 0.0.0.0:7443 (UDP). The game server
     /// needs no change.
     #[arg(long, value_name = "ADDRESS", conflicts_with = "relays")]
     door: Option<SocketAddr>,
