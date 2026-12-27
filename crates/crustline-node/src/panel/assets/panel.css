@@ -1,4 +1,4 @@
-/* The colours and shapes come from the Crustline website. */
+/* The colours come from the server list of OpenTrack, which is always dark. */
 @font-face {
   font-family: Figtree;
   font-weight: 300 900;
@@ -14,63 +14,37 @@
 }
 
 :root {
-  --bg: #eceff4;
-  --bg-alt: #e1e6ee;
-  --surface: #f7f8fa;
-  --line: #cdd4df;
-  --line-strong: #9aa5b8;
-  --text: #142033;
-  --muted: #4b566a;
-  --accent: #2b568f;
-  --accent-hover: #1f4170;
-  --on-accent: #ffffff;
-  --highlight: #d5dfed;
-  --ok: #1a6b46;
-  --ok-bg: #d3e9dd;
-  --warn: #7a5000;
-  --warn-bg: #f6ebd2;
-  --bad: #a3322c;
-  --bad-hover: #842520;
-  --bad-bg: #f5dcda;
-  --on-bad: #ffffff;
-  --backdrop: rgb(20 32 51 / 45%);
+  --bg: #151515;
+  --bg-alt: #1b1b1b;
+  --surface: #1e1e1e;
+  --line: #353535;
+  --line-strong: #6a6a6a;
+  --text: #f5f2ec;
+  --muted: #b5b0a7;
+  --accent: #d09a57;
+  --accent-hover: #e3b67c;
+  --on-accent: #151515;
+  --highlight: #2c251c;
+  --ok: #8fd69b;
+  --ok-bg: #1a2a1d;
+  --warn: #e3b67c;
+  --warn-bg: #2c251c;
+  --bad: #f2a094;
+  --bad-hover: #f8bcb4;
+  --bad-bg: #3a1f1c;
+  --on-bad: #2a0d0e;
+  --backdrop: rgb(0 0 0 / 65%);
 
-  /* The solid blue is the same in both themes. */
-  --field: #2e5a94;
-  --field-hover: #244a7d;
-  --on-field: #ffffff;
+  --field: #d09a57;
+  --field-hover: #e3b67c;
+  --on-field: #151515;
 
   --font: Figtree, Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Consolas, Menlo, monospace;
 
   --radius: 10px;
 
-  color-scheme: light dark;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1e2634;
-    --bg-alt: #252e3e;
-    --surface: #2b3547;
-    --line: #3a465b;
-    --line-strong: #65738c;
-    --text: #ffffff;
-    --muted: #b9c2d1;
-    --accent: #9dbbe2;
-    --accent-hover: #c0d4ee;
-    --on-accent: #08142e;
-    --highlight: #2f4168;
-    --ok: #6fd6a0;
-    --ok-bg: #1c4636;
-    --warn: #f0c36b;
-    --warn-bg: #453a22;
-    --bad: #f2a09a;
-    --bad-hover: #f8bcb8;
-    --bad-bg: #4d2c33;
-    --on-bad: #2a0d0e;
-    --backdrop: rgb(24 31 44 / 65%);
-  }
+  color-scheme: dark;
 }
 
 *,
