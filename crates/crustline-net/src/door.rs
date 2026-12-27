@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn a_pass_is_read_as_written() {
         let pass = Pass {
-            port: 7446,
+            port: 7443,
             session: SESSION,
             key: KEY,
         };

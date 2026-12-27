@@ -115,11 +115,11 @@ A game server does not have to know Crustline to have players who sign in with i
 [door]
 ```
 
-Install the node beside the game server, add the table, and open UDP 7446 in the firewall. Nothing changes in the game server. Its own port stays as it is, so people can still enter the way they did before, and the door is a second way in. The node leaves it to you whether you close the first one.
+Install the node beside the game server, add the table, and open the port of the sign-in, 7443, for UDP as well as for TCP. Nothing changes in the game server. Its own port stays as it is, so people can still enter the way they did before, and the door is a second way in. The node leaves it to you whether you close the first one.
 
 | Setting | Default |
 |---|---|
-| `listen` | Port 7446 at the address of the sign-in (UDP) |
+| `listen` | The address and port of the sign-in, but UDP |
 | `public_port` | The port of `listen`. For a router that forwards another one |
 | `game` | `127.0.0.1` with the port of `address` |
 

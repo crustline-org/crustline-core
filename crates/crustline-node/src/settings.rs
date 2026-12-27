@@ -75,10 +75,9 @@ use tempfile::NamedTempFile;
 
 use crate::updates::UpdateSettings;
 
-/// The port for players who sign in.
+/// The port for players who sign in (TCP). Those who enter the game through the
+/// node use the same number (UDP).
 pub const SIGN_IN_PORT: u16 = 7443;
-/// The port for players who enter the game through the node (UDP).
-pub const DOOR_PORT: u16 = 7446;
 /// The port for the game server on the same machine.
 pub const LOCAL_API_PORT: u16 = 7444;
 /// The port of a Hub.
@@ -326,7 +325,8 @@ pub struct CertificateSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DoorSettings {
-    /// By default [`DOOR_PORT`] at the address where players sign in.
+    /// By default the address and port where players sign in, so that the owner
+    /// has one number to open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen: Option<SocketAddr>,
     /// If players reach the door through another port, for example at a router.
@@ -687,8 +687,7 @@ impl Settings {
     /// Where the door listens and where it leads, if there is one.
     pub fn door(&self) -> Option<(SocketAddr, HostPort)> {
         let door = self.door.as_ref()?;
-        let listen = door.listen;
-        let listen = listen.unwrap_or_else(|| (self.sign_in_listen().ip(), DOOR_PORT).into());
+        let listen = door.listen.unwrap_or_else(|| self.sign_in_listen());
         let default = || HostPort {
             host: Ipv4Addr::LOCALHOST.to_string(),
             port: self.address.port,
@@ -991,11 +990,19 @@ mod tests {
         };
         assert_eq!(read(""), None);
         let (listen, game) = read("[door]").unwrap();
-        assert_eq!(listen, "0.0.0.0:7446");
+        assert_eq!(listen, "0.0.0.0:7443");
         assert!(game.starts_with("127.0.0.1:"), "{game}");
         let door = "[door]\nlisten = \"[::]:9\"\npublic_port = 10\ngame = \"192.0.2.7:11\"";
         let expected = ("[::]:9".to_owned(), "192.0.2.7:11".to_owned());
         assert_eq!(read(door), Some(expected));
+    }
+
+    #[test]
+    fn a_door_has_the_port_of_the_sign_in() {
+        let text = format!("{MINIMAL}\nlisten = \"192.0.2.7:7453\"\n[door]");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let (listen, _) = settings.door().unwrap();
+        assert_eq!(listen, settings.sign_in_listen());
     }
 
     #[test]
