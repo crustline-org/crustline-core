@@ -388,6 +388,16 @@ impl Accounts {
         active_ban(&self.0, player, now)
     }
 
+    /// Everybody who is banned now, the earliest ban first.
+    pub fn all_active_bans(&self, now: u64) -> Result<Vec<Ban>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT * FROM bans WHERE lifted IS NULL AND (expires IS NULL OR expires > ?1)
+             ORDER BY id",
+        )?;
+        let bans = query.query_map([now], Ban::read)?;
+        Ok(bans.collect::<Result<_, _>>()?)
+    }
+
     /// Players with a key that begins with this text or a nickname that contains
     /// it, the latest visitor first.
     pub fn players(&self, text: &str, limit: usize, offset: usize) -> Result<Vec<Account>> {
