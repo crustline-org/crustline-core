@@ -32,6 +32,9 @@ pub enum Right {
     Auth,
     /// Hear of bans.
     Events,
+    /// See, make and lift bans, and see who is at the door. For an adapter that
+    /// keeps the bans of the game and those of the node the same.
+    Bans,
 }
 
 impl Right {
@@ -40,6 +43,7 @@ impl Right {
             Self::Status => "status",
             Self::Auth => "auth",
             Self::Events => "events",
+            Self::Bans => "bans",
         }
     }
 }

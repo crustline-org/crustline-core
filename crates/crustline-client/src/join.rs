@@ -9,8 +9,9 @@ use crustline_core::Code;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::cbor::Value;
 use crustline_core::compat::Descriptor;
-use crustline_core::join::{Attempt, Place, server_key};
+use crustline_core::join::{Attempt, GameCertificate, Place, server_key};
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::door::Pass;
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
@@ -18,6 +19,7 @@ use crustline_net::tls::{Connection, Refused, Unready};
 use tokio::net::ToSocketAddrs;
 
 use crate::device::{Chip, DeviceRequired, key_name};
+use crate::door::Door;
 
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,8 +27,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// take half a minute to make its keys.
 const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(150);
 const MAX_ANSWER: usize = 64 * 1024;
-/// For the list of Hubs, without which the player is signed in as well.
-const HUBS_TIMEOUT: Duration = Duration::from_secs(2);
+/// For each question after the sign-in, which is valid without an answer.
+const EXTRA_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most Hubs that are taken from one server.
 const MAX_HUBS: usize = 16;
 
@@ -54,6 +56,10 @@ pub struct Joined {
     pub identity: Vec<Vec<u8>>,
     /// Hubs that the server says it uses. Empty if it does not tell.
     pub hubs: Vec<HubAddress>,
+    /// By what the game recognizes the game server. Not every game needs it.
+    pub game_certificate: Option<GameCertificate>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// Whoever has it is taken for the player, so it goes only to the game.
@@ -156,7 +162,9 @@ async fn join_at(
         Ok(Refused(reason)) => Refusal(reason).into(),
         Err(error) => error,
     })?;
-    let hubs = tokio::time::timeout(HUBS_TIMEOUT, connection.hubs()).await;
+    // This connection has been proven to end at the server.
+    let certificate = tokio::time::timeout(EXTRA_TIMEOUT, connection.game_certificate()).await;
+    let hubs = tokio::time::timeout(EXTRA_TIMEOUT, connection.hubs()).await;
     Ok(Joined {
         player: key,
         is_new: accepted.is_new,
@@ -165,6 +173,8 @@ async fn join_at(
         present: accepted.present,
         identity: started.identity,
         hubs: hubs.ok().and_then(Result::ok).unwrap_or_default(),
+        door: accepted.door,
+        game_certificate: certificate.ok().and_then(Result::ok),
     })
 }
 
@@ -190,6 +200,8 @@ pub struct Accepted {
     /// Who is in the test room.
     pub present: Vec<[u8; 32]>,
     pub token: Option<Token>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// What the chip of the computer adds to a sign-in.
@@ -395,6 +407,8 @@ impl NodeConnection {
             }
         }
         let answer = self.post("finish", items).await?;
+        let pass = field(&answer, 4).and_then(Pass::from_value);
+        let door = pass.map(|pass| Door::new(self.0.peer().ip(), pass));
         let token = match fields(answer.clone()) {
             Ok([_, _, Value::Text(text), Value::Uint(expires)]) => Some(Token { text, expires }),
             _ => None,
@@ -407,6 +421,7 @@ impl NodeConnection {
             is_new,
             present,
             token,
+            door,
         })
     }
 
@@ -420,6 +435,14 @@ impl NodeConnection {
             _ => None,
         });
         Ok(hubs.take(MAX_HUBS).collect())
+    }
+
+    /// By what the game recognizes the game server. Ask only after
+    /// [`Self::begin`]: before, somebody else may answer.
+    pub async fn game_certificate(&mut self) -> Result<GameCertificate> {
+        let path = "/crustline/v1/game-certificate";
+        let answer = self.0.get(path, MAX_ANSWER).await?;
+        GameCertificate::from_value(answer).context(MALFORMED)
     }
 
     async fn post(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {

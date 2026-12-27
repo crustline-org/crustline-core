@@ -638,6 +638,7 @@ name = "crustline-net"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "crustline-core",
  "ed25519-dalek",
@@ -646,11 +647,13 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "quinn-udp",
  "rcgen",
  "reqwest",
  "rustix",
  "rustls",
  "sha2 0.11.3",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",

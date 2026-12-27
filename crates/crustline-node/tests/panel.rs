@@ -74,8 +74,11 @@ impl Node {
                 endpoints: Vec::new(),
                 players: 0,
                 max_players: 50,
+                queue: 0,
                 compat: None,
                 about: Default::default(),
+                project: None,
+                has_join_screen: false,
             },
             visibility: Visibility::Public,
             query: Some("127.0.0.1:7777".parse().unwrap()),
@@ -338,11 +341,10 @@ async fn the_page_can_load_only_its_own_files() {
     for path in [
         "/",
         "/panel.js",
+        "/languages.js",
         "/panel.css",
-        "/logo-light.png",
-        "/logo-dark.png",
-        "/fonts/figtree-latin.woff2",
-        "/fonts/inter-cyrillic.woff2",
+        "/logo.png",
+        "/fonts/manrope.ttf",
     ] {
         let answer = node.request(Method::GET, path).send().await.unwrap();
         assert_eq!(answer.status(), StatusCode::OK, "{path}");
@@ -386,8 +388,11 @@ async fn the_panel_refuses_to_listen_for_other_machines() {
             endpoints: Vec::new(),
             players: 0,
             max_players: 0,
+            queue: 0,
             compat: None,
             about: Default::default(),
+            project: None,
+            has_join_screen: false,
         },
         visibility: Visibility::Public,
         query: None,

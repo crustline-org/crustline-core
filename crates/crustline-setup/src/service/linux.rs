@@ -245,14 +245,16 @@ pub fn remove_program(directory: &Path) -> Result<()> {
 }
 
 /// Says what the owner still has to do so that players can connect.
-pub fn open_ports(ports: &[u16]) -> Result<Option<String>> {
-    let commands = |each: &dyn Fn(&u16) -> String| ports.iter().map(each).collect::<Vec<_>>();
+pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
+    let ports = tcp.iter().map(|port| format!("{port}/tcp"));
+    let ports: Vec<_> = ports.chain(udp.map(|port| format!("{port}/udp"))).collect();
+    let commands = |each: &dyn Fn(&String) -> String| ports.iter().map(each).collect::<Vec<_>>();
     if call("ufw", &["status"]).is_ok_and(|text| text.contains("Status: active")) {
-        let commands = commands(&|port| format!("sudo ufw allow {port}/tcp"));
+        let commands = commands(&|port| format!("sudo ufw allow {port}"));
         return Ok(Some(commands.join(" && ")));
     }
     if call("firewall-cmd", &["--state"]).is_ok() {
-        let options = commands(&|port| format!("--add-port={port}/tcp"));
+        let options = commands(&|port| format!("--add-port={port}"));
         return Ok(Some(format!(
             "sudo firewall-cmd --permanent {} && sudo firewall-cmd --reload",
             options.join(" ")

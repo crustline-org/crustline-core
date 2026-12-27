@@ -6,6 +6,8 @@
 //! - [`server`] serves HTTP over such connections.
 //! - [`hello`] proves who is at the other end of a connection to a Hub.
 //! - [`hub`] sends requests to a Hub that has proven its identity.
+//! - [`door`] seals the packets of a game on their way through the node.
+//! - [`datagrams`] sends and receives them.
 //! - [`loopback`] is for servers that only this machine can reach.
 //! - [`candidate`] decides which Hubs named by strangers may be tried.
 //! - [`failure`] keeps a failure that repeats from filling the log.
@@ -14,6 +16,8 @@
 //! - [`outgoing`] refuses addresses that a stranger must not choose.
 
 pub mod candidate;
+pub mod datagrams;
+pub mod door;
 pub mod failure;
 pub mod files;
 pub mod hello;

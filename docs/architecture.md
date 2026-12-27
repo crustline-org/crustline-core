@@ -102,8 +102,9 @@ Each record names its type, its subject, the time it was signed and the time it 
 |---|---|---|
 | `id.inception` | Creates an identity | No expiry |
 | `id.delegation` | Gives a working key limited rights | 400 days |
-| `server.profile` | Name, description, game, tags | 30 days |
+| `server.profile` | Name, description, game, tags, join screen | 30 days |
 | `server.announce` | Current endpoints, status and compatibility | 15 minutes |
+| `project.profile` | Name, description and servers of a project. Each of the servers has to confirm it in its announcement | 30 days |
 | `hub.announce` | A Hub's endpoints and capabilities | 24 hours |
 
 A signature proves who wrote a record. It does not prove that the content is honest or safe, so clients treat the content as untrusted input.

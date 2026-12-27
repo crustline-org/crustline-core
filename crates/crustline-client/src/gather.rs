@@ -15,9 +15,12 @@ use crate::hub::{Entry, HubClient};
 
 #[derive(Clone)]
 pub enum Question {
-    /// All servers, or the servers of one game.
+    /// All servers and projects, or those of one game.
     Servers(Option<String>),
+    /// One server, without its project.
     Server(SubjectId),
+    /// One server with how it looks while a player waits to come in.
+    Visit(SubjectId),
 }
 
 /// What one Hub has delivered.
@@ -67,11 +70,24 @@ pub async fn gather(hubs: Vec<HubClient>, question: &Question, patience: Duratio
 async fn ask(hub: HubClient, question: Question, answer: Arc<Mutex<Answer>>) {
     let deliver = |entries| change(&answer, |answer| answer.entries.extend(entries));
     let result = match question {
-        Question::Servers(game) => hub.servers(game.as_deref(), deliver).await,
+        Question::Servers(game) => servers_and_projects(&hub, game.as_deref(), deliver).await,
         Question::Server(id) => hub.server(id).await.map(|entry| deliver(vec![entry])),
+        Question::Visit(id) => {
+            let entry = hub.server_with_profile(id).await;
+            entry.map(|entry| deliver(vec![entry]))
+        }
     };
     let outcome = result.map_or_else(Outcome::Failed, |()| Outcome::Complete);
     change(&answer, |answer| answer.outcome = outcome);
+}
+
+async fn servers_and_projects(
+    hub: &HubClient,
+    game: Option<&str>,
+    deliver: impl Fn(Vec<Entry>),
+) -> Result<(), Error> {
+    hub.servers(game, &deliver).await?;
+    hub.projects(game, &deliver).await
 }
 
 fn has_servers(answer: &Arc<Mutex<Answer>>) -> bool {

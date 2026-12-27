@@ -8,7 +8,7 @@ use crustline_chip::keeper::{Caller, Keeper, Vault};
 use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint as Address, Kind, Purpose, Transport};
-use crustline_core::join::player_key;
+use crustline_core::join::{GameCertificate, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
@@ -108,6 +108,24 @@ async fn players_learn_which_hubs_the_server_uses() {
     node.endpoint.show_hubs(move || vec![source.clone()]);
     let joined = join_at(node.port, &node.target(), 1).await.unwrap();
     assert_eq!(joined.hubs, [hub]);
+}
+
+#[tokio::test]
+async fn players_get_the_certificate_of_the_game() {
+    let node = Node::start(1, NOW).await;
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.game_certificate, None);
+    let certificate = GameCertificate {
+        certificate: [&[0x30, 0x82][..], &[7; 1000]].concat(),
+        name: "my-server".into(),
+    };
+    let source = certificate.clone();
+    node.endpoint
+        .show_game_certificate(move || Some(source.clone()));
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.game_certificate, Some(certificate));
+    // The connection is good for the next question.
+    assert!(joined.token.is_some());
 }
 
 #[tokio::test]

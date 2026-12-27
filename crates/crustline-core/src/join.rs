@@ -123,6 +123,60 @@ impl Attempt {
     }
 }
 
+/// By what the game of the player recognizes the game server, if the game has an
+/// encrypted connection of its own. The node hands it out over the connection
+/// that it has proven to be its own, so nobody else can exchange it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameCertificate {
+    /// A certificate as in RFC 5280, in DER.
+    pub certificate: Vec<u8>,
+    /// The name in it. Nobody looks it up, so it can be any.
+    pub name: String,
+}
+
+impl GameCertificate {
+    pub const MAX_CERTIFICATE: usize = 16 * 1024;
+    /// The longest name of a host.
+    pub const MAX_NAME: usize = 253;
+
+    /// Whether the sizes and the signs are possible. The rest is up to the game.
+    pub fn is_plausible(&self) -> bool {
+        let is_sign = |c: u8| c.is_ascii_alphanumeric() || b".-_:".contains(&c);
+        // A sequence that is longer than 127 bytes, as every certificate is.
+        matches!(self.certificate[..], [0x30, 0x81 | 0x82, ..])
+            && self.certificate.len() <= Self::MAX_CERTIFICATE
+            && (1..=Self::MAX_NAME).contains(&self.name.len())
+            && self.name.bytes().all(is_sign)
+    }
+
+    pub fn to_value(&self) -> Value {
+        Value::fields([
+            (0, Value::Bytes(self.certificate.clone())),
+            (1, Value::text(&self.name)),
+        ])
+    }
+
+    /// Unknown fields are ignored.
+    pub fn from_value(value: Value) -> Option<Self> {
+        let Value::Map(fields) = value else {
+            return None;
+        };
+        let (mut certificate, mut name) = (None, None);
+        for (key, value) in fields {
+            match (key, value) {
+                (Value::Uint(0), Value::Bytes(bytes)) => certificate = Some(bytes),
+                (Value::Uint(1), Value::Text(text)) => name = Some(text),
+                _ => {}
+            }
+        }
+        let read = Self {
+            certificate: certificate?,
+            name: name?,
+        };
+        read.is_plausible().then_some(read)
+    }
+}
+
 /// Finds the key with which a server has to sign an attempt, from the identity
 /// records that it has `shown`. A dispute or a newer key among the records
 /// `known` before makes the records of the server invalid.
@@ -197,6 +251,31 @@ mod tests {
             assert!(!other.is_signed_by_node(&public, &node));
             assert!(!other.is_signed_by_player(&public, &player));
         }
+    }
+
+    #[test]
+    fn a_certificate_of_a_game_is_read_only_if_it_can_be_one() {
+        let good = GameCertificate {
+            certificate: vec![0x30, 0x82, 0, 0],
+            name: "my-server".into(),
+        };
+        assert_eq!(
+            GameCertificate::from_value(good.to_value()),
+            Some(good.clone())
+        );
+        let changes: [fn(&mut GameCertificate); 5] = [
+            |it| it.certificate = b"-----BEGIN".to_vec(),
+            |it| it.certificate.resize(16 * 1024 + 1, 0),
+            |it| it.name.clear(),
+            |it| it.name = "a".repeat(254),
+            |it| it.name = "a b".into(),
+        ];
+        for change in changes {
+            let mut bad = good.clone();
+            change(&mut bad);
+            assert_eq!(GameCertificate::from_value(bad.to_value()), None);
+        }
+        assert_eq!(GameCertificate::from_value(Value::Null), None);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use crustline_chip::keeper::{Keeper, Player as _};
 use crustline_client::catalog::Server;
+use crustline_client::door;
 use crustline_client::gather::Question;
 use crustline_client::hub_list::HubList;
 use crustline_client::hubs::{HubChoice, Hubs};
@@ -19,6 +20,7 @@ use crustline_client::profile::{Profile, SavedServer, Unprotected};
 use crustline_client::visit::{self, Visited};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
+use crustline_core::project::Project;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::AddressRange;
@@ -76,6 +78,11 @@ enum Command {
         /// What to be called in the game.
         #[arg(long)]
         nickname: Option<String>,
+        /// Open the way into the game through the node of the server, and keep
+        /// it open until this program is stopped. Prints the address for the
+        /// game. Works only if the server has such a door.
+        #[arg(long)]
+        door: bool,
     },
     /// Sign in to a server and start San Andreas Multiplayer there. The game
     /// gets a one-time token in place of the nickname, never the secret.
@@ -204,7 +211,7 @@ async fn main() -> Result<ExitCode> {
             network,
             hubs,
             server,
-        } => (network.id, hubs, Question::Server(server)),
+        } => (network.id, hubs, Question::Visit(server)),
         Command::CreatePlayer {
             player,
             network,
@@ -228,12 +235,24 @@ async fn main() -> Result<ExitCode> {
             restore_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Join { visit, nickname } => {
-            let (visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
+        Command::Join {
+            visit,
+            nickname,
+            door,
+        } => {
+            let (mut visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
             if let Some(token) = &visited.joined.token {
                 println!("  token for the game, valid once: {}", token.text);
             }
             hubs.remember(visited.joined.hubs).await;
+            if door {
+                let door = visited.joined.door.take();
+                let door = door.context("the server has no door for players")?;
+                let passage = door::open(door).await?;
+                println!("  address for the game: {}", passage.address());
+                passage.closed().await;
+                anyhow::bail!("the server has ended the visit");
+            }
             return Ok(ExitCode::SUCCESS);
         }
         Command::Launch {
@@ -294,7 +313,10 @@ async fn main() -> Result<ExitCode> {
     let mut hubs = hubs.open(network)?;
     let found = hubs.ask(&question).await?;
     for server in &found.catalog.servers {
-        println!("{}", describe(server, found.asked));
+        println!(
+            "{}",
+            describe(server, found.catalog.project_of(server), found.asked)
+        );
     }
     hubs.remember(Vec::new()).await;
     if found.catalog.servers.is_empty() {
@@ -394,7 +416,7 @@ fn short(player: &[u8; 32]) -> String {
     hex::encode(&player[..8])
 }
 
-fn describe(server: &Server, asked: usize) -> String {
+fn describe(server: &Server, project: Option<&Project>, asked: usize) -> String {
     let info = &server.announcement;
     let mut text = format!(
         "{}\n  id       {}\n  game     {}\n  players  {}/{}\n  hubs     {} of {asked}\n",
@@ -405,12 +427,28 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    if let Some(project) = project {
+        let _ = writeln!(text, "  project  {}", printable(&project.name));
+    }
+    if info.queue > 0 {
+        let _ = writeln!(text, "  queue    {}", info.queue);
+    }
     let about = &info.about;
+    if let Some(summary) = &about.summary {
+        let _ = writeln!(text, "  about    {}", printable(summary));
+    }
     if let Some(mode) = &about.mode {
         let _ = writeln!(text, "  mode     {}", printable(mode));
     }
     if !about.languages.is_empty() {
         let _ = writeln!(text, "  speaks   {}", about.languages.join(", "));
+    }
+    if let Some(picture) = &about.picture {
+        let _ = writeln!(text, "  picture  {}", hex::encode(picture.0));
+    }
+    if let Some(screen) = &server.join_screen {
+        let title = screen.title.as_deref().unwrap_or("without a title");
+        let _ = writeln!(text, "  screen   {}", printable(title));
     }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));

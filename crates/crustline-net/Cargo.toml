@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2"] }
 crustline-core = { path = "../crustline-core" }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
@@ -20,10 +21,13 @@ hex = "0.4.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http2"] }
 hyper-util = { version = "0.1", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
+quinn-udp = { version = "0.5.16", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "query", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 sha2 = "0.11.3"
+socket2 = "0.6"
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 
@@ -32,5 +36,4 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 tokio-util = { version = "0.7", features = ["io"] }
-tempfile = "3"
 tokio = { version = "1", features = ["io-util", "rt-multi-thread"] }

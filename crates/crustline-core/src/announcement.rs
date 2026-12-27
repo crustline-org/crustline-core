@@ -5,7 +5,9 @@
 
 use crate::cbor::Value;
 use crate::compat::Descriptor;
-use crate::record::Record;
+use crate::picture::PictureHash;
+use crate::project::read_id;
+use crate::record::{Record, SubjectId};
 
 pub const KIND: &str = "server.announce";
 /// How long an announcement is valid, in milliseconds.
@@ -21,9 +23,17 @@ pub struct Announcement {
     pub endpoints: Vec<Endpoint>,
     pub players: u64,
     pub max_players: u64,
+    /// Players who wait for a free place.
+    pub queue: u64,
     /// What the game of a player has to be like.
     pub compat: Option<Descriptor>,
     pub about: About,
+    /// The server that leads the project to which this one belongs. It is only
+    /// a claim: see [`crate::project`].
+    pub project: Option<SubjectId>,
+    /// Whether the server has a [`crate::profile::JoinScreen`]. An older record
+    /// of one does not count without this.
+    pub has_join_screen: bool,
 }
 
 /// What people see in a list to choose a server. Longer texts belong in
@@ -34,29 +44,43 @@ pub struct About {
     pub languages: Vec<String>,
     /// How it is played, in a word or two, such as `Roleplay`.
     pub mode: Option<String>,
+    /// One short line that says what awaits the player.
+    pub summary: Option<String>,
+    /// For the list, see [`crate::picture`].
+    pub picture: Option<PictureHash>,
 }
 
 impl About {
-    pub const MAX_LANGUAGES: usize = 4;
+    /// Older versions read only the first four.
+    pub const MAX_LANGUAGES: usize = 8;
     /// In characters.
     pub const MAX_MODE: usize = 24;
+    /// In characters.
+    pub const MAX_SUMMARY: usize = 45;
 
     /// Two or three small letters, as in ISO 639.
     pub fn is_language(text: &str) -> bool {
         matches!(text.len(), 2 | 3) && text.bytes().all(|c| c.is_ascii_lowercase())
     }
 
-    fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
+    /// Whether the text is one line that is not too long.
+    pub fn is_summary(text: &str) -> bool {
+        is_line(text, Self::MAX_SUMMARY)
+    }
+
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (Value, Value)> {
         let languages = self.languages.iter().map(Value::text);
         let languages = (!self.languages.is_empty()).then(|| Value::Array(languages.collect()));
         let mode = self.mode.as_ref().map(Value::text);
-        [(5, languages), (6, mode)]
+        let summary = self.summary.as_ref().map(Value::text);
+        let picture = self.picture.map(|hash| Value::Bytes(hash.0.into()));
+        [(5, languages), (6, mode), (7, summary), (10, picture)]
             .into_iter()
             .filter_map(|(key, value)| Some((Value::Uint(key), value?)))
     }
 
     /// What breaks a rule is left out, because the server can still be joined.
-    fn from_body(body: &Value) -> Self {
+    pub(crate) fn from_body(body: &Value) -> Self {
         let languages = match field(body, 5) {
             Some(Value::Array(items)) => items.as_slice(),
             _ => &[],
@@ -68,6 +92,8 @@ impl About {
         Self {
             languages: languages.take(Self::MAX_LANGUAGES).collect(),
             mode: text(body, 6).filter(|mode| mode.chars().count() <= Self::MAX_MODE),
+            summary: text(body, 7).filter(|summary| Self::is_summary(summary)),
+            picture: field(body, 10).and_then(read_hash).map(PictureHash),
         }
     }
 }
@@ -119,6 +145,20 @@ impl Announcement {
         let compat = self.compat.as_ref().map(Descriptor::to_value);
         fields.extend(compat.map(|compat| (Value::Uint(4), compat)));
         fields.extend(self.about.fields());
+        // Most servers have no queue, and the record is sent all the time.
+        if self.queue > 0 {
+            fields.push((Value::Uint(8), Value::Uint(self.queue)));
+        }
+        let project = self.project.map(|id| Value::Bytes(id.0.into()));
+        fields.extend(project.map(|id| (Value::Uint(9), id)));
+        if self.has_join_screen {
+            fields.push((Value::Uint(11), Value::Bool(true)));
+        }
+        // The keys of `About` lie on both sides of those above.
+        fields.sort_by_key(|(key, _)| match key {
+            Value::Uint(key) => *key,
+            _ => u64::MAX,
+        });
         Value::Map(fields)
     }
 
@@ -139,8 +179,11 @@ impl Announcement {
             },
             players: uint(body, 2)?,
             max_players: uint(body, 3)?,
+            queue: uint(body, 8).unwrap_or(0),
             compat: field(body, 4).map(Descriptor::from_value),
             about: About::from_body(body),
+            project: field(body, 9).and_then(read_id),
+            has_join_screen: field(body, 11) == Some(&Value::Bool(true)),
         })
     }
 }
@@ -203,6 +246,20 @@ pub(crate) fn field(map: &Value, key: u64) -> Option<&Value> {
     entry.map(|(_, value)| value)
 }
 
+/// Whether the text is one line of up to `limit` characters.
+pub(crate) fn is_line(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= limit
+        && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+pub(crate) fn read_hash(value: &Value) -> Option<[u8; 32]> {
+    match value {
+        Value::Bytes(hash) => hash.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn text(map: &Value, key: u64) -> Option<String> {
     match field(map, key)? {
         Value::Text(text) => Some(text.clone()),
@@ -222,7 +279,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
-    use crate::record::{Draft, Network, Signer, SubjectId};
+    use crate::record::{Draft, Network, Signer};
 
     fn announcement() -> Announcement {
         Announcement {
@@ -238,6 +295,7 @@ mod tests {
             }],
             players: 3,
             max_players: 16,
+            queue: 2,
             compat: Some(Descriptor {
                 engine: Some("engine".into()),
                 ..Descriptor::default()
@@ -245,7 +303,11 @@ mod tests {
             about: About {
                 languages: vec!["en".into(), "de".into()],
                 mode: Some("Roleplay".into()),
+                summary: Some("A town by the sea".into()),
+                picture: Some(PictureHash([5; 32])),
             },
+            project: Some(SubjectId([4; 32])),
+            has_join_screen: true,
         }
     }
 
@@ -289,16 +351,36 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_mode_or_language_does_not_hide_the_server() {
+    fn a_wrong_text_or_language_does_not_hide_the_server() {
         let mut wrong = announcement();
         wrong.about = About {
             languages: vec!["EN".into(), "../x".into(), "pl".into()],
             mode: Some("x".repeat(About::MAX_MODE + 1)),
+            summary: Some("two\nlines".into()),
+            picture: None,
         };
         let read = Announcement::from_record(&record(wrong.to_body(), &[])).unwrap();
         assert_eq!(read.name, wrong.name);
         assert_eq!(read.about.languages, ["pl"]);
         assert_eq!(read.about.mode, None);
+        assert_eq!(read.about.summary, None);
+    }
+
+    #[test]
+    fn a_summary_is_one_short_line() {
+        assert!(About::is_summary(&"я".repeat(About::MAX_SUMMARY)));
+        for wrong in ["", "  ", "a\nb", "a\u{2028}b", &"x".repeat(46)] {
+            assert!(!About::is_summary(wrong), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_queue_nothing_is_said_about_it() {
+        let mut free = announcement();
+        free.queue = 0;
+        let body = free.to_body();
+        assert_eq!(field(&body, 8), None);
+        assert_eq!(Announcement::from_record(&record(body, &[])), Some(free));
     }
 
     #[test]

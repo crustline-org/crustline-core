@@ -4,9 +4,11 @@
 //! - `replicate` serves changes to neighbours and takes in theirs.
 //! - `room` limits how much is stored.
 //! - `hubs` is the address book of other Hubs.
+//! - `pictures` keeps the pictures that records name.
 
 mod accept;
 mod hubs;
+mod pictures;
 mod replicate;
 mod room;
 mod run_file;
@@ -18,13 +20,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::identity::Identity;
+use crustline_core::project;
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::{Code, DELTA_MS};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 
 use accept::Admission;
 pub use accept::Outcome;
 pub use hubs::{KnownHub, MAX_SAMPLE};
+pub use pictures::{MAX_PICTURES, PictureDesk, Reception, StoredPicture};
 pub use replicate::{Header, HeadsPage, LogPage, MAX_FETCH, MAX_HEADERS, Position};
 pub use room::MAX_RECORDS;
 use run_file::{Run, RunFile};
@@ -34,6 +38,7 @@ const SCHEMA: &str = include_str!("schema.sql");
 const SCHEMA_VERSION: i64 = 4;
 /// Largest sum of record sizes in one page, in bytes.
 const PAGE_SIZE: usize = 16 * 1024;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOCK_SAVE_INTERVAL: u64 = 60_000;
 /// How long an inception is kept without any delegation, in milliseconds.
 const LONE_INCEPTION_LIFETIME: u64 = 3_600_000;
@@ -106,6 +111,7 @@ pub struct Store {
     t_max: u64,
     saved_t_max: u64,
     max_size: u64,
+    max_pictures: u64,
 }
 
 impl Store {
@@ -122,7 +128,9 @@ impl Store {
     }
 
     fn prepare(mut db: Connection, network: Network, run_file: Option<RunFile>) -> Result<Self> {
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        // For `INSERT OR REPLACE`, which otherwise skips the triggers.
+        db.pragma_update(None, "recursive_triggers", true)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let last_run = run_file.as_ref().map(RunFile::read).transpose()?.flatten();
@@ -142,6 +150,7 @@ impl Store {
         };
         tx.execute_batch(room::INDEXES)?;
         hubs::prepare(&tx)?;
+        pictures::prepare(&tx)?;
         let (stored, t_max, run_id, is_clean, recovering) = tx.query_row(
             "SELECT network, t_max, run_id, is_clean, recovering FROM meta",
             [],
@@ -179,6 +188,7 @@ impl Store {
             t_max,
             saved_t_max: t_max,
             max_size: room::MAX_SIZE,
+            max_pictures: pictures::MAX_SIZE,
         };
         // It is not known which neighbours an earlier recovery has reached.
         if !is_as_left || recovering {
@@ -190,10 +200,18 @@ impl Store {
         Ok(store)
     }
 
-    /// Uses another limit for the size of the database, in bytes.
+    /// Uses another limit for the size of the database without its pictures, in
+    /// bytes.
     #[must_use]
     pub fn max_size(mut self, bytes: u64) -> Self {
         self.max_size = bytes;
+        self
+    }
+
+    /// Uses another limit for the sum of all pictures, in bytes.
+    #[must_use]
+    pub fn max_pictures(mut self, bytes: u64) -> Self {
+        self.max_pictures = bytes;
         self
     }
 
@@ -349,6 +367,20 @@ impl Store {
             Some(_) => "game = ?3",
             None => "game IS NOT NULL AND ?3 IS NULL",
         };
+        self.listed(filter, params![after, now, game])
+    }
+
+    /// Valid records of projects, of all games or of one, in pages like those of
+    /// [`Self::servers`].
+    pub fn projects(&self, game: Option<&str>, after: u64, now: u64) -> Result<CatalogPage> {
+        self.listed(
+            "own.type = ?4 AND (?3 IS NULL OR own.tag = ?3)",
+            params![after, now, game.map(str::as_bytes), project::KIND],
+        )
+    }
+
+    /// `values` begin with the place to continue after and the time.
+    fn listed(&self, filter: &str, values: &[&dyn ToSql]) -> Result<CatalogPage> {
         let mut query = self.db.prepare_cached(&format!(
             "SELECT own.row, inception, delegations.wire, own.wire
              FROM records AS own
@@ -357,13 +389,13 @@ impl Store {
              WHERE own.row > ?1 AND valid_until >= ?2 AND {filter}
              ORDER BY own.row"
         ))?;
-        let mut rows = query.query(params![after, now, game])?;
+        let mut rows = query.query(values)?;
         let mut page = CatalogPage {
             servers: Vec::new(),
             next: None,
         };
         let mut size = 0;
-        let mut last = after;
+        let mut last = None;
         while let Some(row) = rows.next()? {
             let server = ListedServer {
                 inception: row.get(1)?,
@@ -372,10 +404,10 @@ impl Store {
             };
             size += server.inception.len() + server.delegation.len() + server.announcement.len();
             if size > PAGE_SIZE {
-                page.next = Some(last);
+                page.next = last;
                 break;
             }
-            last = row.get(0)?;
+            last = Some(row.get(0)?);
             page.servers.push(server);
         }
         Ok(page)
@@ -411,6 +443,7 @@ impl Store {
             let sql = format!("DELETE FROM {table} WHERE keep_until < ?1");
             tx.execute(&sql, [now])?;
         }
+        pictures::purge(&tx)?;
         tx.execute(
             "DELETE FROM identities WHERE first_seen < ?1
              AND NOT EXISTS (SELECT 1 FROM delegations WHERE subject = identities.id)",

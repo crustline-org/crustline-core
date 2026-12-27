@@ -8,10 +8,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 use super::Store;
 use super::accept::Refusal;
+use super::pictures::total_size;
 
 /// Most records of one identity.
 pub const MAX_RECORDS: usize = 1000;
-/// Largest database, in bytes. Room for hundreds of thousands of servers.
+/// Largest database without its pictures, in bytes. Room for hundreds of thousands of servers.
 pub(super) const MAX_SIZE: u64 = 1 << 30;
 
 /// For databases made before these limits.
@@ -33,11 +34,13 @@ pub(super) fn check_count(tx: &Transaction, subject: SubjectId) -> Result<Result
     })
 }
 
-/// The size of everything in the database, without space that is free again.
+/// The size of everything in the database except for pictures, which have a
+/// limit of their own, and without space that is free again.
 fn size(db: &Connection) -> Result<u64> {
     let read = |name| db.pragma_query_value(None, name, |row| row.get::<_, u64>(0));
     let pages = read("page_count")?.saturating_sub(read("freelist_count")?);
-    Ok(pages * read("page_size")?)
+    let bytes = pages * read("page_size")?;
+    Ok(bytes.saturating_sub(total_size(db)?))
 }
 
 /// Deletes an identity and everything that belongs to it.

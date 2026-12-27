@@ -20,7 +20,7 @@ This prints a token once. Give it to the game server and keep it out of public f
 
 | Command | What it does |
 |---|---|
-| `crustd adapter add NAME --allow auth,events` | Gives only some [rights](#requests). The default is all three |
+| `crustd adapter add NAME --allow auth,events` | Gives only some [rights](#requests). The default is `status,auth,events` |
 | `crustd adapter list` | Lists the adapters and their rights |
 | `crustd adapter remove NAME` | The token stops working within a second |
 
@@ -33,7 +33,7 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7444/local/v1/info
 ```
 
 ```json
-{"api": 1, "game": "org.example.game", "network": "0011223344556677", "server_id": "cb56…404b"}
+{"api": 2, "game": "org.example.game", "network": "0011223344556677", "server_id": "cb56…404b"}
 ```
 
 ## Let a player in
@@ -120,6 +120,31 @@ POST /local/v1/players/check
 
 If the node does not answer, wait a moment and try again. It restarts when the owner changes its settings, and open login tokens are void after that. Ignore types of events that you do not know.
 
+## Keep two lists of bans the same
+
+A game server with a way in of its own usually has its own list of bans, by its own key of the player. An adapter can keep the two lists the same, so that a ban counts at both ways in. It needs the right `bans`, which the owner has to name:
+
+```sh
+crustd adapter add my-bridge --allow bans
+```
+
+1. Find out who is who. For players who enter [through the door of the node](../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline), `GET /local/v1/door/players` says which address each of them has in the game at the moment:
+
+```json
+{"players": [{"player": "3f1c…a90e", "address": "127.68.233.162"}]}
+```
+
+2. Read `GET /local/v1/bans` regularly. It has everybody who is banned now.
+3. Copy a ban of the game with `POST /local/v1/bans/add`. It replaces an earlier ban of the player, ends their visit at the door, and is in the list when the answer comes:
+
+```json
+{"player": "3f1c…a90e", "reason": "Cheating", "expires": 1798830000000}
+```
+
+4. When the game lifts it, send `{"player": "3f1c…a90e"}` to `/local/v1/bans/lift`. The answer says in `lifted` whether there was a ban. This lifts any ban, also one that the owner has made in the panel.
+
+Remember which side has made each ban, or a lifted one comes back from the other list. Never copy a ban by address: the addresses at the door belong to the node, and somebody else can have the same one later.
+
 ## Tell the status
 
 ```http
@@ -128,7 +153,7 @@ PUT /local/v1/status
 {"name": "My server", "players": 12, "max_players": 50}
 ```
 
-`name` is optional. Repeat the request at least every 60 seconds, for example every 20, and after changes. If you stop, the node takes the game for stopped and withdraws the server from the catalogs, unless it can [ask the game](../crates/crustline-node/README.md#openmp-and-sa-mp) by itself.
+`name` is optional. If players wait for a free place, say how many in the optional field `queue`. Repeat the request at least every 60 seconds, for example every 20, and after changes. If you stop, the node takes the game for stopped and withdraws the server from the catalogs, unless it can [ask the game](../crates/crustline-node/README.md#openmp-and-sa-mp) by itself.
 
 The optional field `compat` says which games fit your server. The node publishes it, and the player's client compares it with the game before it starts. The guide for the library [explains the fields](sdk.md#say-which-games-fit). A mistake in it is refused with `malformed`, and a request without it removes it.
 
@@ -139,13 +164,19 @@ All paths begin with `/local/v1/`.
 | Request | Right | Body | Answer |
 |---|---|---|---|
 | `GET info` | any | | `api`, `server_id`, `network`, `game` |
-| `PUT status` | `status` | `name` (optional), `players`, `max_players`, `compat` (optional) | `{}` |
+| `PUT status` | `status` | `name` (optional), `players`, `max_players`, `queue` (optional), `compat` (optional) | `{}` |
 | `POST token/verify` | `auth` | `token` | `player`, `nickname`, `is_new` |
 | `POST auth/begin` | `auth` | `client_nonce`, `binding` | `server_nonce`, `expires`, `identity`, `signature` |
 | `POST auth/finish` | `auth` | `server_nonce`, `player`, `signature`, `nickname` (optional) | `player`, `nickname`, `is_new` |
 | `POST session/end` | `auth` | `player` | `{}` |
 | `POST players/check` | `auth` | `players`, at most 1000 | `banned` |
 | `GET events?after=&wait=` | `events` | | `cursor`, `reset`, `events` |
+| `GET door/players` | `bans` | | `players` |
+| `GET bans` | `bans` | | `bans` |
+| `POST bans/add` | `bans` | `player`, `reason` (optional, up to 200 characters), `expires` (optional) | `{}` |
+| `POST bans/lift` | `bans` | `player` | `lifted` |
+
+`api` in the answer to `info` is 2 or more if the node has the last four.
 
 Times are in Unix milliseconds. `expires` is `null` for a ban without an end. Ignore fields that you do not know: new ones can be added within `/local/v1`, and nothing is removed.
 
@@ -166,9 +197,10 @@ Times are in Unix milliseconds. `expires` is `null` for a ban without an end. Ig
 | 403 | `unproven` | `auth/finish`: the proof is wrong, too late, or was used already |
 | 403 | `banned` | The player is banned. `reason` and `expires` say more |
 | 403 | `forbidden` | The request came from a website, or for a host other than this machine |
+| 404 | `unknown_player` | `bans/add`: the player has never signed in here |
 | 404 | `unknown_method` | This version of `crustd` does not have this request |
 | 500 | `internal` | The node failed. Its log says why |
 
 ## What an adapter cannot do
 
-No request returns a key, signs a record, or bans anybody. An adapter with the right `auth` decides who enters its own game and nothing else, and one without it cannot let anybody in. What a player signs for a game is of no use at the node. Requests from a browser are refused, so a website cannot reach the API of a machine that shows it.
+No request returns a key or signs a record. Only an adapter with the right `bans` can ban, and the owner sees its bans in the panel and can lift them there. An adapter with the right `auth` decides who enters its own game and nothing else, and one without it cannot let anybody in. What a player signs for a game is of no use at the node. Requests from a browser are refused, so a website cannot reach the API of a machine that shows it.
