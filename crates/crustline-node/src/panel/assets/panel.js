@@ -368,7 +368,7 @@ async function playersPage(page) {
     ? empty(t('No player found'), t('No nickname contains {0}, and no key begins with it.', search))
     : empty(t('Nobody has signed in yet'), t('Players appear here after their first sign-in.'));
   return [
-    head(t('Players'), t('Everyone who has signed in to this server with Crustline.'), searchBox),
+    head(t('Players'), t('Everyone who has signed in to this server with OpenTrack.'), searchBox),
     list.items.length ? table(columns, list.items.map(playerRow)) : nobody,
     pages(page, list.has_more, (target) => show(target)),
   ];
@@ -456,7 +456,7 @@ function nodePage(overview) {
         { class: 'rows details' },
         detail(t('Version'), overview.version),
         detail(t('Running since'), time(overview.started)),
-        detail(t('Sign-in methods'), t('Crustline key')),
+        detail(t('Sign-in methods'), t('OpenTrack key')),
         detail(t('Panel access'), t('This machine only')),
       ),
     ),

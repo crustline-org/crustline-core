@@ -1,16 +1,8 @@
 /* The colours come from the server list of OpenTrack, which is always dark. */
 @font-face {
-  font-family: Figtree;
-  font-weight: 300 900;
-  src: url('/fonts/figtree-latin.woff2') format('woff2');
-}
-
-/* Figtree has no Cyrillic letters, and names of players can have them. */
-@font-face {
-  font-family: Inter;
-  font-weight: 100 900;
-  src: url('/fonts/inter-cyrillic.woff2') format('woff2');
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+  font-family: Manrope;
+  font-weight: 200 800;
+  src: url('/fonts/manrope.ttf') format('truetype');
 }
 
 :root {
@@ -39,7 +31,7 @@
   --field-hover: #e3b67c;
   --on-field: #151515;
 
-  --font: Figtree, Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font: Manrope, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', Consolas, Menlo, monospace;
 
   --radius: 10px;
@@ -151,7 +143,14 @@ ul {
 .brand {
   display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 10px;
   margin-right: 10px;
+  color: var(--text);
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-decoration: none;
 }
 
 .server-name {

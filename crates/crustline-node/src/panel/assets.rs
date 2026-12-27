@@ -24,11 +24,9 @@ assets! {
     "/panel.css" => "panel.css", "text/css; charset=utf-8";
     "/panel.js" => "panel.js", "text/javascript; charset=utf-8";
     "/languages.js" => "languages.js", "text/javascript; charset=utf-8";
-    "/logo-light.png" => "logo-light.png", "image/png";
-    "/logo-dark.png" => "logo-dark.png", "image/png";
+    "/logo.png" => "logo.png", "image/png";
     "/favicon.png" => "favicon.png", "image/png";
-    "/fonts/figtree-latin.woff2" => "fonts/figtree-latin.woff2", "font/woff2";
-    "/fonts/inter-cyrillic.woff2" => "fonts/inter-cyrillic.woff2", "font/woff2";
+    "/fonts/manrope.ttf" => "fonts/manrope.ttf", "font/ttf";
 }
 
 #[cfg(test)]
