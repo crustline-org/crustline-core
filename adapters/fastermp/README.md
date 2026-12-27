@@ -22,7 +22,7 @@ You need a [node](../../crates/crustline-node/README.md#settings-of-an-installed
    name = "sixm"
    ```
 
-   `address` is the address of the FasterMP server, by default with port 30120. Open UDP 7446 for the door. The certificate is for the program of the player: FasterMP accepts a server only by the SHA-256 of its certificate.
+   `address` is the address of the FasterMP server, by default with port 30120. Open the UDP port of the [door](../../crates/crustline-node/README.md#settings-of-an-installed-node). The certificate is for the program of the player: FasterMP accepts a server only by the SHA-256 of its certificate.
 3. Create a token for the resource:
 
    ```sh
