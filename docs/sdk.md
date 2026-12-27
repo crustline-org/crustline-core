@@ -2,7 +2,7 @@
 
 This guide is for developers of games and engines. With the Crustline library, your game server lets players in by an identity that no central service issues, hears of bans, and appears in the server list. The library has a C interface, so it works from C, C++ and everything that loads native libraries.
 
-If your game server cannot load one, use the [local API](local-api.md) directly: it is plain HTTP. For open.mp there is a [ready component](../adapters/open-mp/README.md).
+If your game server cannot load one, use the [local API](local-api.md) directly: it is plain HTTP. For open.mp there is a [ready component](../adapters/open-mp/README.md), for FasterMP a [ready script](../adapters/fastermp/README.md).
 
 > [!IMPORTANT]
 > There is no public release yet. Build the library from source, and expect details to change.

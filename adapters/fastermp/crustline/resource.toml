@@ -1,0 +1,3 @@
+description = "Crustline: one ban for both ways into this server"
+version = "0.1"
+server_scripts = ["server.luau"]

@@ -231,7 +231,7 @@ The game server, or an adapter inside it, exchanges the tokens of players and he
 crustd adapter add my-game
 ```
 
-The [documentation of the local API](../../docs/local-api.md) describes every request. For open.mp there is a [ready component](../../adapters/open-mp/README.md).
+The [documentation of the local API](../../docs/local-api.md) describes every request. For open.mp there is a [ready component](../../adapters/open-mp/README.md), for FasterMP a [ready script](../../adapters/fastermp/README.md).
 
 ## Owner panel
 
