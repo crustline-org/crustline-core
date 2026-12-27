@@ -39,9 +39,10 @@ def wait_for(what, condition):
     return time.monotonic() - start
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
+def free_port(address="127.0.0.1", kind=socket.SOCK_STREAM):
+    """A port that is free for TCP can be taken for UDP, so ask for the right kind."""
+    with socket.socket(type=kind) as probe:
+        probe.bind((address, 0))
         return probe.getsockname()[1]
 
 
