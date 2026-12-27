@@ -3,7 +3,7 @@
 A resource for servers of FasterMP, the multiplayer for GTA. Players can enter through [the door of a Crustline node](../../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline), and everybody else enters as before. A ban of a player who has shown who they are holds at both ways in.
 
 > [!WARNING]
-> This is an experiment without a release. It is checked with the official server of FasterMP build 199 (protocol 11) for Windows, under Wine, and with the `bot` of that server, which joins without a game. Nobody has tried it with the real game yet.
+> This is an experiment without a release. It is checked with the official server of FasterMP build 199 (protocol 11) for Windows, under Wine, and with the `bot` of that server, which joins without a game and runs no client scripts. Nobody has tried it with the real game yet.
 
 The program of the server is not changed. The resource is a script that asks the node on the same machine for bans and tells it how many people play.
 
@@ -45,7 +45,7 @@ The log then says `connected to the Crustline node`. If the node listens elsewhe
 Whoever has the token can ban players and use their sign-ins, so keep `server.toml` private.
 
 > [!WARNING]
-> **For FasterMP, players at the door are on this machine.** They get in without an invite code, also with `who = "friends"` or `"private"`. Whom the door lets in is up to the node.
+> **A public node shows a server that FasterMP hides.** `who = "friends"` or `"private"` keeps the server off the list of FasterMP, but is no lock: whoever has the address gets in. A node with `visibility = "public"` tells the Hubs this address. So do not set one up for a server that only invited people should find.
 
 ## Who is who
 
@@ -55,7 +55,15 @@ FasterMP and Crustline each have their own key for a player, and a script does n
 /crustline <code>
 ```
 
-The code comes with the sign-in, for example from `crustline join --door`. It is valid once within five minutes. A launcher can hand it over by itself with the event `crustline:code`. The server then remembers the pair of keys.
+The code comes with the sign-in, for example from `crustline join --door`. It is valid once within five minutes. The server then remembers the pair of keys.
+
+A launcher can do this for the player. Before the game joins, it writes `{"code": "<code>"}` into the file where FasterMP keeps the values of this resource for this server, and [`client.luau`](crustline/client.luau) sends it on:
+
+```text
+%LOCALAPPDATA%\larp\mods-data\sixm\resources\kept\<SHA-256 of the certificate>\crustline.store.json
+```
+
+It should give the game the address of the door as `localhost:<port>`, not as `127.0.0.1:<port>`. FasterMP takes the second for a server of the player's own and unlocks its commands for developers there, if the player has set `SIXM_DEV_CONSOLE`.
 
 ## Bans
 
@@ -71,7 +79,7 @@ The code comes with the sign-in, for example from `crustline join --door`. It is
 
 - **A player who has never used `/crustline` is banned only at the door** by a ban in the panel. For them, use `/ban` as well.
 - **A new identity is a new player**, as with every ban by key.
-- **Someone without a Crustline launcher types the code.** No launcher hands it over yet.
+- **Someone without a launcher that hands over the code types it.**
 - The list on the Hubs shows a new number of players after up to a minute.
 
 ## Check
