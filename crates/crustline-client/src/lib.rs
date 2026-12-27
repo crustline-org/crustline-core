@@ -5,6 +5,7 @@
 
 pub mod catalog;
 pub mod device;
+pub mod door;
 pub mod finder;
 pub mod gather;
 pub mod helper;

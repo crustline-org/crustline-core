@@ -12,6 +12,7 @@ The Crustline node runs beside your game server. It announces the server to seve
 | 64-bit Linux with systemd, 64-bit Windows, or Docker | The node runs as a service |
 | Administrator rights | To create the service. The node itself runs without them |
 | The public address of your game server | Players connect to it directly |
+| UDP port 7446 reachable from the internet, only with `--door` | Players enter a game server that does not know Crustline [through the node](../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline) |
 | TCP port 7443 reachable from the internet | Players sign in there. For a public server, the [panel](../crates/crustline-node/README.md#is-the-port-open) shows whether Hubs can reach it |
 | The RepoID from an independent source | To recognize a fake installer |
 | Pen and paper | For the recovery phrase |

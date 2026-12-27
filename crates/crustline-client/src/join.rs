@@ -11,6 +11,7 @@ use crustline_core::cbor::Value;
 use crustline_core::compat::Descriptor;
 use crustline_core::join::{Attempt, GameCertificate, Place, server_key};
 use crustline_core::record::{Network, SubjectId};
+use crustline_net::door::Pass;
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
@@ -18,6 +19,7 @@ use crustline_net::tls::{Connection, Refused, Unready};
 use tokio::net::ToSocketAddrs;
 
 use crate::device::{Chip, DeviceRequired, key_name};
+use crate::door::Door;
 
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,6 +58,8 @@ pub struct Joined {
     pub hubs: Vec<HubAddress>,
     /// By what the game recognizes the game server. Not every game needs it.
     pub game_certificate: Option<GameCertificate>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// Whoever has it is taken for the player, so it goes only to the game.
@@ -169,6 +173,7 @@ async fn join_at(
         present: accepted.present,
         identity: started.identity,
         hubs: hubs.ok().and_then(Result::ok).unwrap_or_default(),
+        door: accepted.door,
         game_certificate: certificate.ok().and_then(Result::ok),
     })
 }
@@ -195,6 +200,8 @@ pub struct Accepted {
     /// Who is in the test room.
     pub present: Vec<[u8; 32]>,
     pub token: Option<Token>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// What the chip of the computer adds to a sign-in.
@@ -400,6 +407,8 @@ impl NodeConnection {
             }
         }
         let answer = self.post("finish", items).await?;
+        let pass = field(&answer, 4).and_then(Pass::from_value);
+        let door = pass.map(|pass| Door::new(self.0.peer().ip(), pass));
         let token = match fields(answer.clone()) {
             Ok([_, _, Value::Text(text), Value::Uint(expires)]) => Some(Token { text, expires }),
             _ => None,
@@ -412,6 +421,7 @@ impl NodeConnection {
             is_new,
             present,
             token,
+            door,
         })
     }
 

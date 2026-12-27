@@ -4,7 +4,7 @@
 //!
 //! The message formats are provisional.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -19,6 +19,7 @@ use crustline_core::compat::Descriptor;
 use crustline_core::join::{Attempt, GameCertificate, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
 use crustline_device::{KeyRole, PublicArea, verify_login_signature};
+use crustline_net::door::Pass;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::random;
@@ -29,6 +30,7 @@ use tokio::net::TcpListener;
 
 use crate::accounts::{Accounts, Ban, DeviceRule, SignIn};
 use crate::device::{self, DeviceCheck};
+use crate::door::Door;
 use crate::events::{Event, Events};
 use crate::newest::Newest;
 use crate::tokens::{Redeemed, Tokens, Visitor};
@@ -76,6 +78,9 @@ pub struct Endpoint {
     room: Mutex<Room>,
     hubs: OnceLock<HubSource>,
     game_certificate: OnceLock<CertificateSource>,
+    /// Set if players enter the game through the node. Whoever runs the door
+    /// owns it, so that its port is free as soon as it has stopped.
+    door: OnceLock<Weak<Door>>,
     /// Set if only computers with a hardware chip may come in.
     devices: OnceLock<DeviceCheck>,
 }
@@ -101,6 +106,7 @@ impl Endpoint {
             room: Mutex::default(),
             hubs: OnceLock::new(),
             game_certificate: OnceLock::new(),
+            door: OnceLock::new(),
             devices: OnceLock::new(),
         }))
     }
@@ -118,6 +124,16 @@ impl Endpoint {
         source: impl Fn() -> Option<GameCertificate> + Send + Sync + 'static,
     ) {
         let _ = self.game_certificate.set(Box::new(source));
+    }
+
+    /// From now on, everybody who signs in may pass this door.
+    pub fn open_door(&self, door: &Arc<Door>) {
+        let _ = self.door.set(Arc::downgrade(door));
+    }
+
+    /// The door, if players enter the game through the node.
+    pub fn door(&self) -> Option<Arc<Door>> {
+        self.door.get().and_then(Weak::upgrade)
     }
 
     /// From now on, only computers that pass the device check come in. Cannot
@@ -330,16 +346,33 @@ impl Endpoint {
             Refused::Internal(error) => Failure::Internal(error),
         })?;
         let is_new = visitor.is_new;
+        let pass = self.door().and_then(|door| {
+            let pass = self.admit_to(&door, visitor.player, now);
+            // The player can still enter in another way.
+            pass.inspect_err(|error| eprintln!("the door stays closed to a player: {error:#}"))
+                .ok()
+        });
         // While the room is locked, so that a ban finds the token.
         let issued = lock(&self.tokens).issue(visitor, now);
         let (token, expires) = issued.map_err(Failure::Internal)?;
         let present = room.iter().map(|player| Value::Bytes(player.to_vec()));
-        Ok(Value::Map(vec![
+        let mut answer = vec![
             (Value::Uint(0), Value::Bool(is_new)),
             (Value::Uint(1), Value::Array(present.collect())),
             (Value::Uint(2), Value::text(&token)),
             (Value::Uint(3), Value::Uint(expires)),
-        ]))
+        ];
+        answer.extend(pass.map(|pass| (Value::Uint(4), pass.to_value())));
+        Ok(Value::Map(answer))
+    }
+
+    /// Call it while the room is locked, so that a ban finds the session.
+    fn admit_to(&self, door: &Door, player: [u8; 32], now: u64) -> Result<Pass> {
+        let (admission, ended) = door.admit(player)?;
+        let mut accounts = lock(&self.accounts);
+        accounts.end_sessions(&ended)?;
+        accounts.admit(&admission, now)?;
+        Ok(door.pass(&admission))
     }
 
     /// Reads or changes the accounts. Waits for the disk.
@@ -405,6 +438,10 @@ impl Endpoint {
             // In this order, so that the game hears of the ban after it has let
             // in a player whose token was just in time.
             lock(&self.tokens).ban(&ban);
+            if let Some(door) = self.door() {
+                let ended = door.show_out(player);
+                lock(&self.accounts).end_sessions(&ended)?;
+            }
             self.events.add(Event::Ban((&ban).into()));
         }
         Ok(is_known)

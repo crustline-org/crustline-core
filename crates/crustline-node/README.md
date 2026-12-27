@@ -107,6 +107,35 @@ name = "my-server"  # the name in the certificate
 
 Give only the certificate, never its private key. The node reads the file again for each player, so a new certificate needs no restart.
 
+### A door to a game server without Crustline
+
+A game server does not have to know Crustline to have players who sign in with it. With this table, they enter the game through the node:
+
+```toml
+[door]
+```
+
+Install the node beside the game server, add the table, and open UDP 7446 in the firewall. Nothing changes in the game server. Its own port stays as it is, so people can still enter the way they did before, and the door is a second way in. The node leaves it to you whether you close the first one.
+
+| Setting | Default |
+|---|---|
+| `listen` | Port 7446 at the address of the sign-in (UDP) |
+| `public_port` | The port of `listen`. For a router that forwards another one |
+| `game` | `127.0.0.1` with the port of `address` |
+
+- **Only after a sign-in.** The program of the player gets a key with the sign-in, and every packet is encrypted and signed with it. Somebody who listens on the way cannot use the visit, and neither can a neighbour with the same address.
+- **Bans work at once.** The node ends the visit of a banned player immediately, without the help of the game. The game server then loses the connection and removes the player after its own timeout. The ban does not close the game server's own port.
+- **Restarts do not matter.** The game does not notice when the node starts again, for example after an update. Visits end after five minutes without a sign of the player.
+- **Players look different to the game.** Each has an own address from `127.64.0.0/10` there, the same one at each visit in nearly every case. So limits and bans by address concern one player and not all of them. If `game` is not an address that starts with `127.`, or on macOS, all players have the address of this machine.
+- **Packets become 31 bytes longer** on their way through the internet, and are never split. Games that send packets of more than about 1440 bytes do not work.
+
+> [!WARNING]
+> **Some game servers trust connections from their own machine**, for example with a remote console, test commands or a check that they skip. Players at the door look like that. Turn such rights off, or do not use the door. The password of a remote console has to be as good as if its port were open to everybody.
+
+In Docker, the container needs `--network host` to reach the game on the same machine. A [protected server](#protected-server) cannot have a door yet, because relays do not lead to it.
+
+The program of the player calls [`crustline_client::door::open`](../crustline-client/src/door.rs) and gives the game the address that it returns. To try it by hand, use `crustline join --door`.
+
 ### Several servers as one project
 
 An owner with several servers can show them as one project. One server leads it, and its settings have the name of the project and the ServerIDs of the others:
