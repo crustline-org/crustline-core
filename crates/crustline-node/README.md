@@ -211,9 +211,31 @@ encoding = "windows-1251"  # only for a name that is not UTF-8
 - The query address has to be IPv4, like the protocol itself.
 - The number of players is the word of the server. open.mp does not count its NPCs.
 
+[ReVIvedMP](#revivedmp) answers with a protocol of its own, which the node tries if the first question stays without an answer.
+
 Tried with a server of open.mp 1.6.7 and players that a test component added. Not tried yet: players with a real game client, and a server of the original SA-MP.
 
 Without a query, the node announces the name that the owner gives and no players.
+
+## ReVIvedMP
+
+A server of ReVIvedMP needs a [door](#a-door-to-a-game-server-without-crustline) for players of Crustline, and the query for its name and players. Nothing changes in the game server. In `config/crustd.toml` of an installed node:
+
+```toml
+game = "mp.revive"
+address = "192.0.2.7:7777"
+
+[query]
+address = "127.0.0.1:7777"
+
+[door]
+```
+
+A ban at the node closes the door at once, and the game removes the player about ten seconds later. **It does not hold at the port of the game itself**: scripts of ReVIvedMP learn no address of a player and cannot ask the node, and without an account a player there is only a name. For bans that hold everywhere, close that port with `bind = "127.0.0.1"` in `revived-server.toml`. Then only players of Crustline can enter.
+
+With `require_account = true` the server accepts only players whom the launcher of ReVIvedMP has signed in.
+
+Tried with the server 0.1.463 for Linux and its test client, not yet with the real game.
 
 ## Sign-in
 

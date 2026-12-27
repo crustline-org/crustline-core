@@ -1,7 +1,10 @@
 //! Asks a game server for its status over the SA-MP query protocol, which
-//! open.mp servers also answer. Nothing has to be installed in the game.
+//! open.mp servers also answer, or over that of ReVIvedMP. Nothing has to be
+//! installed in the game.
 //!
-//! The protocol is described at <https://open.mp/docs/tutorials/QueryMechanism>.
+//! The first is described at <https://open.mp/docs/tutorials/QueryMechanism>. The
+//! second is written down here from what a server answers, not from its source,
+//! which has the GPL.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
@@ -16,6 +19,11 @@ use crate::status::Status;
 
 /// The four letters, the address, the port and the kind of the question.
 const HEADER: usize = 11;
+/// To a server of ReVIvedMP: four letters and a number that comes back. The number
+/// does not matter, because each question has a socket of its own.
+const REVIVED_QUESTION: &[u8; 8] = b"RVQ1\0\0\0\x01";
+/// How its answer begins, before the same number.
+const REVIVED_ANSWER: &[u8; 8] = b"RVI1\0\0\0\x01";
 /// Larger than any answer about the server.
 const MAX_ANSWER: usize = 2048;
 /// Longest name in characters. The game itself allows fewer.
@@ -96,7 +104,12 @@ impl Query {
     pub async fn ask(&self) -> Result<Status> {
         let answer = timeout(self.timing.timeout, self.exchange());
         let answer = answer.await.context("no answer")??;
-        let mut status = parse(&answer, self.encoding).context("the answer is malformed")?;
+        let status = if answer.starts_with(REVIVED_ANSWER) {
+            parse_revived(&answer)
+        } else {
+            parse(&answer, self.encoding)
+        };
+        let mut status = status.context("the answer is malformed")?;
         if let Some(name) = &self.name {
             status.name.clone_from(name);
         }
@@ -117,9 +130,21 @@ impl Query {
         let question = question(address);
         socket.send(&question).await?;
         let mut answer = vec![0; MAX_ANSWER];
+        let mut is_other_asked = false;
+        // Only a game that is silent so far hears the other question.
+        let other = tokio::time::sleep(self.timing.timeout / 2);
+        tokio::pin!(other);
         loop {
-            let length = socket.recv(&mut answer).await?;
-            if answer[..length].starts_with(&question) {
+            let length = tokio::select! {
+                length = socket.recv(&mut answer) => length?,
+                () = &mut other, if !is_other_asked => {
+                    is_other_asked = true;
+                    socket.send(REVIVED_QUESTION).await?;
+                    continue;
+                }
+            };
+            let answered = &answer[..length];
+            if answered.starts_with(&question) || answered.starts_with(REVIVED_ANSWER) {
                 answer.truncate(length);
                 return Ok(answer);
             }
@@ -145,6 +170,30 @@ fn parse(answer: &[u8], encoding: &'static Encoding) -> Option<Status> {
         name: decode(name, encoding),
         players: u16::from_le_bytes(*players).into(),
         max_players: u16::from_le_bytes(*max_players).into(),
+        ..Status::default()
+    })
+}
+
+/// Name, description and tags, each text with its length in one byte before it,
+/// then the players and the slots in one byte each. More follows.
+fn parse_revived(answer: &[u8]) -> Option<Status> {
+    fn text(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (length, rest) = rest.split_first()?;
+        rest.split_at_checked((*length).into())
+    }
+    let rest = answer.get(REVIVED_ANSWER.len()..)?;
+    let (name, rest) = text(rest)?;
+    let (_description, rest) = text(rest)?;
+    let (tags, mut rest) = rest.split_first()?;
+    for _ in 0..*tags {
+        rest = text(rest)?.1;
+    }
+    let (players, rest) = rest.split_first()?;
+    let (max_players, _) = rest.split_first()?;
+    Some(Status {
+        name: decode(name, encoding_rs::UTF_8),
+        players: (*players).into(),
+        max_players: (*max_players).into(),
         ..Status::default()
     })
 }
@@ -187,6 +236,45 @@ mod tests {
         for length in 0..end_of_name {
             assert_eq!(parse(&ANSWER[..length], WINDOWS_1252), None);
         }
+    }
+
+    /// From a server of ReVIvedMP 0.1.463 with two tags and two players.
+    const REVIVED: &[u8] = b"RVI1\0\0\0\x01\x0bTest server\x02D1\x02\x02rp\x02de\x02\x10\x02\0\0\0";
+
+    #[test]
+    fn an_answer_of_revived_is_read() {
+        let status = parse_revived(REVIVED).unwrap();
+        assert_eq!(status.name, "Test server");
+        assert_eq!((status.players, status.max_players), (2, 16));
+        for length in 0..REVIVED.len() - 4 {
+            assert_eq!(parse_revived(&REVIVED[..length]), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_game_that_is_silent_hears_the_other_question() -> Result<()> {
+        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let query = Query {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port: game.local_addr()?.port(),
+            name: None,
+            encoding: WINDOWS_1252,
+            timing: Timing::default(),
+        };
+        let answers = async {
+            let mut question = [0; 100];
+            loop {
+                let (length, from) = game.recv_from(&mut question).await?;
+                if question[..length] == REVIVED_QUESTION[..] {
+                    game.send_to(REVIVED, from).await?;
+                    return anyhow::Ok(());
+                }
+            }
+        };
+        let (status, answered) = tokio::join!(query.ask(), answers);
+        answered?;
+        assert_eq!(status?.players, 2);
+        Ok(())
     }
 
     #[test]
