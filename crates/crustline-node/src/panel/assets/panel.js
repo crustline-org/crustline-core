@@ -211,6 +211,36 @@ function serverState(overview) {
   return ['problem', t('Not listed')];
 }
 
+/** What keeps players out is said first and loudly, with the way to the settings. */
+function alertCard(check) {
+  return h(
+    'div',
+    { class: 'card alert', role: 'alert' },
+    h('div', {}, h('strong', {}, t(check.title)), h('p', {}, fromNode(check.text))),
+    h('a', { class: 'btn btn-primary', href: '#/settings' }, t('Open settings')),
+  );
+}
+
+/** How the server looks in the lists of players. */
+function listingCard(overview) {
+  const game = overview.addresses.find((address) => address.purpose === 'game');
+  const visibility = { public: t('Public.'), protected: t('Protected.'), private: t('Private.') };
+  return h(
+    'section',
+    { class: 'card block' },
+    h('h2', {}, t('Your server in the list')),
+    h(
+      'dl',
+      { class: 'rows details' },
+      detail(t('Name'), h('span', { class: 'wrap-anywhere' }, overview.name || t('Unnamed server'))),
+      detail(t('Game'), h('span', { class: 'mono wrap-anywhere' }, overview.game)),
+      game && detail(t('Game address'), h('span', { class: 'mono wrap-anywhere' }, `${game.host}:${game.port}`)),
+      detail(t('Visibility'), visibility[overview.visibility]),
+    ),
+    h('a', { class: 'btn btn-ghost btn-small', href: '#/settings' }, t('Change')),
+  );
+}
+
 function overviewPage(overview) {
   const listed = overview.hubs.filter((hub) => hub.state === 'listed').length;
   const ofTotal = (value, total) => [
@@ -218,12 +248,19 @@ function overviewPage(overview) {
     h('span', { class: 'of' }, ` / ${number.format(total)}`),
   ];
   const online = overview.players == null ? t('Unknown') : number.format(overview.players);
-  const stat = (name, ...value) => h('div', {}, h('dt', {}, name), h('dd', {}, value));
+  const stat = (name, ...value) => h('div', { class: 'card' }, h('dt', {}, name), h('dd', {}, value));
+  const checks = sortedChecks(overview.checks);
+  const [level, state] = serverState(overview);
   return [
-    head(t('Overview'), t('The node has been running for {0}.', duration(overview.now - overview.started))),
+    head(
+      overview.name || t('Unnamed server'),
+      t('The node has been running for {0}.', duration(overview.now - overview.started)),
+      h('span', { class: `pill big ${level}`, role: 'status' }, state),
+    ),
+    checks[0]?.level === 'problem' ? alertCard(checks[0]) : null,
     h(
       'dl',
-      { class: 'card stats' },
+      { class: 'stats' },
       stat(
         t('Players online'),
         overview.players != null && overview.max_players
@@ -240,17 +277,23 @@ function overviewPage(overview) {
       h(
         'section',
         { class: 'card block' },
-        h('h2', {}, t('Hubs')),
-        overview.hubs.length
-          ? h('ul', { class: 'rows' }, overview.hubs.map((hub) => hubRow(hub, overview.now)))
-          : h('p', { class: 'muted' }, t('The node publishes to no Hub.')),
-      ),
-      h(
-        'section',
-        { class: 'card block' },
         h('h2', {}, t('Checks')),
-        h('ul', { class: 'rows' }, sortedChecks(overview.checks).map(checkRow)),
+        h('ul', { class: 'rows' }, checks.map(checkRow)),
+        h(
+          'button',
+          { class: 'btn btn-ghost btn-small', type: 'button', onclick: () => show() },
+          t('Check again'),
+        ),
       ),
+      listingCard(overview),
+    ),
+    h(
+      'section',
+      { class: 'card block stack' },
+      h('h2', {}, t('Hubs')),
+      overview.hubs.length
+        ? h('ul', { class: 'rows' }, overview.hubs.map((hub) => hubRow(hub, overview.now)))
+        : h('p', { class: 'muted' }, t('The node publishes to no Hub.')),
     ),
   ];
 }
