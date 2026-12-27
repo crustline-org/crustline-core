@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use crustline_core::hub_announcement::HubAnnouncement;
-use rusqlite::{Connection, params};
+use crustline_core::project;
+use rusqlite::Connection;
 
 /// Types whose tag names the game.
-const TYPES_WITH_GAME: [&str; 2] = ["server.announce", "server.profile"];
+const TYPES_WITH_GAME: [&str; 3] = ["server.announce", "server.profile", project::KIND];
 
 /// The games whose records a Hub stores. Records without a game and identity
 /// records are always stored: a Hub that ignored the replacement of a key
@@ -76,14 +77,13 @@ impl Scope {
         if self.0.is_empty() {
             return Ok(());
         }
-        let [first, second] = TYPES_WITH_GAME;
         // `versions` stays, so that no older version can return later.
         for table in ["records", "equivocations", "changes"] {
             let sql = format!(
                 "DELETE FROM {table}
-                 WHERE type IN (?1, ?2) AND tag NOT IN (SELECT game FROM scope)"
+                 WHERE type IN (?1, ?2, ?3) AND tag NOT IN (SELECT game FROM scope)"
             );
-            db.execute(&sql, params![first, second])?;
+            db.execute(&sql, TYPES_WITH_GAME)?;
         }
         Ok(())
     }

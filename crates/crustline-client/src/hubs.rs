@@ -98,7 +98,7 @@ impl Hubs {
             let address = self.asked[*hub].address();
             self.note(&format!("{address}: refused an announcement: {code}"));
         }
-        if let Question::Server(id) = question {
+        if let Question::Server(id) | Question::Visit(id) = question {
             // A Hub may answer with other servers than the one asked for.
             catalog.servers.retain(|server| server.id == *id);
         }
@@ -113,7 +113,7 @@ impl Hubs {
     async fn find(&mut self, question: &Question, wanted: usize) -> Result<()> {
         let game = match question {
             Question::Servers(game) => game.as_deref(),
-            Question::Server(_) => None,
+            Question::Server(_) | Question::Visit(_) => None,
         };
         let search = Search {
             present: &self.asked,

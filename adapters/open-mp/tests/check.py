@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -82,7 +83,7 @@ class Game(Machine):
             shutil.unpack_archive(download(source, downloads), base)
         super().__init__(base / "Server", base, "game")
         self.directory = base / "Server"
-        self.port = free_port()
+        self.port = free_port("0.0.0.0", socket.SOCK_DGRAM)
         shutil.copy(component, self.directory / "components" / component.name)
         compiler = next(base.glob("pawnc-*"))
         includes = (self.directory / "qawno" / "include", HERE.parent)

@@ -439,13 +439,16 @@ impl Installation {
         if settings.hub.enabled {
             ports.push(settings.hub.listen.port());
         }
-        let list: Vec<_> = ports.iter().map(|port| format!("TCP {port}")).collect();
+        let door = settings.door().map(|(listen, _)| listen.port());
+        let list = ports.iter().map(|port| format!("TCP {port}"));
+        let list = list.chain(door.map(|port| format!("UDP {port}")));
+        let list: Vec<_> = list.collect();
         println!(
             "Players and Hubs need to reach {} here.",
             list.join(" and ")
         );
         if self.fixed.is_none()
-            && let Some(command) = service::open_ports(&ports)?
+            && let Some(command) = service::open_ports(&ports, door)?
         {
             println!("The firewall is on. Open it with: {command}");
         }

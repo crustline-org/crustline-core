@@ -14,8 +14,8 @@ use crustline_net::outgoing::is_public;
 use crustline_net::{random, system_clock};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    AboutSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO, PanelSettings,
-    QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
+    AboutSettings, DoorSettings, HostPort, HubSettings, LocalApiSettings, PUBLISH_TO,
+    PanelSettings, QuerySettings, Settings, Visibility, parse_encoding, sign_in_listen,
 };
 use crustline_node::updates::{Mode, UpdateSettings, Window, WithPlayers};
 use crustline_relay::address::RelayAddress;
@@ -67,6 +67,11 @@ pub struct Answers {
     /// Where to listen for players who sign in (TCP)
     #[arg(long, value_name = "ADDRESS")]
     pub listen: Option<SocketAddr>,
+    /// Let players who have signed in enter the game through the node, at
+    /// the port where they sign in, but over UDP. The game server needs no
+    /// change, and its own port stays as it is
+    #[arg(long, conflicts_with = "relays")]
+    pub door: bool,
     /// Whether regular releases are installed without you. By default they are,
     /// after 3 days. Important ones always are
     #[arg(long, value_name = "MODE")]
@@ -157,6 +162,10 @@ pub fn choose_settings(
         listen: answers.listen.unwrap_or_else(sign_in_listen),
         sign_in_address: None,
         about: AboutSettings::default(),
+        join: None,
+        game_certificate: None,
+        door: answers.door.then(DoorSettings::default),
+        project: None,
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
         update: None,

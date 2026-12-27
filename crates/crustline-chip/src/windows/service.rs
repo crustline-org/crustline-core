@@ -15,12 +15,12 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use super::pipe;
+use super::{keeper, pipe};
 
 pub const NAME: &str = "CrustlineDeviceCheck";
-const TITLE: &str = "Crustline device check";
-const PURPOSE: &str = "Lets Crustline games show a server that this computer has a hardware \
-                       TPM chip. Servers that ask for it let nobody in without it.";
+const TITLE: &str = "Crustline device check and player";
+const PURPOSE: &str = "Keeps the secret of your Crustline player away from other programs, and \
+                       lets games show a server that this computer has a hardware TPM chip.";
 /// Only administrators can change what is here, and the service runs as the
 /// system: nobody else may be able to replace its program.
 const DIRECTORY: &str = "Crustline device check";
@@ -72,8 +72,8 @@ pub fn install() -> Result<()> {
     Ok(())
 }
 
-/// Stops the service and takes it out, with its program. Needs the rights
-/// of an administrator.
+/// Stops the service and takes it out, with its program. The secrets of the
+/// players stay. Needs the rights of an administrator.
 pub fn uninstall() -> Result<()> {
     let manager = manager(ServiceManagerAccess::empty())?;
     let access = ServiceAccess::DELETE | ServiceAccess::STOP | ServiceAccess::QUERY_STATUS;
@@ -180,17 +180,36 @@ fn serve() -> Result<()> {
     };
     let accepted = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN;
     handle.set_service_status(status(ServiceState::Running, accepted))?;
-    let served = in_foreground(async move {
-        stopped.recv().await;
+    let served = keeper::directory().and_then(|players| {
+        let stop = async move {
+            stopped.recv().await;
+        };
+        in_foreground(stop, &players)
     });
     handle.set_service_status(status(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     served
 }
 
 /// Answers the programs of this computer until `stop` ends, in this process.
-pub fn in_foreground(stop: impl Future<Output = ()>) -> Result<()> {
+/// `players` is the directory for the secrets of the players. Needs the rights
+/// of an administrator.
+pub fn in_foreground(stop: impl Future<Output = ()>, players: &Path) -> Result<()> {
+    block_on(async {
+        tokio::select! {
+            served = pipe::serve(stop) => served,
+            served = keeper::serve(players) => served,
+        }
+    })
+}
+
+/// As [`in_foreground`], for the device check alone. Needs no special rights.
+pub fn device_check_in_foreground(stop: impl Future<Output = ()>) -> Result<()> {
+    block_on(pipe::serve(stop))
+}
+
+fn block_on(work: impl Future<Output = Result<()>>) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(pipe::serve(stop))
+        .block_on(work)
 }

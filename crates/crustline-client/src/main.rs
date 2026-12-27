@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
+use crustline_chip::keeper::{Keeper, Player as _};
 use crustline_client::catalog::Server;
+use crustline_client::door;
 use crustline_client::gather::Question;
 use crustline_client::hub_list::HubList;
 use crustline_client::hubs::{HubChoice, Hubs};
@@ -18,6 +20,7 @@ use crustline_client::profile::{Profile, SavedServer};
 use crustline_client::visit::{self, Visited};
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::phrase::Entropy;
+use crustline_core::project::Project;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::AddressRange;
@@ -48,6 +51,16 @@ enum Command {
         player: PlayerFile,
         #[command(flatten)]
         network: NetworkOption,
+        /// Leave the secret to the keeper, the service of this computer. If it
+        /// has a player already, that one is used.
+        #[arg(long)]
+        keeper: bool,
+    },
+    /// Leave the secret to the keeper, the service of this computer, and
+    /// remove it from the file. Enter the 24 words there first.
+    MovePlayer {
+        #[command(flatten)]
+        player: PlayerFile,
     },
     /// Bring a player to this computer. Reads the recovery phrase from the
     /// standard input. Servers recognize the player.
@@ -65,6 +78,11 @@ enum Command {
         /// What to be called in the game.
         #[arg(long)]
         nickname: Option<String>,
+        /// Open the way into the game through the node of the server, and keep
+        /// it open until this program is stopped. Prints the address for the
+        /// game. Works only if the server has such a door.
+        #[arg(long)]
+        door: bool,
     },
     /// Sign in to a server and start San Andreas Multiplayer there. The game
     /// gets a one-time token in place of the nickname, never the secret.
@@ -193,21 +211,48 @@ async fn main() -> Result<ExitCode> {
             network,
             hubs,
             server,
-        } => (network.id, hubs, Question::Server(server)),
-        Command::CreatePlayer { player, network } => {
-            create_player(&player.path, network.id)?;
+        } => (network.id, hubs, Question::Visit(server)),
+        Command::CreatePlayer {
+            player,
+            network,
+            keeper,
+        } => {
+            if keeper {
+                create_player_in_keeper(&player.path, network.id)?;
+            } else {
+                create_player(&player.path, network.id)?;
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::MovePlayer { player } => {
+            let mut profile = Profile::open(&player.path)?;
+            let keeper = Keeper::of_this_computer(profile.network())?;
+            profile.move_to(&keeper)?;
+            println!("The keeper signs in from now on. The secret is no longer in the file.");
             return Ok(ExitCode::SUCCESS);
         }
         Command::RestorePlayer { player, network } => {
             restore_player(&player.path, network.id)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Join { visit, nickname } => {
-            let (visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
+        Command::Join {
+            visit,
+            nickname,
+            door,
+        } => {
+            let (mut visited, mut hubs) = join_server(visit, nickname.as_deref()).await?;
             if let Some(token) = &visited.joined.token {
                 println!("  token for the game, valid once: {}", token.text);
             }
             hubs.remember(visited.joined.hubs).await;
+            if door {
+                let door = visited.joined.door.take();
+                let door = door.context("the server has no door for players")?;
+                let passage = door::open(door).await?;
+                println!("  address for the game: {}", passage.address());
+                passage.closed().await;
+                anyhow::bail!("the server has ended the visit");
+            }
             return Ok(ExitCode::SUCCESS);
         }
         Command::Launch {
@@ -268,7 +313,10 @@ async fn main() -> Result<ExitCode> {
     let mut hubs = hubs.open(network)?;
     let found = hubs.ask(&question).await?;
     for server in &found.catalog.servers {
-        println!("{}", describe(server, found.asked));
+        println!(
+            "{}",
+            describe(server, found.catalog.project_of(server), found.asked)
+        );
     }
     hubs.remember(Vec::new()).await;
     if found.catalog.servers.is_empty() {
@@ -289,6 +337,32 @@ fn create_player(path: &Path, network: Network) -> Result<()> {
     );
     println!("the same secret without a password, so keep both private.");
     println!("On another computer, `crustline restore-player` asks for the phrase.");
+    Ok(())
+}
+
+fn create_player_in_keeper(path: &Path, network: Network) -> Result<()> {
+    ensure!(
+        !path.exists(),
+        "{} already contains a player",
+        path.display()
+    );
+    let keeper = Keeper::of_this_computer(network)?;
+    // The key for any server shows whether there is a player.
+    let is_new = keeper.key(SubjectId([0; 32])).is_err();
+    if is_new {
+        keeper.create()?;
+    }
+    Profile::create_in_keeper(path, network)?;
+    if is_new {
+        println!("The keeper has made a player. Write down the 24 words, which are the only");
+        println!("way to another computer. In a window opened with \"Run as administrator\":");
+        println!(
+            "\n  crustline-chip.exe player show --network {}\n",
+            hex::encode(network.0)
+        );
+    } else {
+        println!("The player whom the keeper has already is used.");
+    }
     Ok(())
 }
 
@@ -342,7 +416,7 @@ fn short(player: &[u8; 32]) -> String {
     hex::encode(&player[..8])
 }
 
-fn describe(server: &Server, asked: usize) -> String {
+fn describe(server: &Server, project: Option<&Project>, asked: usize) -> String {
     let info = &server.announcement;
     let mut text = format!(
         "{}\n  id       {}\n  game     {}\n  players  {}/{}\n  hubs     {} of {asked}\n",
@@ -353,6 +427,9 @@ fn describe(server: &Server, asked: usize) -> String {
         info.max_players,
         server.hubs.len(),
     );
+    if let Some(project) = project {
+        let _ = writeln!(text, "  project  {}", printable(&project.name));
+    }
     if info.queue > 0 {
         let _ = writeln!(text, "  queue    {}", info.queue);
     }
@@ -365,6 +442,13 @@ fn describe(server: &Server, asked: usize) -> String {
     }
     if !about.languages.is_empty() {
         let _ = writeln!(text, "  speaks   {}", about.languages.join(", "));
+    }
+    if let Some(picture) = &about.picture {
+        let _ = writeln!(text, "  picture  {}", hex::encode(picture.0));
+    }
+    if let Some(screen) = &server.join_screen {
+        let title = screen.title.as_deref().unwrap_or("without a title");
+        let _ = writeln!(text, "  screen   {}", printable(title));
     }
     for endpoint in &info.endpoints {
         let _ = writeln!(text, "  {}", describe_endpoint(endpoint));

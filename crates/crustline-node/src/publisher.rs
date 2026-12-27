@@ -7,6 +7,9 @@ use anyhow::{Result, ensure};
 use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{Announcement, Endpoint, Kind};
+use crustline_core::picture::Picture;
+use crustline_core::profile::JoinScreen;
+use crustline_core::project::Project;
 use crustline_core::record::{Record, SubjectId};
 use crustline_net::failure::LastFailure;
 use crustline_net::identity::LocalIdentity;
@@ -71,6 +74,8 @@ pub struct Destinations {
     pub chosen: Vec<HubClient>,
     /// How to find more. `None` announces the server only to the chosen Hubs.
     pub search: Option<HubSearch>,
+    /// Those that the records name. Every Hub gets them.
+    pub pictures: Arc<[Picture]>,
     /// Shows how each Hub has answered.
     pub board: Arc<HubBoard>,
 }
@@ -81,6 +86,18 @@ pub struct HubSearch {
     pub wanted: usize,
 }
 
+/// What the server says less often than its announcement.
+#[derive(Clone, Debug, Default)]
+pub struct Details {
+    /// The one that the server leads.
+    pub project: Option<Project>,
+    /// Counts only if `has_join_screen` is set in the announcement.
+    pub join_screen: Option<JoinScreen>,
+}
+
+/// How old a record of [`Details`] may be before it is signed again.
+const DETAILS_RENEWAL_MS: u64 = 24 * 3_600_000;
+
 type Batch = Arc<Vec<Record>>;
 
 /// Announces the server until `stop` completes, then withdraws it from the
@@ -89,6 +106,7 @@ type Batch = Arc<Vec<Record>>;
 pub async fn run(
     identity: &mut LocalIdentity,
     announcement: &Announcement,
+    details: &Details,
     mut reports: Reports,
     destinations: Destinations,
     schedule: Schedule,
@@ -102,6 +120,7 @@ pub async fn run(
     let Destinations {
         chosen,
         search,
+        pictures,
         board,
     } = destinations;
     let server = identity.id();
@@ -112,6 +131,7 @@ pub async fn run(
             server,
             batches: receiver.clone(),
             schedule: schedule.clone(),
+            pictures: pictures.clone(),
             key: board.add(hub.address().to_string(), false),
             board: board.clone(),
         };
@@ -127,6 +147,7 @@ pub async fn run(
             chosen: chosen.into_iter().zip(keys).collect(),
             found: Vec::new(),
             batches: receiver.clone(),
+            pictures,
             board,
             schedule: schedule.clone(),
         };
@@ -136,6 +157,12 @@ pub async fn run(
     // What the Hubs were told last, and when.
     let mut told: Option<Status> = None;
     let mut told_at: Option<Instant> = None;
+    let mut details = SignedDetails {
+        details,
+        game: &announcement.game,
+        records: Vec::new(),
+        ts: 0,
+    };
     tokio::pin!(stop);
     loop {
         let status = reports.borrow_and_update().clone();
@@ -148,7 +175,14 @@ pub async fn run(
             () = tokio::time::sleep_until(due), if is_needed => {}
         }
         let is_first = told_at.is_none();
-        match sign(identity, announcement, status.as_ref(), &mut old_game) {
+        let signed = sign(identity, announcement, status.as_ref(), &mut old_game);
+        let signed = signed.and_then(|mut records| {
+            // The announcement stays the last one, see `listed_until`.
+            let before = records.len() - 1;
+            records.splice(before..before, details.records(identity)?);
+            Ok(records)
+        });
+        match signed {
             Ok(records) => {
                 drop(sender.send(batch(identity, records)));
                 told = status;
@@ -190,6 +224,33 @@ impl Schedule {
 
 fn endpoints_of(status: Option<&Status>) -> &[Endpoint] {
     status.map_or(&[], |status| &status.endpoints)
+}
+
+struct SignedDetails<'a> {
+    details: &'a Details,
+    game: &'a str,
+    records: Vec<Record>,
+    /// When they were signed.
+    ts: u64,
+}
+
+impl SignedDetails<'_> {
+    /// Signed again long before they end, but not with each announcement, because
+    /// every new version goes to all Hubs.
+    fn records(&mut self, identity: &mut LocalIdentity) -> Result<Vec<Record>> {
+        let now = system_clock();
+        if now >= self.ts + DETAILS_RENEWAL_MS {
+            let mut records = Vec::new();
+            if let Some(project) = &self.details.project {
+                records.push(identity.announce_project(project, now)?);
+            }
+            if let Some(screen) = &self.details.join_screen {
+                records.push(identity.announce_join_screen(self.game, screen, now)?);
+            }
+            (self.records, self.ts) = (records, now);
+        }
+        Ok(self.records.clone())
+    }
 }
 
 /// Signs what the Hubs should know now.
@@ -248,6 +309,7 @@ struct Delivery {
     server: SubjectId,
     batches: watch::Receiver<Batch>,
     schedule: Schedule,
+    pictures: Arc<[Picture]>,
     board: Arc<HubBoard>,
     key: HubKey,
 }
@@ -260,6 +322,7 @@ impl Delivery {
         let address = self.hub.address();
         let mut was_delivered = false;
         let mut last_failure = LastFailure::default();
+        let mut last_picture_failure = LastFailure::default();
         let mut last_success = Instant::now();
         let mut next_check = Instant::now();
         loop {
@@ -297,6 +360,18 @@ impl Delivery {
             if is_delivered {
                 // A withdrawn server is not checked.
                 let is_listed = listed_until(&batch).is_some();
+                if is_listed {
+                    // The server is in the catalog with or without its pictures.
+                    match self.hub.give_pictures(&self.pictures).await {
+                        Ok(()) => drop(last_picture_failure.end()),
+                        Err(error) => {
+                            let failure = format!("cannot give the pictures: {error:#}");
+                            if last_picture_failure.is_news(&failure) {
+                                eprintln!("{address}: {failure}");
+                            }
+                        }
+                    }
+                }
                 tokio::select! {
                     result = self.batches.changed() => if result.is_err() {
                         return;
@@ -335,6 +410,7 @@ struct KeptHubs {
     chosen: Vec<(HubClient, HubKey)>,
     found: Vec<(HubClient, HubKey)>,
     batches: watch::Receiver<Batch>,
+    pictures: Arc<[Picture]>,
     board: Arc<HubBoard>,
     schedule: Schedule,
 }
@@ -400,6 +476,7 @@ impl KeptHubs {
                 server: self.server,
                 batches: self.batches.clone(),
                 schedule: self.schedule.clone(),
+                pictures: self.pictures.clone(),
                 board: self.board.clone(),
                 key,
             };

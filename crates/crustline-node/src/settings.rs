@@ -12,6 +12,15 @@
 //! [about]
 //! languages = ["en"]
 //! mode = "Roleplay"
+//! picture = "picture.png"
+//!
+//! [join]
+//! title = "Welcome"
+//! picture = "join.jpg"
+//!
+//! [game_certificate]
+//! file = "cert.der"
+//! name = "my-server"
 //!
 //! [hub]
 //! enabled = false
@@ -45,13 +54,19 @@
 
 use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
+use crustline_core::join::GameCertificate;
+use crustline_core::picture::{Picture, Size};
+use crustline_core::profile::{Colour, JoinScreen};
+use crustline_core::project::Project;
+use crustline_core::record::SubjectId;
 use crustline_net::hub::HubAddress;
 use crustline_relay::address::RelayAddress;
 use encoding_rs::Encoding;
@@ -60,7 +75,8 @@ use tempfile::NamedTempFile;
 
 use crate::updates::UpdateSettings;
 
-/// The port for players who sign in.
+/// The port for players who sign in (TCP). Those who enter the game through the
+/// node use the same number (UDP).
 pub const SIGN_IN_PORT: u16 = 7443;
 /// The port for the game server on the same machine.
 pub const LOCAL_API_PORT: u16 = 7444;
@@ -108,6 +124,18 @@ pub struct Settings {
     /// What helps people to choose the server.
     #[serde(default, skip_serializing_if = "AboutSettings::is_empty")]
     pub about: AboutSettings,
+    /// How the server looks while a player waits to come in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<JoinSettings>,
+    /// For a game with an encrypted connection of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_certificate: Option<CertificateSettings>,
+    /// For a game server that knows nothing of Crustline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorSettings>,
+    /// For an owner with several servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectSettings>,
     #[serde(default)]
     pub hub: HubSettings,
     #[serde(default)]
@@ -163,6 +191,9 @@ pub struct AboutSettings {
     /// One short line that says what awaits the player.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// A PNG or JPEG file. A relative path starts at the settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
     /// What this version does not know, see [`Settings`].
     #[serde(flatten)]
     pub unknown: toml::Table,
@@ -173,40 +204,270 @@ impl AboutSettings {
         *self == Self::default()
     }
 
+    /// Without the picture, which has to be read first.
     pub fn to_about(&self) -> About {
         About {
             languages: self.languages.clone(),
             mode: self.mode.clone(),
             summary: self.summary.clone(),
+            picture: None,
         }
     }
 
     /// Others would leave out what is not allowed, and the owner would wonder.
-    fn check(&self) -> Result<()> {
+    fn check(&self, table: &str) -> Result<()> {
         ensure!(
             self.languages.len() <= About::MAX_LANGUAGES,
-            "[about] has more than {} languages",
+            "[{table}] has more than {} languages",
             About::MAX_LANGUAGES
         );
         for code in &self.languages {
             ensure!(
                 About::is_language(code),
-                "[about] has the language {code:?}, but expected a code such as \"en\""
+                "[{table}] has the language {code:?}, but expected a code such as \"en\""
             );
         }
         let length = self.mode.as_ref().map_or(0, |mode| mode.chars().count());
         ensure!(
             length <= About::MAX_MODE,
-            "the mode in [about] has {length} characters, but at most {} are allowed",
+            "the mode in [{table}] has {length} characters, but at most {} are allowed",
             About::MAX_MODE
         );
         ensure!(
             self.summary.as_deref().is_none_or(About::is_summary),
-            "the summary in [about] must be one line of at most {} characters",
+            "the summary in [{table}] must be one line of at most {} characters",
             About::MAX_SUMMARY
         );
         Ok(())
     }
+}
+
+/// Reads the file of a picture. A relative path starts at `directory`.
+pub fn read_picture(path: &Path, directory: &Path, size: Size) -> Result<Picture> {
+    let path = directory.join(path);
+    let file = fs::File::open(&path)
+        .with_context(|| format!("cannot open the picture {}", path.display()))?;
+    // Not more than needed to see that it is too large.
+    let mut bytes = Vec::new();
+    file.take(size.max_bytes() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read the picture {}", path.display()))?;
+    Picture::new(bytes, size).with_context(|| format!("{} cannot be the picture", path.display()))
+}
+
+/// How the server looks while a player waits to come in. Without this table,
+/// the program of the player shows its own screen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JoinSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Tips or news, each in one line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<String>,
+    /// A PNG or JPEG file for the background. A relative path starts at the
+    /// settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<PathBuf>,
+    /// Such as `#102030`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl JoinSettings {
+    /// Without the picture, which has to be read first.
+    pub fn to_screen(&self) -> Result<JoinScreen> {
+        ensure!(
+            self.title.as_deref().is_none_or(JoinScreen::is_title),
+            "the title in [join] must be one line of at most {} characters",
+            JoinScreen::MAX_TITLE
+        );
+        ensure!(
+            self.texts.len() <= JoinScreen::MAX_TEXTS,
+            "[join] has more than {} texts",
+            JoinScreen::MAX_TEXTS
+        );
+        ensure!(
+            self.texts.iter().all(|text| JoinScreen::is_text(text)),
+            "each text in [join] must be one line of at most {} characters",
+            JoinScreen::MAX_TEXT
+        );
+        Ok(JoinScreen {
+            title: self.title.clone(),
+            texts: self.texts.clone(),
+            picture: None,
+            background: self.background.as_deref().map(read_colour).transpose()?,
+            accent: self.accent.as_deref().map(read_colour).transpose()?,
+        })
+    }
+}
+
+/// By what the game of a player recognizes the game server. Players get it when
+/// they sign in, so they need no file from the owner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CertificateSettings {
+    /// In DER. A relative path starts at the settings.
+    pub file: PathBuf,
+    /// The name in the certificate.
+    pub name: String,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+/// A UDP port of the node through which players who have signed in reach the
+/// game. All of it is optional, an empty table is enough.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoorSettings {
+    /// By default the address and port where players sign in, so that the owner
+    /// has one number to open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<SocketAddr>,
+    /// If players reach the door through another port, for example at a router.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_port: Option<NonZeroU16>,
+    /// Where this machine reaches the game (UDP). By default 127.0.0.1 with the
+    /// port of the public address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<HostPort>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl CertificateSettings {
+    /// Reads the file. A relative path starts at `directory`.
+    pub fn read(&self, directory: &Path) -> Result<GameCertificate> {
+        let path = directory.join(&self.file);
+        let file = fs::File::open(&path)
+            .with_context(|| format!("cannot open the certificate {}", path.display()))?;
+        let mut certificate = Vec::new();
+        // Not more than needed to see that it is too large.
+        file.take(GameCertificate::MAX_CERTIFICATE as u64 + 1)
+            .read_to_end(&mut certificate)
+            .with_context(|| format!("cannot read the certificate {}", path.display()))?;
+        let read = GameCertificate {
+            certificate,
+            name: self.name.clone(),
+        };
+        ensure!(
+            read.is_plausible(),
+            "{} with the name {:?} cannot be the certificate of the game. It has to be in DER, \
+             not in PEM, with up to {} KiB",
+            path.display(),
+            self.name,
+            GameCertificate::MAX_CERTIFICATE / 1024
+        );
+        Ok(read)
+    }
+}
+
+fn read_colour(text: &str) -> Result<Colour> {
+    let mut colour = [0; 3];
+    text.strip_prefix('#')
+        .and_then(|digits| hex::decode_to_slice(digits, &mut colour).ok())
+        .with_context(|| {
+            format!("[join] has the colour {text:?}, but expected one such as \"#102030\"")
+        })?;
+    Ok(Colour(colour))
+}
+
+/// The project to which the server belongs. One server leads it: it has the
+/// name of the project and names the others. These have only `id`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    /// The ServerID of the server that leads the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The ServerIDs of the other servers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<String>,
+    /// `languages`, `mode`, `summary` and `picture` of the whole project. What this version
+    /// does not know is kept there too, see [`Settings`].
+    #[serde(flatten)]
+    pub about: AboutSettings,
+}
+
+/// What a server says about its project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Membership {
+    /// The server leads this project.
+    Leader(Project),
+    Member(SubjectId),
+}
+
+impl Membership {
+    /// The ServerID that names the project, for the announcement of `server`.
+    pub fn id(&self, server: SubjectId) -> SubjectId {
+        match self {
+            Self::Leader(_) => server,
+            Self::Member(id) => *id,
+        }
+    }
+}
+
+impl ProjectSettings {
+    const MAX_NAME: usize = 128;
+
+    /// `server` is the one that has these settings.
+    pub fn membership(&self, server: SubjectId, game: &str) -> Result<Membership> {
+        let others = self.servers.iter().map(|id| read_id(id));
+        let others = others.collect::<Result<Vec<_>>>()?;
+        let name = match (&self.id, &self.name) {
+            (Some(id), None) => {
+                ensure!(
+                    others.is_empty()
+                        && self.about.to_about() == About::default()
+                        && self.about.picture.is_none(),
+                    "[project] has `id`, so the server with that ServerID says everything else"
+                );
+                return read_id(id).map(Membership::Member);
+            }
+            (None, Some(name)) => name.trim(),
+            _ => bail!("[project] needs either `name` or the `id` of the server that leads it"),
+        };
+        ensure!(
+            !name.is_empty()
+                && name.chars().count() <= Self::MAX_NAME
+                && !name.contains(char::is_control),
+            "the name in [project] must be one line of at most {} characters",
+            Self::MAX_NAME
+        );
+        let mut servers = vec![server];
+        for id in others {
+            if !servers.contains(&id) {
+                servers.push(id);
+            }
+        }
+        ensure!(
+            servers.len() <= Project::MAX_SERVERS,
+            "[project] has more than {} servers",
+            Project::MAX_SERVERS
+        );
+        Ok(Membership::Leader(Project {
+            name: name.into(),
+            game: game.into(),
+            servers,
+            about: self.about.to_about(),
+        }))
+    }
+}
+
+fn read_id(text: &str) -> Result<SubjectId> {
+    let mut id = [0; 32];
+    hex::decode_to_slice(text, &mut id).with_context(|| {
+        format!("[project] has {text:?}, but a ServerID has 64 hexadecimal digits")
+    })?;
+    Ok(SubjectId(id))
 }
 
 pub fn default_encoding() -> &'static Encoding {
@@ -378,7 +639,15 @@ impl Settings {
     /// What does not fit together. A server that should be hidden must not start
     /// if something would show its address.
     pub fn check(&self) -> Result<()> {
-        self.about.check()?;
+        self.about.check("about")?;
+        if let Some(join) = &self.join {
+            join.to_screen()?;
+        }
+        if let Some(project) = &self.project {
+            project.about.check("project")?;
+            // The identity of this server does not matter for mistakes.
+            project.membership(SubjectId([0; 32]), &self.game)?;
+        }
         ensure!(
             self.devices.check == DeviceCheckKind::Off || self.devices.roots.is_some(),
             "the device check needs `roots` in [devices]: without the root certificates of chip \
@@ -387,6 +656,10 @@ impl Settings {
         if self.visibility != Visibility::Protected {
             return Ok(());
         }
+        ensure!(
+            self.door.is_none(),
+            "a protected server cannot have a [door], because relays do not lead to it"
+        );
         ensure!(
             !self.relays.is_empty(),
             "a protected server needs at least one relay"
@@ -411,6 +684,17 @@ impl Settings {
         }
     }
 
+    /// Where the door listens and where it leads, if there is one.
+    pub fn door(&self) -> Option<(SocketAddr, HostPort)> {
+        let door = self.door.as_ref()?;
+        let listen = door.listen.unwrap_or_else(|| self.sign_in_listen());
+        let default = || HostPort {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port: self.address.port,
+        };
+        Some((listen, door.game.clone().unwrap_or_else(default)))
+    }
+
     /// Replaces the file in one step. Comments in it are lost.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
@@ -429,6 +713,16 @@ impl Settings {
         let tables = [
             ("query", self.query.as_ref().map(|query| &query.unknown)),
             ("about", Some(&self.about.unknown)),
+            ("join", self.join.as_ref().map(|join| &join.unknown)),
+            (
+                "game_certificate",
+                self.game_certificate.as_ref().map(|it| &it.unknown),
+            ),
+            ("door", self.door.as_ref().map(|door| &door.unknown)),
+            (
+                "project",
+                self.project.as_ref().map(|project| &project.about.unknown),
+            ),
             ("hub", Some(&self.hub.unknown)),
             ("panel", Some(&self.panel.unknown)),
             ("local_api", Some(&self.local_api.unknown)),
@@ -638,6 +932,135 @@ mod tests {
             ("summary = \"two\\nlines\"", "one line"),
         ] {
             let error = check(mistake).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_join_screen_has_texts_and_colours() {
+        let read = |join: &str| {
+            let text = format!("{MINIMAL}\n[join]\n{join}");
+            let settings: Settings = toml::from_str(&text).unwrap();
+            settings.check()?;
+            settings.join.unwrap().to_screen()
+        };
+        let screen =
+            read("title = \"Залив\"\ntexts = [\"a\", \"b\"]\naccent = \"#ff8000\"").unwrap();
+        assert_eq!(screen.title.as_deref(), Some("Залив"));
+        assert_eq!(screen.texts, ["a", "b"]);
+        assert_eq!(screen.accent, Some(Colour([255, 128, 0])));
+        assert_eq!(screen.background, None);
+        for (mistake, expected) in [
+            ("title = \"two\\nlines\"", "title"),
+            ("texts = [\"\"]", "each text"),
+            (
+                "texts = [\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\"]",
+                "more than 8",
+            ),
+            ("accent = \"red\"", "\"red\""),
+            ("background = \"#1234567\"", "#102030"),
+        ] {
+            let error = read(mistake).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_certificate_of_the_game_has_to_be_in_der() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{MINIMAL}\n[game_certificate]\nfile = \"a.der\"\nname = \"a.b\"");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let settings = settings.game_certificate.unwrap();
+        let read = || settings.read(dir.path());
+        assert!(read().unwrap_err().to_string().contains("cannot open"));
+        fs::write(dir.path().join("a.der"), "-----BEGIN CERTIFICATE-----").unwrap();
+        assert!(read().unwrap_err().to_string().contains("not in PEM"));
+        fs::write(dir.path().join("a.der"), [0x30, 0x82, 0, 0]).unwrap();
+        assert_eq!(read().unwrap().certificate, [0x30, 0x82, 0, 0]);
+    }
+
+    #[test]
+    fn a_door_needs_only_its_table() {
+        let read = |door: &str| {
+            let settings: Settings = toml::from_str(&format!("{MINIMAL}\n{door}")).unwrap();
+            settings.check().unwrap();
+            settings
+                .door()
+                .map(|(listen, game)| (listen.to_string(), game.to_string()))
+        };
+        assert_eq!(read(""), None);
+        let (listen, game) = read("[door]").unwrap();
+        assert_eq!(listen, "0.0.0.0:7443");
+        assert!(game.starts_with("127.0.0.1:"), "{game}");
+        let door = "[door]\nlisten = \"[::]:9\"\npublic_port = 10\ngame = \"192.0.2.7:11\"";
+        let expected = ("[::]:9".to_owned(), "192.0.2.7:11".to_owned());
+        assert_eq!(read(door), Some(expected));
+    }
+
+    #[test]
+    fn a_door_has_the_port_of_the_sign_in() {
+        let text = format!("{MINIMAL}\nlisten = \"192.0.2.7:7453\"\n[door]");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let (listen, _) = settings.door().unwrap();
+        assert_eq!(listen, settings.sign_in_listen());
+    }
+
+    #[test]
+    fn the_picture_is_read_from_beside_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |path: &str| read_picture(path.as_ref(), dir.path(), Size::List);
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+        fs::write(dir.path().join("a.png"), png).unwrap();
+        fs::write(dir.path().join("large.png"), vec![0; 1 << 20]).unwrap();
+        fs::write(dir.path().join("a.gif"), "GIF89a").unwrap();
+        assert_eq!(read("a.png").unwrap().bytes(), png);
+        let absolute = dir.path().join("a.png");
+        assert!(read(absolute.to_str().unwrap()).is_ok());
+        for (path, expected) in [
+            ("missing.png", "cannot open"),
+            ("large.png", "larger than 96 KiB"),
+            ("a.gif", "neither PNG nor JPEG"),
+        ] {
+            let error = format!("{:#}", read(path).unwrap_err());
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_project_is_led_by_one_server() {
+        let own = SubjectId([1; 32]);
+        let other = "ab".repeat(32);
+        let read = |project: &str| {
+            let text = format!("{MINIMAL}\n[project]\n{project}");
+            let settings: Settings = toml::from_str(&text).unwrap();
+            settings.check()?;
+            settings.project.unwrap().membership(own, "game")
+        };
+        let leader = format!("name = \"Залив\"\nservers = [\"{other}\"]\nsummary = \"Море\"");
+        let Membership::Leader(project) = read(&leader).unwrap() else {
+            panic!("the server leads the project");
+        };
+        assert_eq!(project.servers, [own, SubjectId([0xab; 32])]);
+        assert_eq!(project.about.summary.as_deref(), Some("Море"));
+        let member = read(&format!("id = \"{other}\"")).unwrap();
+        assert_eq!(member.id(own), SubjectId([0xab; 32]));
+
+        for (mistake, expected) in [
+            (String::new(), "either `name` or the `id`"),
+            (format!("name = \"x\"\nid = \"{other}\""), "either"),
+            (
+                format!("id = \"{other}\"\nsummary = \"x\""),
+                "everything else",
+            ),
+            (
+                format!("id = \"{other}\"\npicture = \"x.png\""),
+                "everything else",
+            ),
+            ("id = \"ab\"".into(), "64 hexadecimal"),
+            ("name = \" \"".into(), "one line"),
+            ("name = \"x\"\nlanguages = [\"X\"]".into(), "[project]"),
+        ] {
+            let error = format!("{:#}", read(&mistake).unwrap_err());
             assert!(error.contains(expected), "{error}");
         }
     }

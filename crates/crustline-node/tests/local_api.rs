@@ -376,3 +376,83 @@ async fn a_waiting_question_does_not_keep_the_node() {
     stopped.await.expect("the node stops").unwrap();
     assert!(waiting.await.unwrap().unwrap().status().is_success());
 }
+
+#[tokio::test]
+async fn an_adapter_with_the_right_keeps_the_bans() {
+    let node = Node::start([Right::Bans]).await;
+    let (_, player) = node.token(1).await;
+    let player = hex::encode(player);
+    assert_eq!(node.get("bans").await.1, json!({ "bans": [] }));
+    assert_eq!(node.get("door/players").await.1, json!({ "players": [] }));
+    let end = system_clock() + 60_001;
+    // The second one replaces the first one.
+    for expires in [json!(null), json!(end)] {
+        let ban = json!({ "player": player, "reason": "Читы", "expires": expires });
+        let added = node.post("bans/add", ban.clone()).await;
+        assert_eq!(added, (StatusCode::OK, json!({})));
+        assert_eq!(node.get("bans").await.1, json!({ "bans": [ban] }));
+    }
+    assert!(node.join(1, None).await.is_err());
+    let pardon = json!({ "player": player });
+    for lifted in [true, false] {
+        let answer = node.post("bans/lift", pardon.clone()).await;
+        assert_eq!(answer, (StatusCode::OK, json!({ "lifted": lifted })));
+    }
+    assert_eq!(node.get("bans").await.1, json!({ "bans": [] }));
+    node.join(1, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_mistake_in_a_ban_is_explained() {
+    let node = Node::start([Right::Bans]).await;
+    let (_, player) = node.token(1).await;
+    let ban = |player: [u8; 32], reason: &str, expires: u64| json!({ "player": hex::encode(player), "reason": reason, "expires": expires });
+    let far = system_clock() + 1000;
+    for (ban, status, error) in [
+        (
+            ban([9; 32], "", far),
+            StatusCode::NOT_FOUND,
+            "unknown_player",
+        ),
+        (
+            ban(player, "a\nb", far),
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            ban(player, &"a".repeat(201), far),
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            ban(player, "", u64::MAX),
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            json!({ "player": "ab" }),
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+    ] {
+        let answer = node.post("bans/add", ban).await;
+        assert_eq!((answer.0, &answer.1["error"]), (status, &json!(error)));
+    }
+}
+
+#[tokio::test]
+async fn the_usual_rights_do_not_reach_the_bans() {
+    let node = Node::start(ALL).await;
+    let (_, player) = node.token(1).await;
+    let player = json!({ "player": hex::encode(player) });
+    for (status, answer) in [
+        node.get("bans").await,
+        node.get("door/players").await,
+        node.post("bans/add", player.clone()).await,
+        node.post("bans/lift", player).await,
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(answer["error"], "missing_right");
+    }
+    assert_eq!(node.endpoint.all_active_bans().unwrap(), []);
+}

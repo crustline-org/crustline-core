@@ -17,7 +17,7 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::system_clock;
 use crustline_node::hub_state::HubBoard;
-use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
+use crustline_node::publisher::{Destinations, Details, HubSearch, Schedule, run};
 use crustline_node::status::{self, Status};
 use tempfile::TempDir;
 use tokio::sync::oneshot;
@@ -202,6 +202,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
     let id = server.id();
     let board = Arc::new(HubBoard::default());
     let destinations = Destinations {
+        pictures: Arc::default(),
         chosen: vec![first.client()],
         search: Some(HubSearch {
             finder: finder(&list),
@@ -230,6 +231,8 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
             queue: 0,
             compat: None,
             about: Default::default(),
+            project: None,
+            has_join_screen: false,
         };
         let reports = status::fixed(Status {
             name: "one".into(),
@@ -241,6 +244,7 @@ async fn a_server_moves_to_other_hubs_when_some_disappear() {
         run(
             &mut server,
             &announcement,
+            &Details::default(),
             reports,
             destinations,
             schedule,
