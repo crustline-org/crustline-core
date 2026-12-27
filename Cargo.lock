@@ -522,14 +522,18 @@ name = "crustline-chip"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "crustline-core",
  "crustline-device",
+ "ed25519-dalek",
  "getrandom 0.4.4",
+ "hex",
  "rsa",
  "sha2 0.11.3",
  "tempfile",
  "tokio",
  "windows-service",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -633,6 +637,7 @@ name = "crustline-net"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "crustline-core",
  "ed25519-dalek",
@@ -641,11 +646,13 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "quinn-udp",
  "rcgen",
  "reqwest",
  "rustix",
  "rustls",
  "sha2 0.11.3",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -660,6 +667,7 @@ dependencies = [
  "axum",
  "clap",
  "crust-updater",
+ "crustline-chip",
  "crustline-client",
  "crustline-core",
  "crustline-device",

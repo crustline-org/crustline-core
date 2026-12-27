@@ -7,7 +7,6 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use crustline_core::announcement::{Announcement, Endpoint, Purpose, Transport};
 use crustline_core::compat::{Descriptor, Setup, Verdict, compare};
-use crustline_core::phrase::Entropy;
 use crustline_core::record::SubjectId;
 use crustline_net::outgoing::{AddressRange, resolve};
 use tokio::process::Command;
@@ -109,7 +108,7 @@ pub async fn game_visit(
         identity: saved.identity.clone(),
         endpoints: announcement.endpoints,
         allowed: allowed.into(),
-        secret: Entropy::new(*profile.secret().as_bytes()),
+        player: profile.player()?,
         nickname: nickname.map(Into::into),
         about,
     })

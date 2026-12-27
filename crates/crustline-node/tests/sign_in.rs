@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crustline_chip::keeper::{Caller, Keeper, Vault};
 use crustline_client::join::{Impostor, Joined, NodeConnection, Target, join};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint as Address, Kind, Purpose, Transport};
-use crustline_core::join::player_key;
+use crustline_core::join::{GameCertificate, player_key};
 use crustline_core::phrase::Entropy;
 use crustline_core::record::{Network, SubjectId};
 use crustline_net::hub::HubAddress;
@@ -107,6 +108,24 @@ async fn players_learn_which_hubs_the_server_uses() {
     node.endpoint.show_hubs(move || vec![source.clone()]);
     let joined = join_at(node.port, &node.target(), 1).await.unwrap();
     assert_eq!(joined.hubs, [hub]);
+}
+
+#[tokio::test]
+async fn players_get_the_certificate_of_the_game() {
+    let node = Node::start(1, NOW).await;
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.game_certificate, None);
+    let certificate = GameCertificate {
+        certificate: [&[0x30, 0x82][..], &[7; 1000]].concat(),
+        name: "my-server".into(),
+    };
+    let source = certificate.clone();
+    node.endpoint
+        .show_game_certificate(move || Some(source.clone()));
+    let joined = join_at(node.port, &node.target(), 1).await.unwrap();
+    assert_eq!(joined.game_certificate, Some(certificate));
+    // The connection is good for the next question.
+    assert!(joined.token.is_some());
 }
 
 #[tokio::test]
@@ -280,4 +299,39 @@ async fn a_server_cannot_send_players_to_local_addresses() {
     }
     let visitor = tokio::time::timeout(Duration::from_millis(200), local.accept()).await;
     assert!(visitor.is_err(), "somebody has connected");
+}
+
+/// The program that signs in never has the secret, and the server cannot tell
+/// the difference.
+#[tokio::test]
+async fn the_keeper_signs_in_as_the_same_player() {
+    let node = Node::start(1, NOW).await;
+    let before = join_at(node.port, &node.target(), 1).await.unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let ask = |is_administrator| {
+        let vault = Vault::new(directory.path().into());
+        let caller = Caller {
+            person: "S-1-5-21-1".into(),
+            is_administrator,
+        };
+        Keeper::new(
+            NET,
+            Box::new(move |request| Ok(vault.answer(&caller, request, NOW))),
+        )
+    };
+    ask(true).restore(None, &Entropy::new([1; 32])).unwrap();
+    let launcher = ask(false);
+    for identity in [&[], node.identity.as_slice()] {
+        let target = Target {
+            identity,
+            ..node.target()
+        };
+        let addresses = [address(node.port, 0)];
+        let allowed = this_machine();
+        let joined = join(&target, &addresses, &allowed, &launcher, NOW, None);
+        let joined = joined.await.unwrap();
+        assert!(!joined.is_new);
+        assert_eq!(joined.player, before.player);
+    }
 }

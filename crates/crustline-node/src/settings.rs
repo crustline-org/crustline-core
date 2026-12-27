@@ -18,6 +18,10 @@
 //! title = "Welcome"
 //! picture = "join.jpg"
 //!
+//! [game_certificate]
+//! file = "cert.der"
+//! name = "my-server"
+//!
 //! [hub]
 //! enabled = false
 //!
@@ -52,11 +56,13 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::announcement::About;
+use crustline_core::join::GameCertificate;
 use crustline_core::picture::{Picture, Size};
 use crustline_core::profile::{Colour, JoinScreen};
 use crustline_core::project::Project;
@@ -69,7 +75,8 @@ use tempfile::NamedTempFile;
 
 use crate::updates::UpdateSettings;
 
-/// The port for players who sign in.
+/// The port for players who sign in (TCP). Those who enter the game through the
+/// node use the same number (UDP).
 pub const SIGN_IN_PORT: u16 = 7443;
 /// The port for the game server on the same machine.
 pub const LOCAL_API_PORT: u16 = 7444;
@@ -120,6 +127,12 @@ pub struct Settings {
     /// How the server looks while a player waits to come in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join: Option<JoinSettings>,
+    /// For a game with an encrypted connection of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_certificate: Option<CertificateSettings>,
+    /// For a game server that knows nothing of Crustline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<DoorSettings>,
     /// For an owner with several servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectSettings>,
@@ -291,6 +304,67 @@ impl JoinSettings {
             background: self.background.as_deref().map(read_colour).transpose()?,
             accent: self.accent.as_deref().map(read_colour).transpose()?,
         })
+    }
+}
+
+/// By what the game of a player recognizes the game server. Players get it when
+/// they sign in, so they need no file from the owner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CertificateSettings {
+    /// In DER. A relative path starts at the settings.
+    pub file: PathBuf,
+    /// The name in the certificate.
+    pub name: String,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+/// A UDP port of the node through which players who have signed in reach the
+/// game. All of it is optional, an empty table is enough.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoorSettings {
+    /// By default the address and port where players sign in, so that the owner
+    /// has one number to open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<SocketAddr>,
+    /// If players reach the door through another port, for example at a router.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_port: Option<NonZeroU16>,
+    /// Where this machine reaches the game (UDP). By default 127.0.0.1 with the
+    /// port of the public address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<HostPort>,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+impl CertificateSettings {
+    /// Reads the file. A relative path starts at `directory`.
+    pub fn read(&self, directory: &Path) -> Result<GameCertificate> {
+        let path = directory.join(&self.file);
+        let file = fs::File::open(&path)
+            .with_context(|| format!("cannot open the certificate {}", path.display()))?;
+        let mut certificate = Vec::new();
+        // Not more than needed to see that it is too large.
+        file.take(GameCertificate::MAX_CERTIFICATE as u64 + 1)
+            .read_to_end(&mut certificate)
+            .with_context(|| format!("cannot read the certificate {}", path.display()))?;
+        let read = GameCertificate {
+            certificate,
+            name: self.name.clone(),
+        };
+        ensure!(
+            read.is_plausible(),
+            "{} with the name {:?} cannot be the certificate of the game. It has to be in DER, \
+             not in PEM, with up to {} KiB",
+            path.display(),
+            self.name,
+            GameCertificate::MAX_CERTIFICATE / 1024
+        );
+        Ok(read)
     }
 }
 
@@ -583,6 +657,10 @@ impl Settings {
             return Ok(());
         }
         ensure!(
+            self.door.is_none(),
+            "a protected server cannot have a [door], because relays do not lead to it"
+        );
+        ensure!(
             !self.relays.is_empty(),
             "a protected server needs at least one relay"
         );
@@ -606,6 +684,17 @@ impl Settings {
         }
     }
 
+    /// Where the door listens and where it leads, if there is one.
+    pub fn door(&self) -> Option<(SocketAddr, HostPort)> {
+        let door = self.door.as_ref()?;
+        let listen = door.listen.unwrap_or_else(|| self.sign_in_listen());
+        let default = || HostPort {
+            host: Ipv4Addr::LOCALHOST.to_string(),
+            port: self.address.port,
+        };
+        Some((listen, door.game.clone().unwrap_or_else(default)))
+    }
+
     /// Replaces the file in one step. Comments in it are lost.
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
@@ -625,6 +714,11 @@ impl Settings {
             ("query", self.query.as_ref().map(|query| &query.unknown)),
             ("about", Some(&self.about.unknown)),
             ("join", self.join.as_ref().map(|join| &join.unknown)),
+            (
+                "game_certificate",
+                self.game_certificate.as_ref().map(|it| &it.unknown),
+            ),
+            ("door", self.door.as_ref().map(|door| &door.unknown)),
             (
                 "project",
                 self.project.as_ref().map(|project| &project.about.unknown),
@@ -869,6 +963,46 @@ mod tests {
             let error = read(mistake).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn the_certificate_of_the_game_has_to_be_in_der() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{MINIMAL}\n[game_certificate]\nfile = \"a.der\"\nname = \"a.b\"");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let settings = settings.game_certificate.unwrap();
+        let read = || settings.read(dir.path());
+        assert!(read().unwrap_err().to_string().contains("cannot open"));
+        fs::write(dir.path().join("a.der"), "-----BEGIN CERTIFICATE-----").unwrap();
+        assert!(read().unwrap_err().to_string().contains("not in PEM"));
+        fs::write(dir.path().join("a.der"), [0x30, 0x82, 0, 0]).unwrap();
+        assert_eq!(read().unwrap().certificate, [0x30, 0x82, 0, 0]);
+    }
+
+    #[test]
+    fn a_door_needs_only_its_table() {
+        let read = |door: &str| {
+            let settings: Settings = toml::from_str(&format!("{MINIMAL}\n{door}")).unwrap();
+            settings.check().unwrap();
+            settings
+                .door()
+                .map(|(listen, game)| (listen.to_string(), game.to_string()))
+        };
+        assert_eq!(read(""), None);
+        let (listen, game) = read("[door]").unwrap();
+        assert_eq!(listen, "0.0.0.0:7443");
+        assert!(game.starts_with("127.0.0.1:"), "{game}");
+        let door = "[door]\nlisten = \"[::]:9\"\npublic_port = 10\ngame = \"192.0.2.7:11\"";
+        let expected = ("[::]:9".to_owned(), "192.0.2.7:11".to_owned());
+        assert_eq!(read(door), Some(expected));
+    }
+
+    #[test]
+    fn a_door_has_the_port_of_the_sign_in() {
+        let text = format!("{MINIMAL}\nlisten = \"192.0.2.7:7453\"\n[door]");
+        let settings: Settings = toml::from_str(&text).unwrap();
+        let (listen, _) = settings.door().unwrap();
+        assert_eq!(listen, settings.sign_in_listen());
     }
 
     #[test]

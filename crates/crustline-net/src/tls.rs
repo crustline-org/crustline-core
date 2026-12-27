@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,6 +124,7 @@ pub async fn connect(address: impl ToSocketAddrs) -> Result<(TlsStream<TcpStream
 /// A single HTTP/2 connection, so that a proof covers everything on it.
 pub struct Connection {
     requests: SendRequest<Full<Bytes>>,
+    peer: SocketAddr,
     channel: Channel,
     task: JoinHandle<()>,
 }
@@ -130,11 +132,13 @@ pub struct Connection {
 impl Connection {
     pub async fn open(address: impl ToSocketAddrs) -> Result<Self> {
         let (stream, channel) = connect(address).await?;
+        let peer = stream.get_ref().0.peer_addr()?;
         let (requests, connection) =
             http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
         let task = tokio::spawn(async move { drop(connection.await) });
         Ok(Self {
             requests,
+            peer,
             channel,
             task,
         })
@@ -142,6 +146,11 @@ impl Connection {
 
     pub fn channel(&self) -> Channel {
         self.channel
+    }
+
+    /// The address of the other end.
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
     }
 
     /// Sends a CBOR array and reads a CBOR answer of limited size.

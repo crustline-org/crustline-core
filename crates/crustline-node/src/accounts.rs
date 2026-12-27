@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use crustline_net::door::SessionId;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::door::Admission;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS accounts (
@@ -50,6 +53,19 @@ CREATE TABLE IF NOT EXISTS device_keys (
     login_key BLOB    NOT NULL,     -- public area of the key
     enrolled  INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
+-- Who may pass the door at the moment. The keys are for one visit.
+CREATE TABLE IF NOT EXISTS door_sessions (
+    session  BLOB    PRIMARY KEY,
+    player   BLOB    NOT NULL,
+    key      BLOB    NOT NULL,
+    admitted INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS door_sessions_by_player ON door_sessions (player);
+-- How often the node has opened the door. One row.
+CREATE TABLE IF NOT EXISTS door_starts (
+    id    INTEGER PRIMARY KEY CHECK (id = 0),
+    count INTEGER NOT NULL
+) STRICT;
 -- What the node has to keep to itself.
 CREATE TABLE IF NOT EXISTS secrets (
     name  TEXT PRIMARY KEY,
@@ -250,6 +266,60 @@ impl Accounts {
         Ok(true)
     }
 
+    /// The number of this start of the door and who may still pass it. The
+    /// number is never given twice, see [`Sealer::new`].
+    ///
+    /// [`Sealer::new`]: crustline_net::door::Sealer::new
+    pub fn start_door(&mut self, now: u64) -> Result<(u32, Vec<Admission>)> {
+        let tx = self.0.transaction()?;
+        let start = tx.query_row(
+            "INSERT INTO door_starts (id, count) VALUES (0, 1)
+             ON CONFLICT (id) DO UPDATE SET count = count + 1 RETURNING count",
+            [],
+            |row| row.get(0),
+        )?;
+        let admitted = tx
+            .prepare("SELECT session, player, key FROM door_sessions ORDER BY admitted, session")?
+            .query_map([], |row| {
+                Ok(Admission {
+                    session: row.get(0)?,
+                    player: row.get(1)?,
+                    key: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut allowed = Vec::new();
+        for admission in admitted {
+            if active_ban(&tx, &admission.player, now)?.is_none() {
+                allowed.push(admission);
+            }
+        }
+        tx.commit()?;
+        Ok((start, allowed))
+    }
+
+    pub fn admit(&mut self, admission: &Admission, now: u64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO door_sessions (session, player, key, admitted) VALUES (?1, ?2, ?3, ?4)",
+            params![admission.session, admission.player, admission.key, now],
+        )?;
+        Ok(())
+    }
+
+    /// They may not pass the door any more.
+    pub fn end_sessions(&mut self, sessions: &[SessionId]) -> Result<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let tx = self.0.transaction()?;
+        for session in sessions {
+            tx.prepare_cached("DELETE FROM door_sessions WHERE session = ?1")?
+                .execute([session])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The secret with which this server names computers. `fresh` becomes
     /// the secret if there is none yet. Without it, the names in this store
     /// mean nothing, and with another one, no computer is recognised.
@@ -316,6 +386,16 @@ impl Accounts {
 
     pub fn active_ban(&self, player: &[u8; 32], now: u64) -> Result<Option<Ban>> {
         active_ban(&self.0, player, now)
+    }
+
+    /// Everybody who is banned now, the earliest ban first.
+    pub fn all_active_bans(&self, now: u64) -> Result<Vec<Ban>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT * FROM bans WHERE lifted IS NULL AND (expires IS NULL OR expires > ?1)
+             ORDER BY id",
+        )?;
+        let bans = query.query_map([now], Ban::read)?;
+        Ok(bans.collect::<Result<_, _>>()?)
     }
 
     /// Players with a key that begins with this text or a nickname that contains

@@ -40,7 +40,7 @@ use updates::{Choice, Updates};
 
 const MAX_BODY: usize = 4096;
 const PAGE: usize = 50;
-const MAX_REASON: usize = 200;
+pub(crate) const MAX_REASON: usize = 200;
 const DAY: u64 = 24 * 60 * 60_000;
 /// Longest ban with an end. Longer ones may as well have none.
 const MAX_DAYS: u64 = 3650;
