@@ -1,8 +1,5 @@
 //! The pipe between the programs of this computer and the service.
 
-#![allow(unsafe_code)]
-
-use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::future::Future;
 use std::io::{Read, Write};
@@ -10,14 +7,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::time::timeout;
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
-use super::{tbs, wide};
+use super::access::Access;
+use super::tbs;
 use crate::activation::{self, Activator, MAX_BYTES};
 use crate::tpm::{Key, Tpm};
 
@@ -78,8 +72,8 @@ fn open() -> Result<std::fs::File> {
 
 /// Answers the programs of this computer until `stop` ends.
 pub async fn serve(stop: impl Future<Output = ()>) -> Result<()> {
-    let access = Access::new()?;
-    let mut pipe = access.pipe(true)?;
+    let access = Access::new(ACCESS)?;
+    let mut pipe = access.pipe(NAME, true)?;
     tokio::pin!(stop);
     loop {
         tokio::select! {
@@ -87,7 +81,7 @@ pub async fn serve(stop: impl Future<Output = ()>) -> Result<()> {
             connected = pipe.connect() => connected.context("cannot wait at the pipe")?,
         }
         // The next program finds a pipe while this one is answered.
-        let connected = std::mem::replace(&mut pipe, access.pipe(false)?);
+        let connected = std::mem::replace(&mut pipe, access.pipe(NAME, false)?);
         // A program that fails is no reason to stop.
         let _ = timeout(PATIENCE, answer(connected)).await;
     }
@@ -111,44 +105,4 @@ async fn answer(mut pipe: NamedPipeServer) -> Result<()> {
     // The program closes its end after that.
     while pipe.read(&mut buffer).await? > 0 {}
     Ok(())
-}
-
-/// Who may use the pipe, in the form that Windows takes.
-struct Access(*mut c_void);
-
-impl Access {
-    fn new() -> Result<Self> {
-        let text = wide(ACCESS);
-        let mut descriptor = std::ptr::null_mut();
-        // SAFETY: the text has an end, and the pointers are to values that
-        // live during the call.
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        ensure!(converted != 0, "cannot describe who may use the pipe");
-        // It is needed as long as the service runs, so it is never freed.
-        Ok(Self(descriptor))
-    }
-
-    fn pipe(&self, first: bool) -> Result<NamedPipeServer> {
-        let mut attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0,
-            bInheritHandle: 0,
-        };
-        let mut options = ServerOptions::new();
-        // Nobody else may have made a pipe of this name before.
-        options
-            .first_pipe_instance(first)
-            .reject_remote_clients(true);
-        // SAFETY: the attributes are complete and live during the call, and
-        // the descriptor in them is never freed.
-        unsafe { options.create_with_security_attributes_raw(NAME, (&raw mut attributes).cast()) }
-            .context("cannot make the pipe; does the service run already?")
-    }
 }

@@ -6,7 +6,7 @@
 //! server, and the announcement of the server names the project. Nobody can add
 //! somebody else's server to a project, or a server to somebody else's.
 
-use crate::announcement::{About, field, text};
+use crate::announcement::{About, field, read_hash, text};
 use crate::cbor::Value;
 use crate::record::{Record, SubjectId};
 
@@ -69,10 +69,7 @@ impl Project {
 }
 
 pub(crate) fn read_id(value: &Value) -> Option<SubjectId> {
-    match value {
-        Value::Bytes(id) => id.as_slice().try_into().ok().map(SubjectId),
-        _ => None,
-    }
+    read_hash(value).map(SubjectId)
 }
 
 #[cfg(test)]
@@ -80,6 +77,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use crate::picture::PictureHash;
     use crate::record::{Draft, Network, Signer};
 
     fn project(servers: usize) -> Project {
@@ -92,6 +90,7 @@ mod tests {
                 languages: vec!["eng".into(); About::MAX_LANGUAGES],
                 mode: Some("М".repeat(About::MAX_MODE)),
                 summary: Some("Г".repeat(About::MAX_SUMMARY)),
+                picture: Some(PictureHash([5; 32])),
             },
         }
     }

@@ -16,6 +16,8 @@ use crustline_client::hub::{Entry, HubClient};
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
 use crustline_core::phrase::Entropy;
+use crustline_core::picture::{Picture, Size};
+use crustline_core::profile::JoinScreen;
 use crustline_core::project::Project;
 use crustline_core::record::Network;
 use crustline_hub::http::{Hub, router};
@@ -26,7 +28,7 @@ use crustline_net::identity::LocalIdentity;
 use crustline_net::server::{Limits, serve};
 use crustline_net::system_clock;
 use crustline_net::tls::Certificate;
-use crustline_node::publisher::{Destinations, Schedule, run};
+use crustline_node::publisher::{Destinations, Details, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::status::{self, Reports, Status};
 use encoding_rs::WINDOWS_1251;
@@ -169,13 +171,21 @@ impl RunningNode {
         reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
-        Self::leading(identity, announcement, None, reports, hubs)
+        Self::detailed(
+            identity,
+            announcement,
+            Details::default(),
+            Vec::new(),
+            reports,
+            hubs,
+        )
     }
 
-    fn leading(
+    fn detailed(
         mut identity: LocalIdentity,
         announcement: Announcement,
-        project: Option<Project>,
+        details: Details,
+        pictures: Vec<Picture>,
         reports: Reports,
         hubs: &[&TestHub],
     ) -> Self {
@@ -192,6 +202,7 @@ impl RunningNode {
         let task = tokio::spawn(async move {
             let stopped = async { drop(stopped.await) };
             let destinations = Destinations {
+                pictures: pictures.into(),
                 chosen: hubs,
                 search: None,
                 board: Arc::default(),
@@ -199,7 +210,7 @@ impl RunningNode {
             run(
                 &mut identity,
                 &announcement,
-                project.as_ref(),
+                &details,
                 reports,
                 destinations,
                 schedule,
@@ -229,6 +240,7 @@ fn announcement(name: &str) -> Announcement {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     }
 }
 
@@ -273,6 +285,63 @@ async fn a_server_is_found_through_two_hubs() {
 }
 
 #[tokio::test]
+async fn the_hubs_get_the_pictures_and_the_join_screen_of_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (TestHub::start().await, TestHub::start().await);
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+    let picture = Picture::new(png.to_vec(), Size::List).unwrap();
+    let large = [png, &[0; 200 * 1024][..]].concat();
+    let large = Picture::new(large, Size::Screen).unwrap();
+    // Nothing names this one, so no Hub wants it.
+    let other = Picture::new([png, &b"other"[..]].concat(), Size::List).unwrap();
+    let mut announcement = announcement("one");
+    announcement.about.picture = Some(picture.hash());
+    announcement.has_join_screen = true;
+    let screen = JoinScreen {
+        title: Some("Welcome".into()),
+        picture: Some(large.hash()),
+        ..JoinScreen::default()
+    };
+    let details = Details {
+        join_screen: Some(screen.clone()),
+        ..Details::default()
+    };
+    let node = RunningNode::detailed(
+        new_identity(&dir),
+        announcement,
+        details,
+        vec![other.clone(), picture.clone(), large.clone()],
+        status::fixed(Status::default()),
+        &[&a, &b],
+    );
+    for hub in [&a, &b] {
+        let get = async |picture: &Picture, size| {
+            let found = hub.client.picture(picture.hash(), size).await.unwrap();
+            found.as_ref() == Some(picture)
+        };
+        let wait = async {
+            // The last one that the node gives.
+            while !get(&large, Size::Screen).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait).await.unwrap();
+        assert!(get(&picture, Size::List).await);
+        assert!(!get(&large, Size::List).await, "it is too large for a list");
+        assert!(!get(&other, Size::List).await);
+
+        let catalog = merge(NET, &[hub.servers().await], system_clock());
+        let server = &catalog.servers[0];
+        assert_eq!(server.announcement.about.picture, Some(picture.hash()));
+        assert_eq!(server.join_screen, None, "nobody has asked for it");
+        let entry = hub.client.server_with_profile(server.id).await.unwrap();
+        let catalog = merge(NET, &[vec![entry]], system_clock());
+        assert_eq!(catalog.servers[0].join_screen.as_ref(), Some(&screen));
+    }
+    node.stop().await;
+}
+
+#[tokio::test]
 async fn a_project_has_only_servers_that_both_sides_name() {
     let hub = TestHub::start().await;
     let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
@@ -298,10 +367,14 @@ async fn a_project_has_only_servers_that_both_sides_name() {
         ..Status::default()
     });
     let nodes = [
-        RunningNode::leading(
+        RunningNode::detailed(
             leader,
             claim("leader"),
-            Some(project.clone()),
+            Details {
+                project: Some(project.clone()),
+                ..Details::default()
+            },
+            Vec::new(),
             reports,
             &[&hub],
         ),

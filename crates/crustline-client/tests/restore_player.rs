@@ -25,7 +25,7 @@ fn crustline(folder: &Path, command: &str, input: &str) -> Output {
 fn secret(folder: &Path) -> [u8; 32] {
     let profile = Profile::open(&folder.join("player.profile")).unwrap();
     assert_eq!(hex::encode(profile.network().0), NETWORK);
-    *profile.secret().as_bytes()
+    *profile.secret().unwrap().as_bytes()
 }
 
 /// Creates a player and returns the phrase that was shown.

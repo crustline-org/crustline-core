@@ -20,7 +20,7 @@ use crustline_net::tls::Certificate;
 use crustline_node::accounts::Accounts;
 use crustline_node::endpoint::Endpoint;
 use crustline_node::hub_state::HubBoard;
-use crustline_node::publisher::{Destinations, Schedule, run};
+use crustline_node::publisher::{Destinations, Details, Schedule, run};
 use crustline_node::status::{self, Status};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
@@ -93,6 +93,7 @@ fn announcement(host: &str, port: u16) -> Announcement {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     }
 }
 
@@ -227,6 +228,7 @@ async fn a_node_learns_the_result_by_itself() {
     let port = start_node(&identity, "127.0.0.1").await;
     let board = Arc::new(HubBoard::default());
     let destinations = Destinations {
+        pictures: Arc::default(),
         chosen: vec![hub],
         search: None,
         board: board.clone(),
@@ -242,7 +244,7 @@ async fn a_node_learns_the_result_by_itself() {
         run(
             &mut identity,
             &announcement,
-            None,
+            &Details::default(),
             reports,
             destinations,
             schedule,

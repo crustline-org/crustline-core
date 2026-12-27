@@ -128,7 +128,7 @@ Then open [the script](tools/experiments/rehearse.py) and make it worse. If you 
 |---|---|
 | **Your game** | Stays as it is, with its mods. Only sign-in needs an addition to the game server |
 | **Memory** | 7 to 15 MB for each program, [measured](docs/measurements.md#without-the-first-hub) on the first network |
-| **Network** | One open port, TCP 7443, for players who sign in |
+| **Network** | One open port, 7443: TCP for players who sign in, and UDP if they enter the game through the node |
 | **System** | 64-bit Linux, 64-bit Windows or Docker |
 
 How much you get depends on your game:

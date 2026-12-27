@@ -15,7 +15,7 @@ use tokio::time::MissedTickBehavior;
 use crate::client::HttpPeer;
 use crate::http::Hub;
 use crate::store::Scope;
-use crate::sync::pull;
+use crate::sync::{pull, pull_pictures};
 
 /// The records with which this Hub introduces itself. Empty if it does not
 /// announce itself.
@@ -127,6 +127,7 @@ async fn read(context: &Context, peer: &HttpPeer, is_same_network: &mut bool) ->
     }
     let address = peer.address().to_string();
     pull(&context.hub, &address, peer).await?;
+    pull_pictures(&context.hub, peer).await?;
     if let Some(id) = peer.id() {
         let remember = context
             .hub

@@ -144,6 +144,7 @@ fn announce(server: &Server, ts: u64, name: &str) -> Record {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     };
     let mut draft = server.draft(ts, name);
     draft.body = announcement.to_body();

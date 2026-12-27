@@ -244,6 +244,7 @@ async fn the_catalog_carries_the_identity_of_each_server() {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     }
     .to_body();
     let records = [
@@ -265,4 +266,42 @@ async fn the_catalog_carries_the_identity_of_each_server() {
             "{query}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_picture_is_asked_for_sent_and_shown() {
+    let hub = TestHub::new();
+    let (server, picture) = (Server::new(1), common::picture(1, 100));
+    let hash = Value::Bytes(picture.hash().0.into());
+    let send = |path: &str, body: Value| {
+        let request = Request::post(format!("/crustline/v1/{path}"));
+        hub.send(request.body(cbor::encode(&body).into()).unwrap())
+    };
+    let wanted = || send("pictures/wanted", Value::Array(vec![hash.clone()]));
+    let file = || send("pictures", Value::Bytes(picture.bytes().into()));
+    let path = format!("/crustline/v1/pictures/{}", hex::encode(picture.hash().0));
+
+    assert_eq!(read(wanted().await).await, Value::Array(vec![]));
+    assert_eq!(read(file().await).await, Value::text("unwanted"));
+    let record = server.announce_picture(NOW, "org.example.game", &picture);
+    hub.publish(&[&server.inception(), &server.delegation(), &record])
+        .await;
+    assert_eq!(read(wanted().await).await, Value::Array(vec![hash.clone()]));
+    assert_eq!(hub.get(&path).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(read(file().await).await, Value::text("accepted"));
+    assert_eq!(read(wanted().await).await, Value::Array(vec![]));
+
+    let response = hub.get(&path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body, picture.bytes());
+
+    for body in [Value::Bytes(b"<script>".into()), Value::Null] {
+        let response = send("pictures", body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let response = hub.get("/crustline/v1/pictures/zz").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
