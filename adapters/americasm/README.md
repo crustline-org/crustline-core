@@ -18,7 +18,7 @@ You need a [node](../../crates/crustline-node/README.md#settings-of-an-installed
    [door]
    ```
 
-   `address` is the address of the AmericasM server, by default with port 30120. Open UDP 7446 for the door. The port for downloads of the server, by default TCP 30122, stays open as before: the files do not go through the door.
+   `address` is the address of the AmericasM server, by default with port 30120. Open the UDP port of the [door](../../crates/crustline-node/README.md#settings-of-an-installed-node). The port for downloads of the server, by default TCP 30122, stays open as before: the files do not go through the door.
 3. Create a token for the resource:
 
    ```sh
