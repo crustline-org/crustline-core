@@ -163,6 +163,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 
 - **Only this machine.** The panel listens on a loopback address with a random port and refuses others. To open it from elsewhere, choose a port with `--panel 127.0.0.1:7480` and use an SSH tunnel: `ssh -L 7480:127.0.0.1:7480 your-server`.
 - **No secrets.** The panel never shows or asks for the recovery phrase or a key.
+- **Languages.** English and Russian. The panel starts in the first language of the browser that it knows, and the owner can choose another one in the top bar. The translations are in `src/panel/assets/languages.js`.
 - **Way in.** While the node runs, `server.panel` beside the identity lets `crustd panel` ask for links. Only the user of the node can read it. On Windows, the permissions of the directory decide.
 - `--no-panel`, or `enabled = false` under `[panel]`, turns the panel off. `listen` there sets the address, like `--panel`.
 
