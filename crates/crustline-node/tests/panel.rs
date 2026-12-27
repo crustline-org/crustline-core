@@ -338,6 +338,7 @@ async fn the_page_can_load_only_its_own_files() {
     for path in [
         "/",
         "/panel.js",
+        "/languages.js",
         "/panel.css",
         "/logo-light.png",
         "/logo-dark.png",

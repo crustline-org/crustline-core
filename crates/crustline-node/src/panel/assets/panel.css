@@ -821,3 +821,24 @@ dialog h2 {
     transition: none;
   }
 }
+
+/* The choice of the language, in the top bar and under the sign-in. */
+
+select.language {
+  width: auto;
+  flex: none;
+}
+
+.top-bar select.language {
+  min-height: 36px;
+  margin-left: auto;
+}
+
+.top-bar select.language + #sign-out {
+  margin-left: 0;
+}
+
+.sign-in-card select.language {
+  display: block;
+  margin: 16px auto 0;
+}
