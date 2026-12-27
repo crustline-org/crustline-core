@@ -4,7 +4,7 @@
 //!
 //! The message formats are provisional.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -16,9 +16,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use crustline_core::cbor::{self, Value};
 use crustline_core::compat::Descriptor;
-use crustline_core::join::{Attempt, Place, game_channel};
+use crustline_core::join::{Attempt, GameCertificate, Place, game_channel};
 use crustline_core::record::{Network, SubjectId};
 use crustline_device::{KeyRole, PublicArea, verify_login_signature};
+use crustline_net::door::Pass;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_net::random;
@@ -29,6 +30,7 @@ use tokio::net::TcpListener;
 
 use crate::accounts::{Accounts, Ban, DeviceRule, SignIn};
 use crate::device::{self, DeviceCheck};
+use crate::door::Door;
 use crate::events::{Event, Events};
 use crate::newest::Newest;
 use crate::tokens::{Redeemed, Tokens, Visitor};
@@ -55,6 +57,7 @@ const MAX_LISTED: usize = 100;
 type Room = Vec<[u8; 32]>;
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 type HubSource = Box<dyn Fn() -> Vec<HubAddress> + Send + Sync>;
+type CertificateSource = Box<dyn Fn() -> Option<GameCertificate> + Send + Sync>;
 
 pub struct Endpoint {
     network: Network,
@@ -74,6 +77,10 @@ pub struct Endpoint {
     /// The built-in test room: players who signed in, with the latest last.
     room: Mutex<Room>,
     hubs: OnceLock<HubSource>,
+    game_certificate: OnceLock<CertificateSource>,
+    /// Set if players enter the game through the node. Whoever runs the door
+    /// owns it, so that its port is free as soon as it has stopped.
+    door: OnceLock<Weak<Door>>,
     /// Set if only computers with a hardware chip may come in.
     devices: OnceLock<DeviceCheck>,
 }
@@ -98,6 +105,8 @@ impl Endpoint {
             compat: Mutex::default(),
             room: Mutex::default(),
             hubs: OnceLock::new(),
+            game_certificate: OnceLock::new(),
+            door: OnceLock::new(),
             devices: OnceLock::new(),
         }))
     }
@@ -106,6 +115,25 @@ impl Endpoint {
     /// told about none.
     pub fn show_hubs(&self, source: impl Fn() -> Vec<HubAddress> + Send + Sync + 'static) {
         let _ = self.hubs.set(Box::new(source));
+    }
+
+    /// Where to get the certificate of the game server. It may change while the
+    /// node runs.
+    pub fn show_game_certificate(
+        &self,
+        source: impl Fn() -> Option<GameCertificate> + Send + Sync + 'static,
+    ) {
+        let _ = self.game_certificate.set(Box::new(source));
+    }
+
+    /// From now on, everybody who signs in may pass this door.
+    pub fn open_door(&self, door: &Arc<Door>) {
+        let _ = self.door.set(Arc::downgrade(door));
+    }
+
+    /// The door, if players enter the game through the node.
+    pub fn door(&self) -> Option<Arc<Door>> {
+        self.door.get().and_then(Weak::upgrade)
     }
 
     /// From now on, only computers that pass the device check come in. Cannot
@@ -121,6 +149,7 @@ impl Endpoint {
             .route("/crustline/v1/join/begin", post(begin))
             .route("/crustline/v1/join/finish", post(finish))
             .route("/crustline/v1/hubs", get(hubs))
+            .route("/crustline/v1/game-certificate", get(game_certificate))
             .layer(DefaultBodyLimit::max(MAX_BODY))
             .route(
                 "/crustline/v1/device/begin",
@@ -317,16 +346,33 @@ impl Endpoint {
             Refused::Internal(error) => Failure::Internal(error),
         })?;
         let is_new = visitor.is_new;
+        let pass = self.door().and_then(|door| {
+            let pass = self.admit_to(&door, visitor.player, now);
+            // The player can still enter in another way.
+            pass.inspect_err(|error| eprintln!("the door stays closed to a player: {error:#}"))
+                .ok()
+        });
         // While the room is locked, so that a ban finds the token.
         let issued = lock(&self.tokens).issue(visitor, now);
         let (token, expires) = issued.map_err(Failure::Internal)?;
         let present = room.iter().map(|player| Value::Bytes(player.to_vec()));
-        Ok(Value::Map(vec![
+        let mut answer = vec![
             (Value::Uint(0), Value::Bool(is_new)),
             (Value::Uint(1), Value::Array(present.collect())),
             (Value::Uint(2), Value::text(&token)),
             (Value::Uint(3), Value::Uint(expires)),
-        ]))
+        ];
+        answer.extend(pass.map(|pass| (Value::Uint(4), pass.to_value())));
+        Ok(Value::Map(answer))
+    }
+
+    /// Call it while the room is locked, so that a ban finds the session.
+    fn admit_to(&self, door: &Door, player: [u8; 32], now: u64) -> Result<Pass> {
+        let (admission, ended) = door.admit(player)?;
+        let mut accounts = lock(&self.accounts);
+        accounts.end_sessions(&ended)?;
+        accounts.admit(&admission, now)?;
+        Ok(door.pass(&admission))
     }
 
     /// Reads or changes the accounts. Waits for the disk.
@@ -369,6 +415,23 @@ impl Endpoint {
         bans.flatten().collect()
     }
 
+    /// Everybody who is banned now.
+    pub fn all_active_bans(&self) -> Result<Vec<Ban>> {
+        let now = (self.clock)();
+        lock(&self.accounts).all_active_bans(now)
+    }
+
+    /// Returns whether there was a ban to lift.
+    pub fn lift_ban(&self, player: &[u8; 32]) -> Result<bool> {
+        let now = (self.clock)();
+        lock(&self.accounts).lift_ban(player, now)
+    }
+
+    /// As [`Self::ban`], from now on.
+    pub fn ban_now(&self, player: &[u8; 32], reason: &str, expires: Option<u64>) -> Result<bool> {
+        self.ban(player, reason, expires, (self.clock)())
+    }
+
     /// Bans a player and shows them out. Returns whether the player is known.
     pub fn ban(
         &self,
@@ -392,6 +455,10 @@ impl Endpoint {
             // In this order, so that the game hears of the ban after it has let
             // in a player whose token was just in time.
             lock(&self.tokens).ban(&ban);
+            if let Some(door) = self.door() {
+                let ended = door.show_out(player);
+                lock(&self.accounts).end_sessions(&ended)?;
+            }
             self.events.add(Event::Ban((&ban).into()));
         }
         Ok(is_known)
@@ -530,6 +597,15 @@ async fn hubs(State(endpoint): State<Arc<Endpoint>>) -> Response {
     let hubs = hubs.take(MAX_HUBS);
     let hubs = hubs.map(|hub| Value::Text(hub.to_full_text()));
     answer(&Value::Array(hubs.collect()))
+}
+
+/// Nothing in it is secret: the game server shows it to everybody.
+async fn game_certificate(State(endpoint): State<Arc<Endpoint>>) -> Response {
+    let source = endpoint.game_certificate.get();
+    match source.and_then(|source| source()) {
+        Some(certificate) => answer(&certificate.to_value()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn begin(State(endpoint): State<Arc<Endpoint>>, body: Bytes) -> Result<Response, Failure> {

@@ -12,7 +12,7 @@
 
 pub mod address;
 mod carry;
-mod flows;
+pub mod flows;
 mod ports;
 mod quic;
 pub mod relay;

@@ -13,6 +13,7 @@ use crustline_core::cbor::{self, Value};
 use crustline_core::hub_announcement::{self, HubAnnouncement};
 use crustline_core::identity::{ANNOUNCE, D_MAX, ENDPOINT, Identity, NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
+use crustline_core::profile::{self, JoinScreen};
 use crustline_core::project::{self, Project};
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
@@ -21,7 +22,7 @@ use ed25519_dalek::SigningKey;
 use crate::{private_file, random};
 
 /// The slot of the working key.
-pub const SLOT: &str = "node";
+pub const SLOT: &str = crustline_core::identity::NODE_SLOT;
 
 /// An identity with the working key of this machine.
 pub struct LocalIdentity {
@@ -155,6 +156,17 @@ impl LocalIdentity {
     pub fn announce_project(&mut self, project: &Project, now: u64) -> Result<Record> {
         let kind = (project::KIND, project::LIFETIME_MS);
         self.sign(kind, Some(&project.game), Some(project.to_body()), now)
+    }
+
+    /// How the server looks while a player waits to come in.
+    pub fn announce_join_screen(
+        &mut self,
+        game: &str,
+        screen: &JoinScreen,
+        now: u64,
+    ) -> Result<Record> {
+        let kind = (profile::KIND, profile::LIFETIME_MS);
+        self.sign(kind, Some(game), Some(screen.to_body()), now)
     }
 
     /// For the identity of a Hub.

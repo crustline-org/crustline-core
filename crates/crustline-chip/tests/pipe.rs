@@ -9,7 +9,7 @@ use crustline_chip::windows::{pipe, service};
 
 #[test]
 fn the_service_answers_one_program_after_another() {
-    std::thread::spawn(|| service::in_foreground(std::future::pending()));
+    std::thread::spawn(|| service::device_check_in_foreground(std::future::pending()));
     // Not a key of any chip, so the answer is a refusal, whether this
     // computer has a chip or not.
     let key = Key {

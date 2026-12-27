@@ -1,5 +1,6 @@
 use std::io::{IsTerminal, stdin, stdout};
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use crustline_client::hub::HubClient;
 use crustline_client::hub_list::HubList;
 use crustline_core::announcement::{self, Announcement, Kind, Purpose, Transport};
 use crustline_core::phrase::Entropy;
-use crustline_core::picture::{Picture, PictureHash};
+use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::Network;
 use crustline_hub::service;
 use crustline_net::hub::HubAddress;
@@ -22,6 +23,7 @@ use crustline_net::system_clock;
 use crustline_node::accounts::Accounts;
 use crustline_node::adapters::{self, Adapters, Right};
 use crustline_node::device::{DeviceCheck, read_roots};
+use crustline_node::door::Door;
 use crustline_node::endpoint::Endpoint;
 use crustline_node::home::Home;
 use crustline_node::hub_state::HubBoard;
@@ -31,12 +33,12 @@ use crustline_node::panel::access::{self, Access};
 use crustline_node::panel::config::Config;
 use crustline_node::panel::report::Server;
 use crustline_node::protected::{Protected, find_game};
-use crustline_node::publisher::{Destinations, HubSearch, Schedule, run};
+use crustline_node::publisher::{Destinations, Details, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
 use crustline_node::settings::{
-    AboutSettings, DeviceCheckKind, DeviceSettings, HostPort, HubSettings, LocalApiSettings,
-    Membership, PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility, parse_encoding,
-    sign_in_listen,
+    AboutSettings, DeviceCheckKind, DeviceSettings, DoorSettings, HostPort, HubSettings,
+    LocalApiSettings, Membership, PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility,
+    parse_encoding, read_picture, sign_in_listen,
 };
 use crustline_node::status::{self, Reports, Status};
 use crustline_relay::address::RelayAddress;
@@ -94,7 +96,8 @@ enum AdapterCommand {
     Add {
         /// Name to recognize it by, such as open-mp.
         name: String,
-        /// What it may do.
+        /// What it may do. The right to ban has to be named, because it is
+        /// not among the usual ones.
         #[arg(
             long,
             value_enum,
@@ -172,6 +175,14 @@ struct ManualOptions {
         conflicts_with = "sign_in_address"
     )]
     relays: Vec<RelayAddress>,
+    /// Let players who have signed in enter the game through the node. This is
+    /// where it listens for them, such as 0.0.0.0:7443 (UDP). The game server
+    /// needs no change.
+    #[arg(long, value_name = "ADDRESS", conflicts_with = "relays")]
+    door: Option<SocketAddr>,
+    /// Where the door leads, if it is not 127.0.0.1 with the port of --address.
+    #[arg(long, value_name = "HOST:PORT", requires = "door")]
+    door_to: Option<HostPort>,
     /// Most players at the same time. Comes from the game with --query.
     #[arg(long, default_value_t = 0, conflicts_with = "query")]
     max_players: u64,
@@ -404,6 +415,13 @@ impl Node {
                     picture: options.picture,
                     unknown: toml::Table::new(),
                 },
+                join: None,
+                game_certificate: None,
+                door: options.door.map(|listen| DoorSettings {
+                    listen: Some(listen),
+                    game: options.door_to,
+                    ..DoorSettings::default()
+                }),
                 project: None,
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
@@ -487,6 +505,28 @@ impl Node {
         // Port 0 means any free port.
         settings.listen = listener.local_addr()?;
         println!("ServerID: {}", hex::encode(identity.id().0));
+        let door = match settings.door() {
+            Some((listen, game)) => {
+                let now = system_clock();
+                let (start, admitted) = endpoint.with_accounts(|it| it.start_door(now))?;
+                let game = find_game(&game.host, game.port).await?;
+                let public = settings.door.as_ref().and_then(|door| door.public_port);
+                let public = public.map(NonZeroU16::get);
+                let door = Arc::new(Door::open(listen, public, game, start, admitted)?);
+                println!("door to the game: UDP {}, leads to {game}", door.port());
+                endpoint.open_door(&door);
+                let endpoint = endpoint.clone();
+                let ended = move |sessions: Vec<_>| {
+                    let endpoint = endpoint.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let end = endpoint.with_accounts(|it| it.end_sessions(&sessions));
+                        end.unwrap_or_else(|error| eprintln!("cannot end a visit: {error:#}"));
+                    });
+                };
+                Some(tokio::spawn(door.run(ended, closed(stopped.clone()))))
+            }
+            None => None,
+        };
         let players = endpoint.clone().serve(listener, closed(stopped.clone()));
         let players = tokio::spawn(players);
         // Runs longer than the rest, so that it hears the farewell of the server.
@@ -538,13 +578,42 @@ impl Node {
         let directory = self.home.as_ref().map(Home::settings);
         let directory = directory.as_deref().and_then(Path::parent);
         let directory = directory.unwrap_or(Path::new(""));
+        if let Some(game) = settings.game_certificate.clone() {
+            // Without it, no player could come in, so the owner sees it now.
+            game.read(directory)?;
+            let directory = directory.to_owned();
+            endpoint.show_game_certificate(move || {
+                let read = game.read(&directory);
+                read.inspect_err(|error| eprintln!("players cannot come in: {error:#}"))
+                    .ok()
+            });
+        }
         let mut pictures = Vec::new();
-        announcement.about.picture = add_picture(&mut pictures, &settings.about, directory);
+        announcement.about.picture = {
+            let path = settings.about.picture.as_deref();
+            add_picture(&mut pictures, path, directory, Size::List)
+        };
         if let (Some(Membership::Leader(project)), Some(about)) =
             (&mut membership, &settings.project)
         {
-            project.about.picture = add_picture(&mut pictures, &about.about, directory);
+            let path = about.about.picture.as_deref();
+            project.about.picture = add_picture(&mut pictures, path, directory, Size::List);
         }
+        let mut join_screen = None;
+        if let Some(join) = &settings.join {
+            let mut screen = join.to_screen()?;
+            let path = join.picture.as_deref();
+            screen.picture = add_picture(&mut pictures, path, directory, Size::Screen);
+            join_screen = Some(screen);
+        }
+        announcement.has_join_screen = join_screen.is_some();
+        let details = Details {
+            project: match membership {
+                Some(Membership::Leader(project)) => Some(project),
+                _ => None,
+            },
+            join_screen,
+        };
         let list = HubList::open(&self.hub_list)?;
         let destinations = Destinations {
             chosen,
@@ -615,10 +684,7 @@ impl Node {
                 run(
                     &mut identity,
                     &announcement,
-                    match &membership {
-                        Some(Membership::Leader(project)) => Some(project),
-                        _ => None,
-                    },
+                    &details,
                     reports,
                     destinations,
                     schedule,
@@ -650,6 +716,9 @@ impl Node {
         }
         // Players may finish what they have begun.
         players.await?;
+        if let Some(door) = door {
+            door.await?;
+        }
         drop(stopping_hub);
         if let Some(hub) = hub {
             hub.await??;
@@ -737,6 +806,7 @@ fn announcement(settings: &Settings) -> Announcement {
         compat: None,
         about: settings.about.to_about(),
         project: None,
+        has_join_screen: false,
     }
 }
 
@@ -744,12 +814,13 @@ fn announcement(settings: &Settings) -> Announcement {
 /// server goes online without a picture that cannot be used.
 fn add_picture(
     pictures: &mut Vec<Picture>,
-    about: &AboutSettings,
+    path: Option<&Path>,
     directory: &Path,
+    size: Size,
 ) -> Option<PictureHash> {
-    let picture = about.read_picture(directory);
-    let picture = picture.inspect_err(|error| eprintln!("no picture is shown: {error:#}"));
-    let picture = picture.ok().flatten()?;
+    let picture = read_picture(path?, directory, size);
+    let picture = picture.inspect_err(|error| eprintln!("a picture is not shown: {error:#}"));
+    let picture = picture.ok()?;
     let hash = picture.hash();
     pictures.push(picture);
     Some(hash)

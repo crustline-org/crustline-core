@@ -19,6 +19,7 @@ pub mod identity;
 pub mod join;
 pub mod phrase;
 pub mod picture;
+pub mod profile;
 pub mod project;
 pub mod record;
 pub mod signature;

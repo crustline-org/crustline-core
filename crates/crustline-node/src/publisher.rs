@@ -8,6 +8,7 @@ use crustline_client::finder::{Finder, Search};
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{Announcement, Endpoint, Kind};
 use crustline_core::picture::Picture;
+use crustline_core::profile::JoinScreen;
 use crustline_core::project::Project;
 use crustline_core::record::{Record, SubjectId};
 use crustline_net::failure::LastFailure;
@@ -85,19 +86,27 @@ pub struct HubSearch {
     pub wanted: usize,
 }
 
-/// How old the record of a project may be before it is signed again.
-const PROJECT_RENEWAL_MS: u64 = 24 * 3_600_000;
+/// What the server says less often than its announcement.
+#[derive(Clone, Debug, Default)]
+pub struct Details {
+    /// The one that the server leads.
+    pub project: Option<Project>,
+    /// Counts only if `has_join_screen` is set in the announcement.
+    pub join_screen: Option<JoinScreen>,
+}
+
+/// How old a record of [`Details`] may be before it is signed again.
+const DETAILS_RENEWAL_MS: u64 = 24 * 3_600_000;
 
 type Batch = Arc<Vec<Record>>;
 
 /// Announces the server until `stop` completes, then withdraws it from the
 /// catalogs. The name and the players come from `reports`. While there is no
-/// report, the server is not in the catalogs. `project` is the one that the
-/// server leads.
+/// report, the server is not in the catalogs.
 pub async fn run(
     identity: &mut LocalIdentity,
     announcement: &Announcement,
-    project: Option<&Project>,
+    details: &Details,
     mut reports: Reports,
     destinations: Destinations,
     schedule: Schedule,
@@ -148,10 +157,12 @@ pub async fn run(
     // What the Hubs were told last, and when.
     let mut told: Option<Status> = None;
     let mut told_at: Option<Instant> = None;
-    let mut project = project.map(|project| SignedProject {
-        project,
-        record: None,
-    });
+    let mut details = SignedDetails {
+        details,
+        game: &announcement.game,
+        records: Vec::new(),
+        ts: 0,
+    };
     tokio::pin!(stop);
     loop {
         let status = reports.borrow_and_update().clone();
@@ -166,10 +177,9 @@ pub async fn run(
         let is_first = told_at.is_none();
         let signed = sign(identity, announcement, status.as_ref(), &mut old_game);
         let signed = signed.and_then(|mut records| {
-            if let Some(project) = &mut project {
-                // The announcement stays the last one, see `listed_until`.
-                records.insert(records.len() - 1, project.record(identity)?);
-            }
+            // The announcement stays the last one, see `listed_until`.
+            let before = records.len() - 1;
+            records.splice(before..before, details.records(identity)?);
             Ok(records)
         });
         match signed {
@@ -216,23 +226,30 @@ fn endpoints_of(status: Option<&Status>) -> &[Endpoint] {
     status.map_or(&[], |status| &status.endpoints)
 }
 
-/// The project that the server leads, with its record.
-struct SignedProject<'a> {
-    project: &'a Project,
-    record: Option<Record>,
+struct SignedDetails<'a> {
+    details: &'a Details,
+    game: &'a str,
+    records: Vec<Record>,
+    /// When they were signed.
+    ts: u64,
 }
 
-impl SignedProject<'_> {
-    /// Signed again long before it ends, but not with each announcement, because
+impl SignedDetails<'_> {
+    /// Signed again long before they end, but not with each announcement, because
     /// every new version goes to all Hubs.
-    fn record(&mut self, identity: &mut LocalIdentity) -> Result<Record> {
+    fn records(&mut self, identity: &mut LocalIdentity) -> Result<Vec<Record>> {
         let now = system_clock();
-        let is_fresh = |record: &&Record| now < record.ts() + PROJECT_RENEWAL_MS;
-        if let Some(record) = self.record.as_ref().filter(is_fresh) {
-            return Ok(record.clone());
+        if now >= self.ts + DETAILS_RENEWAL_MS {
+            let mut records = Vec::new();
+            if let Some(project) = &self.details.project {
+                records.push(identity.announce_project(project, now)?);
+            }
+            if let Some(screen) = &self.details.join_screen {
+                records.push(identity.announce_join_screen(self.game, screen, now)?);
+            }
+            (self.records, self.ts) = (records, now);
         }
-        let record = identity.announce_project(self.project, now)?;
-        Ok(self.record.insert(record).clone())
+        Ok(self.records.clone())
     }
 }
 

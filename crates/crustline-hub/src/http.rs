@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
-use crustline_core::picture::{Picture, PictureHash};
+use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::{MAX_WIRE_SIZE, SubjectId};
 use serde::Deserialize;
 
@@ -292,7 +292,7 @@ async fn take_picture(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, 
     let Ok(Value::Bytes(bytes)) = cbor::decode(&body) else {
         return Err(Failure::BadRequest("expected a CBOR byte string"));
     };
-    let Ok(picture) = Picture::new(bytes) else {
+    let Ok(picture) = Picture::new(bytes, Size::Screen) else {
         return Err(Failure::BadRequest("the file cannot be used as a picture"));
     };
     let reception = hub
@@ -311,7 +311,7 @@ async fn picture(
         .with_store(move |store, now| store.picture(hash, now))
         .await?
         .ok_or(Failure::NotFound)?;
-    let picture = Picture::new(bytes).map_err(anyhow::Error::from)?;
+    let picture = Picture::new(bytes, Size::Screen).map_err(anyhow::Error::from)?;
     let headers = [
         (header::CONTENT_TYPE, picture.format().media_type()),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

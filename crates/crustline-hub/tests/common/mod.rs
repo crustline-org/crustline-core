@@ -6,7 +6,7 @@ use crustline_core::announcement::{About, Announcement};
 use crustline_core::cbor::Value;
 use crustline_core::identity::{NewDelegation, RootKeys};
 use crustline_core::phrase::Entropy;
-use crustline_core::picture::Picture;
+use crustline_core::picture::{Picture, Size};
 use crustline_core::record::{Draft, Network, Record, Signer, SubjectId};
 use crustline_core::signature::PublicKey;
 use ed25519_dalek::SigningKey;
@@ -110,6 +110,7 @@ impl Server {
                 ..About::default()
             },
             project: None,
+            has_join_screen: false,
         };
         let draft = Draft {
             tag: game.into(),
@@ -124,5 +125,5 @@ impl Server {
 pub fn picture(seed: u8, size: usize) -> Picture {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x02\0\0\0\x01\0".to_vec();
     bytes.resize(size, seed);
-    Picture::new(bytes).unwrap()
+    Picture::new(bytes, Size::Screen).unwrap()
 }

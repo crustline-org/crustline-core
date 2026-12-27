@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crustline_core::Code;
 use crustline_core::announcement::Announcement;
+use crustline_core::profile::JoinScreen;
 use crustline_core::project::Project;
 use crustline_core::record::{Network, Record, RecordHash, Signer, SubjectId};
 use crustline_core::verifier::Verifier;
@@ -24,6 +25,9 @@ pub struct Server {
     /// The project in [`Catalog::projects`] to which the server belongs. Both
     /// have confirmed it.
     pub project: Option<SubjectId>,
+    /// How the server looks while a player waits to come in. Only if the Hubs were
+    /// asked with [`crate::gather::Question::Visit`].
+    pub join_screen: Option<JoinScreen>,
 }
 
 /// A project with at least one server in the catalog.
@@ -102,6 +106,7 @@ pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
     }
     // A deletion is a version as well. It is dropped only here, because it
     // has to displace the older versions first.
+    let mut screens = HashMap::new();
     for (_, record, hubs) in newest.into_values() {
         if let Some(announcement) = Announcement::from_record(&record) {
             catalog.servers.push(Server {
@@ -111,10 +116,19 @@ pub fn merge(network: Network, answers: &[Vec<Entry>], now: u64) -> Catalog {
                 hubs,
                 record,
                 project: None,
+                join_screen: None,
             });
         } else if let Some(project) = Project::from_record(&record) {
             let id = record.subject_id();
             catalog.projects.push(ListedProject { id, project });
+        } else if let Some(screen) = JoinScreen::from_record(&record) {
+            screens.insert((record.subject_id(), record.tag().to_vec()), screen);
+        }
+    }
+    for server in &mut catalog.servers {
+        if server.announcement.has_join_screen {
+            let game = server.announcement.game.clone().into_bytes();
+            server.join_screen = screens.remove(&(server.id, game));
         }
     }
     catalog.join_projects();

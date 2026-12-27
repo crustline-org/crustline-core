@@ -306,14 +306,22 @@ pub fn remove_program(directory: &Path) -> Result<()> {
 const RULE: &str = "name=Crustline node";
 
 /// Lets players through the firewall of Windows.
-pub fn open_ports(ports: &[u16]) -> Result<Option<String>> {
+pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
+    // Both rules have the same name, so this removes both.
     let _ = remove_firewall_rule();
+    allow("protocol=TCP", tcp)?;
+    if let Some(port) = udp {
+        allow("protocol=UDP", &[port])?;
+    }
+    Ok(None)
+}
+
+fn allow(protocol: &str, ports: &[u16]) -> Result<()> {
     let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
     let ports = format!("localport={}", ports.join(","));
-    let options = [RULE, "dir=in", "action=allow", "protocol=TCP", &ports];
+    let options = [RULE, "dir=in", "action=allow", protocol, &ports];
     let rule = ["advfirewall", "firewall", "add", "rule"];
-    call("netsh", &[&rule[..], &options[..]].concat())?;
-    Ok(None)
+    call("netsh", &[&rule[..], &options[..]].concat()).map(drop)
 }
 
 fn remove_firewall_rule() -> Result<()> {

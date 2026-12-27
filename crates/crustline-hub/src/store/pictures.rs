@@ -7,7 +7,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use crustline_core::picture::{Picture, PictureHash, named_by};
+use crustline_core::picture::{Picture, PictureHash, Size, named_by};
+use crustline_core::profile;
 use crustline_core::record::{Record, SubjectId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -15,7 +16,7 @@ use super::Store;
 
 /// Most pictures of one server, which may name one for each of its games.
 pub const MAX_PICTURES: usize = 8;
-/// Largest sum of all pictures, in bytes. Room for ten thousand of the largest.
+/// Largest sum of all pictures, in bytes. Room for thousands of servers.
 pub(super) const MAX_SIZE: u64 = 1 << 30;
 
 /// Created whenever a database is opened, like the table of Hubs. The size is
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS blocked_pictures (
 
 -- What may be stored and shown.
 CREATE TEMP VIEW allowed_pictures AS
-    SELECT picture_uses.hash, picture_uses.subject, first_seen, valid_until
+    SELECT picture_uses.hash, picture_uses.subject, first_seen, valid_until, type
     FROM picture_uses
     JOIN records ON records.row = picture_uses.record
     JOIN identities ON identities.id = picture_uses.subject
@@ -60,7 +61,8 @@ CREATE TEMP VIEW allowed_pictures AS
 pub enum Reception {
     Accepted,
     Duplicate,
-    /// No valid record names it, it is blocked, or there is no room.
+    /// No valid record names it for a use that permits its size, it is blocked,
+    /// or there is no room.
     Unwanted,
 }
 
@@ -116,13 +118,31 @@ pub(super) fn total_size(db: &Connection) -> Result<u64> {
     Ok(query.query_row([], |row| row.get(0))?)
 }
 
-/// When this Hub first saw a server that names this picture. `None` if the
-/// picture may not be stored or shown.
-fn allowed_since(db: &Connection, hash: PictureHash, now: u64) -> Result<Option<u64>> {
+/// Why a picture may be stored and shown.
+struct Permission {
+    /// When this Hub first saw a server that names it.
+    since: u64,
+    /// The largest use.
+    size: Size,
+}
+
+fn permission(db: &Connection, hash: PictureHash, now: u64) -> Result<Option<Permission>> {
     let mut query = db.prepare_cached(
-        "SELECT min(first_seen) FROM allowed_pictures WHERE hash = ?1 AND valid_until >= ?2",
+        "SELECT min(first_seen), max(type = ?3) FROM allowed_pictures
+         WHERE hash = ?1 AND valid_until >= ?2",
     )?;
-    Ok(query.query_row(params![hash.0, now], |row| row.get(0))?)
+    let permission = query.query_row(params![hash.0, now, profile::KIND], |row| {
+        let Some(since) = row.get(0)? else {
+            return Ok(None);
+        };
+        let size = if row.get(1)? {
+            Size::Screen
+        } else {
+            Size::List
+        };
+        Ok(Some(Permission { since, size }))
+    });
+    Ok(permission?)
 }
 
 fn is_stored(db: &Connection, hash: PictureHash) -> Result<bool> {
@@ -144,10 +164,10 @@ fn newest(db: &Connection) -> Result<Option<(PictureHash, u64)>> {
 impl Store {
     /// Whether a picture is missing here and would be kept.
     pub fn wants_picture(&self, hash: PictureHash, now: u64) -> Result<bool> {
-        let Some(since) = allowed_since(&self.db, hash, now)? else {
+        let Some(Permission { since, size }) = permission(&self.db, hash, now)? else {
             return Ok(false);
         };
-        Ok(!is_stored(&self.db, hash)? && self.has_room_for(Picture::MAX_SIZE, since)?)
+        Ok(!is_stored(&self.db, hash)? && self.has_room_for(size.max_bytes(), since)?)
     }
 
     /// Whether there is room, or would be without the pictures of servers that
@@ -181,7 +201,9 @@ impl Store {
     /// Stores a picture if a valid record names it.
     pub fn take_picture(&mut self, picture: &Picture, now: u64) -> Result<Reception> {
         let (hash, bytes) = (picture.hash(), picture.bytes());
-        let Some(since) = allowed_since(&self.db, hash, now)? else {
+        let permission = permission(&self.db, hash, now)?;
+        let permission = permission.filter(|permission| picture.fits(permission.size));
+        let Some(Permission { since, .. }) = permission else {
             return Ok(Reception::Unwanted);
         };
         if is_stored(&self.db, hash)? {
@@ -207,7 +229,7 @@ impl Store {
 
     /// `None` if it is not here, or may no longer be shown.
     pub fn picture(&self, hash: PictureHash, now: u64) -> Result<Option<Vec<u8>>> {
-        if allowed_since(&self.db, hash, now)?.is_none() {
+        if permission(&self.db, hash, now)?.is_none() {
             return Ok(None);
         }
         let mut query = self

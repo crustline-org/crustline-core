@@ -62,15 +62,15 @@ Only Windows is supported so far. The code is in `crates/crustline-chip`.
 | Part | Runs as | What it does |
 |---|---|---|
 | The game or the launcher | The player | Reads the certificates of the chip. Creates an attestation key and a login key in the chip. Certifies the login key. Signs every sign-in |
-| The service `CrustlineDeviceCheck` | The system | Unwraps the secret of a server (step 3). Nothing else |
+| The service `CrustlineDeviceCheck` | The system | Unwraps the secret of a server (step 3). For the device check, nothing else |
 
 The keys are two files beside the player's other settings, in `%LOCALAPPDATA%\Crustline\device`. The chip has encrypted them for itself, so they are of no use on another computer. If the chip does not take them any more, for example after it was reset, the game makes new ones, and each server asks the computer to enroll again. The computer is still the same one to the server, because that follows from the endorsement key.
 
-The service exists because Windows lets only the system and administrators use the endorsement key. It listens on the pipe `\\.\pipe\crustline-chip`, which people who have signed in at the computer may use. A request carries an attestation key and the challenge of a server, and the answer is the secret. The service keeps nothing between requests and holds no keys.
+The service exists because Windows lets only the system and administrators use the endorsement key. It listens on the pipe `\\.\pipe\crustline-chip`, which people who have signed in at the computer may use. A request carries an attestation key and the challenge of a server, and the answer is the secret. For the device check it keeps nothing between requests. The same service also [keeps the secret of the player](player-keeper.md), on another pipe.
 
 Windows keeps this step from ordinary programs so that a program cannot show somebody which computer it runs on without the user knowing. Once the service is installed, any program of a signed-in user can prove to a server it chooses that it runs on this computer. That is the price of D7, and the player agrees to it when they install the service.
 
-`crustline-chip.exe install`, run as an administrator, copies the program to `%ProgramFiles%\Crustline device check`, where only administrators can replace it, and registers the service. `crustline-chip.exe uninstall` removes both.
+`crustline-chip.exe install`, run as an administrator, copies the program to `%ProgramFiles%\Crustline device check`, where only administrators can replace it, and registers the service. `crustline-chip.exe uninstall` removes both, but not the [players](player-keeper.md).
 
 `tools/device-trial` puts the chip of a computer through the whole check, with the program in the place of the server.
 

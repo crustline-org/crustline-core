@@ -5,9 +5,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use crustline_core::Code;
 use crustline_core::cbor::{self, Value};
-use crustline_core::picture::{Picture, PictureHash};
+use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::{Network, Record, SubjectId};
 use crustline_core::verifier::Verifier;
+use crustline_core::{announcement, profile};
 use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::reach::{self, Report};
 use crustline_net::system_clock;
@@ -26,7 +27,7 @@ pub struct HubClient {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub identity: Vec<Vec<u8>>,
-    /// Or the record of the project that the server leads.
+    /// Also its profile, or the record of the project that the server leads.
     pub announcements: Vec<Vec<u8>>,
 }
 
@@ -129,8 +130,8 @@ impl HubClient {
     }
 
     /// `None` if the Hub does not have the picture. Another one may.
-    pub async fn picture(&self, hash: PictureHash) -> Result<Option<Picture>> {
-        self.connector.picture(hash).await
+    pub async fn picture(&self, hash: PictureHash, size: Size) -> Result<Option<Picture>> {
+        self.connector.picture(hash, size).await
     }
 
     /// Delivers the catalog, or the part that belongs to one game, page by page.
@@ -186,11 +187,22 @@ impl HubClient {
 
     /// What the Hub knows about one server. Empty if it knows nothing.
     pub async fn server(&self, id: SubjectId) -> Result<Entry> {
-        let entry = self.read_server(id).await?;
+        self.read_consistently(id, &[announcement::KIND]).await
+    }
+
+    /// The same with the profile, which says how the server looks while a player
+    /// waits to come in.
+    pub async fn server_with_profile(&self, id: SubjectId) -> Result<Entry> {
+        let kinds = [announcement::KIND, profile::KIND];
+        self.read_consistently(id, &kinds).await
+    }
+
+    async fn read_consistently(&self, id: SubjectId, kinds: &[&str]) -> Result<Entry> {
+        let entry = self.read_server(id, kinds).await?;
         if self.is_consistent(&entry) {
             return Ok(entry);
         }
-        self.read_server(id).await
+        self.read_server(id, kinds).await
     }
 
     /// Reads the identity first and the announcements after it. If the server
@@ -205,7 +217,7 @@ impl HubClient {
         announcements.all(|wire| !matches!(verifier.process(wire, now), Err(Code::BadChain)))
     }
 
-    async fn read_server(&self, id: SubjectId) -> Result<Entry> {
+    async fn read_server(&self, id: SubjectId, kinds: &[&str]) -> Result<Entry> {
         let id = hex::encode(id.0);
         let Some(identity) = self.get(&format!("id/{id}"), &[]).await? else {
             return Ok(Entry::default());
@@ -216,13 +228,15 @@ impl HubClient {
         };
         let mut identity = vec![inception];
         identity.extend(byte_strings(delegations)?);
-        let page = self
-            .get(&format!("records/server.announce/{id}"), &[])
-            .await?;
-        let [announcements, _next] = fields(page.context("the Hub serves no records")?)?;
+        let mut announcements = Vec::new();
+        for kind in kinds {
+            let page = self.get(&format!("records/{kind}/{id}"), &[]).await?;
+            let [records, _next] = fields(page.context("the Hub serves no records")?)?;
+            announcements.extend(byte_strings(records)?);
+        }
         Ok(Entry {
             identity,
-            announcements: byte_strings(announcements)?,
+            announcements,
         })
     }
 

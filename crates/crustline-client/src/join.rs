@@ -4,23 +4,22 @@ use std::fmt;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use crustline_chip::keeper::{Player, Question};
 use crustline_core::Code;
 use crustline_core::announcement::{Endpoint, Purpose, Transport};
 use crustline_core::cbor::Value;
 use crustline_core::compat::Descriptor;
-use crustline_core::identity::ENDPOINT;
-use crustline_core::join::{Attempt, Place, player_key};
-use crustline_core::phrase::Entropy;
+use crustline_core::join::{Attempt, GameCertificate, Place, server_key};
 use crustline_core::record::{Network, SubjectId};
-use crustline_core::verifier::Verifier;
+use crustline_net::door::Pass;
 use crustline_net::hub::HubAddress;
-use crustline_net::identity::SLOT;
 use crustline_net::outgoing::{AddressRange, resolve};
 use crustline_net::random;
 use crustline_net::tls::{Connection, Refused, Unready};
 use tokio::net::ToSocketAddrs;
 
 use crate::device::{Chip, DeviceRequired, key_name};
+use crate::door::Door;
 
 /// For a complete attempt with one address.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,8 +27,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// take half a minute to make its keys.
 const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(150);
 const MAX_ANSWER: usize = 64 * 1024;
-/// For the list of Hubs, without which the player is signed in as well.
-const HUBS_TIMEOUT: Duration = Duration::from_secs(2);
+/// For each question after the sign-in, which is valid without an answer.
+const EXTRA_TIMEOUT: Duration = Duration::from_secs(2);
 /// Most Hubs that are taken from one server.
 const MAX_HUBS: usize = 16;
 
@@ -57,6 +56,10 @@ pub struct Joined {
     pub identity: Vec<Vec<u8>>,
     /// Hubs that the server says it uses. Empty if it does not tell.
     pub hubs: Vec<HubAddress>,
+    /// By what the game recognizes the game server. Not every game needs it.
+    pub game_certificate: Option<GameCertificate>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// Whoever has it is taken for the player, so it goes only to the game.
@@ -75,11 +78,11 @@ pub async fn join(
     target: &Target<'_>,
     endpoints: &[Endpoint],
     allowed: &[AddressRange],
-    secret: &Entropy,
+    player: &dyn Player,
     now: u64,
     nickname: Option<&str>,
 ) -> Result<Joined> {
-    join_from(target, endpoints, allowed, secret, now, nickname, None).await
+    join_from(target, endpoints, allowed, player, now, nickname, None).await
 }
 
 /// As [`join`], from a computer with a chip. On a server that checks devices
@@ -90,7 +93,7 @@ pub async fn join_from(
     target: &Target<'_>,
     endpoints: &[Endpoint],
     allowed: &[AddressRange],
-    secret: &Entropy,
+    player: &dyn Player,
     now: u64,
     nickname: Option<&str>,
     chip: Option<&dyn Chip>,
@@ -104,7 +107,7 @@ pub async fn join_from(
     endpoints.sort_by_key(|endpoint| endpoint.priority);
     let mut last = None;
     for Endpoint { host, port, .. } in endpoints {
-        let attempt = join_at(target, (host, *port), allowed, secret, now, nickname, chip);
+        let attempt = join_at(target, (host, *port), allowed, player, now, nickname, chip);
         let limit = if chip.is_some() {
             ENROLLMENT_TIMEOUT
         } else {
@@ -127,7 +130,7 @@ async fn join_at(
     target: &Target<'_>,
     (host, port): (&str, u16),
     allowed: &[AddressRange],
-    secret: &Entropy,
+    player: &dyn Player,
     now: u64,
     nickname: Option<&str>,
     chip: Option<&dyn Chip>,
@@ -135,15 +138,16 @@ async fn join_at(
     let addresses = resolve(host, port, allowed).await?;
     let mut connection = NodeConnection::open(addresses.as_slice()).await?;
     let mut started = connection.begin(target, now).await?;
-    let key = player_key(secret, target.server);
-    let player = key.verifying_key().to_bytes();
+    let key = player.key(target.server)?;
     // A server that does not check devices is not shown the chip.
     let chip = match (started.checks_device, chip) {
         (false, _) => None,
         (true, Some(chip)) => Some(chip),
         (true, None) => bail!(DeviceRequired),
     };
-    let mut accepted = connection.sign_in(&started, secret, nickname, chip).await;
+    let mut accepted = connection
+        .sign_in(target, &started, player, nickname, chip)
+        .await;
     if let (Some(chip), Err(error)) = (chip, &accepted)
         && error.is::<Unready>()
     {
@@ -151,22 +155,26 @@ async fn join_at(
         connection.enroll(chip).await?;
         started = connection.begin(target, now).await?;
         accepted = connection
-            .sign_in(&started, secret, nickname, Some(chip))
+            .sign_in(target, &started, player, nickname, Some(chip))
             .await;
     }
     let accepted = accepted.map_err(|error| match error.downcast::<Refused>() {
         Ok(Refused(reason)) => Refusal(reason).into(),
         Err(error) => error,
     })?;
-    let hubs = tokio::time::timeout(HUBS_TIMEOUT, connection.hubs()).await;
+    // This connection has been proven to end at the server.
+    let certificate = tokio::time::timeout(EXTRA_TIMEOUT, connection.game_certificate()).await;
+    let hubs = tokio::time::timeout(EXTRA_TIMEOUT, connection.hubs()).await;
     Ok(Joined {
-        player,
+        player: key,
         is_new: accepted.is_new,
         token: accepted.token,
         compat: started.compat,
         present: accepted.present,
         identity: started.identity,
         hubs: hubs.ok().and_then(Result::ok).unwrap_or_default(),
+        door: accepted.door,
+        game_certificate: certificate.ok().and_then(Result::ok),
     })
 }
 
@@ -177,6 +185,8 @@ pub struct NodeConnection(Connection);
 /// The server has proven that this connection ends at it.
 pub struct Started {
     pub attempt: Attempt,
+    /// The signature of the server for the attempt.
+    pub proof: [u8; 64],
     pub identity: Vec<Vec<u8>>,
     pub compat: Descriptor,
     /// The server lets in only computers that pass the device check.
@@ -190,6 +200,8 @@ pub struct Accepted {
     /// Who is in the test room.
     pub present: Vec<[u8; 32]>,
     pub token: Option<Token>,
+    /// Set if the game is entered through the node.
+    pub door: Option<Door>,
 }
 
 /// What the chip of the computer adds to a sign-in.
@@ -269,12 +281,21 @@ impl NodeConnection {
             channel: self.0.channel(),
             expires,
         };
-        let key = server_key(target, &identity, now).map_err(Impostor::Identity)?;
-        if !attempt.is_signed_by_node(&key, &sized(signature)?) {
+        let key = server_key(
+            target.network,
+            target.server,
+            target.identity,
+            &identity,
+            now,
+        )
+        .map_err(Impostor::Identity)?;
+        let proof = sized(signature)?;
+        if !attempt.is_signed_by_node(&key, &proof) {
             bail!(Impostor::Proof);
         }
         Ok(Started {
             attempt,
+            proof,
             identity,
             compat,
             checks_device,
@@ -284,18 +305,18 @@ impl NodeConnection {
     /// Answers the attempt as the player, and with the chip if there is one.
     async fn sign_in(
         &mut self,
+        target: &Target<'_>,
         started: &Started,
-        secret: &Entropy,
+        player: &dyn Player,
         nickname: Option<&str>,
         chip: Option<&dyn Chip>,
     ) -> Result<Accepted> {
         let attempt = &started.attempt;
-        let key = player_key(secret, attempt.server);
-        let player = key.verifying_key().to_bytes();
+        let key = player.key(attempt.server)?;
         let device = match chip {
             Some(chip) => Some((
                 key_name(&chip.login_key()?),
-                chip.sign(&attempt.device_message(&player))?,
+                chip.sign(&attempt.device_message(&key))?,
             )),
             None => None,
         };
@@ -303,8 +324,13 @@ impl NodeConnection {
             key: name,
             signature,
         });
-        let signature = attempt.sign_as_player(&key);
-        self.finish_from(&attempt.server_nonce, &player, &signature, nickname, device)
+        let signature = player.sign(&Question {
+            attempt: attempt.clone(),
+            proof: started.proof,
+            known: target.identity.to_vec(),
+            shown: started.identity.clone(),
+        })?;
+        self.finish_from(&attempt.server_nonce, &key, &signature, nickname, device)
             .await
     }
 
@@ -381,6 +407,8 @@ impl NodeConnection {
             }
         }
         let answer = self.post("finish", items).await?;
+        let pass = field(&answer, 4).and_then(Pass::from_value);
+        let door = pass.map(|pass| Door::new(self.0.peer().ip(), pass));
         let token = match fields(answer.clone()) {
             Ok([_, _, Value::Text(text), Value::Uint(expires)]) => Some(Token { text, expires }),
             _ => None,
@@ -393,6 +421,7 @@ impl NodeConnection {
             is_new,
             present,
             token,
+            door,
         })
     }
 
@@ -406,6 +435,14 @@ impl NodeConnection {
             _ => None,
         });
         Ok(hubs.take(MAX_HUBS).collect())
+    }
+
+    /// By what the game recognizes the game server. Ask only after
+    /// [`Self::begin`]: before, somebody else may answer.
+    pub async fn game_certificate(&mut self) -> Result<GameCertificate> {
+        let path = "/crustline/v1/game-certificate";
+        let answer = self.0.get(path, MAX_ANSWER).await?;
+        GameCertificate::from_value(answer).context(MALFORMED)
     }
 
     async fn post(&mut self, step: &str, items: Vec<Value>) -> Result<Value> {
@@ -423,27 +460,13 @@ pub fn verify_game_server(
     signature: &[u8; 64],
     now: u64,
 ) -> Result<(), Impostor> {
-    let key = server_key(target, shown, now).map_err(Impostor::Identity)?;
+    let key = server_key(target.network, target.server, target.identity, shown, now)
+        .map_err(Impostor::Identity)?;
     if attempt.is_signed_by_node(&key, signature) {
         Ok(())
     } else {
         Err(Impostor::Proof)
     }
-}
-
-/// Finds the current working key of the server. A dispute or a newer key
-/// among the records known before makes the server's own records invalid.
-fn server_key(target: &Target<'_>, shown: &[Vec<u8>], now: u64) -> Result<[u8; 32], Code> {
-    let mut verifier = Verifier::new(target.network);
-    for wire in target.identity {
-        // Records known before may have expired since.
-        let _ = verifier.process(wire, now);
-    }
-    for wire in shown {
-        verifier.process(wire, now)?;
-    }
-    let identity = verifier.identity(target.server).ok_or(Code::BadChain)?;
-    identity.working_key(SLOT, ENDPOINT, now).copied()
 }
 
 const MALFORMED: &str = "the answer of the server is malformed";

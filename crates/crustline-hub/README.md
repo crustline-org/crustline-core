@@ -77,9 +77,9 @@ The pictures below have a limit of their own, also about 1 GiB, and room is made
 
 ## Pictures
 
-Servers and projects can have a small picture for lists. Their records have only its hash. The node gives the file to its Hubs, and Hubs get missing files from their neighbours. Clients compare the file with the hash.
+Servers and projects can have a small picture for lists, and servers a larger one for the [join screen](../crustline-node/README.md#your-own-join-screen). Their records have only its hash. The node gives the file to its Hubs, and Hubs get missing files from their neighbours. Clients compare the file with the hash.
 
-A Hub is not a place for any file. It keeps a picture only while a valid record names it, takes at most 8 for one identity, and accepts only PNG and JPEG files of up to 96 KiB with up to 640 pixels on each side. It reads only the beginning of the file, so programs that draw it must treat it like anything else from a stranger.
+A Hub is not a place for any file. It keeps a picture only while a valid record names it, takes at most 8 for one identity, and accepts only PNG and JPEG files of up to 96 KiB with up to 640 pixels on each side, or up to 240 KiB and 1920 pixels for a join screen. It reads only the beginning of the file, so programs that draw it must treat it like anything else from a stranger.
 
 The operator decides what the own Hub shows, also while it runs:
 

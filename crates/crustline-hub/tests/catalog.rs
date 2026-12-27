@@ -19,6 +19,7 @@ fn listed(server: &Server, game: &str) -> Record {
         compat: None,
         about: Default::default(),
         project: None,
+        has_join_screen: false,
     };
     let mut draft = server.draft(NOW, "");
     draft.tag = game.into();
