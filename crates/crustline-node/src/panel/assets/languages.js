@@ -45,6 +45,10 @@ const ru = {
   'Hubs': 'Хабы',
   'The node publishes to no Hub.': 'Узел не публикует сервер ни на одном хабе.',
   'Checks': 'Проверки',
+  'Check again': 'Проверить ещё раз',
+  'Open settings': 'Открыть настройки',
+  'Your server in the list': 'Ваш сервер в списке',
+  'Change': 'Изменить',
   'Waiting': 'Ожидание',
   'Listed': 'В списке',
   'No answer': 'Нет ответа',
@@ -65,8 +69,8 @@ const ru = {
 
   // Players and bans
   'Players': 'Игроки',
-  'Everyone who has signed in to this server with Crustline.':
-    'Все, кто входил на этот сервер через Crustline.',
+  'Everyone who has signed in to this server with OpenTrack.':
+    'Все, кто входил на этот сервер через OpenTrack.',
   'Find by nickname or start of the key': 'Поиск по нику или началу ключа',
   'Nickname or start of the key': 'Ник или начало ключа',
   'Nickname': 'Ник',
@@ -132,7 +136,7 @@ const ru = {
   'Version': 'Версия',
   'Running since': 'Работает с',
   'Sign-in methods': 'Способы входа',
-  'Crustline key': 'Ключ Crustline',
+  'OpenTrack key': 'Ключ OpenTrack',
   'Panel access': 'Доступ к панели',
   'This machine only': 'Только с этой машины',
 
