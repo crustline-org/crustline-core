@@ -3,9 +3,10 @@ mod common;
 use common::{NET, NOW, Server};
 use crustline_core::announcement::Announcement;
 use crustline_core::cbor::Value;
+use crustline_core::project::{self, Project};
 use crustline_core::record::Record;
 use crustline_core::verifier::Verifier;
-use crustline_hub::store::{CatalogPage, Store};
+use crustline_hub::store::{CatalogPage, Scope, Store};
 
 fn listed(server: &Server, game: &str) -> Record {
     let announcement = Announcement {
@@ -14,8 +15,11 @@ fn listed(server: &Server, game: &str) -> Record {
         endpoints: Vec::new(),
         players: 0,
         max_players: 8,
+        queue: 0,
         compat: None,
         about: Default::default(),
+        project: None,
+        has_join_screen: false,
     };
     let mut draft = server.draft(NOW, "");
     draft.tag = game.into();
@@ -108,4 +112,43 @@ fn servers_leave_the_catalog() {
     let end = listed(&servers[2], "chess").expires();
     let page = store.servers(None, 0, end).unwrap();
     assert!(page.servers.is_empty());
+}
+
+#[test]
+fn projects_are_listed_by_game() {
+    let servers: Vec<_> = (0..8).map(Server::new).collect();
+    let mut store = store_with(&servers, |_| "chess");
+    for (index, server) in servers.iter().enumerate() {
+        let game = ["chess", "go"][index % 2];
+        let project = Project {
+            name: "A project".into(),
+            game: game.into(),
+            servers: vec![server.id(); 150],
+            about: Default::default(),
+        };
+        let mut draft = server.draft(NOW, "");
+        draft.kind = project::KIND.into();
+        draft.tag = game.into();
+        draft.body = project.to_body();
+        publish(&mut store, &draft.sign(&server.key).unwrap());
+    }
+    let count = |store: &Store, game| {
+        let (mut found, mut after) = (0, 0);
+        loop {
+            let page = store.projects(game, after, NOW).unwrap();
+            assert!(!page.servers.is_empty() || page.next.is_none());
+            found += page.servers.len();
+            match page.next {
+                Some(next) => after = next,
+                None => return found,
+            }
+        }
+    };
+    assert_eq!(count(&store, None), 8);
+    assert_eq!(count(&store, Some("go")), 4);
+    assert_eq!(count(&store, Some("other")), 0);
+    // They are not servers.
+    assert_eq!(store.servers(None, 0, NOW).unwrap().servers.len(), 8);
+    store.set_scope(Scope::new(["go".to_owned()])).unwrap();
+    assert_eq!(count(&store, None), 4);
 }

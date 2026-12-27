@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use crust_updater::RepoId;
 use crustline_core::record::Network;
 use crustline_hub::service;
+use crustline_hub::store::PictureDesk;
 use crustline_net::hub::HubAddress;
 use crustline_net::identity::{LocalIdentity, new_entropy};
 use crustline_net::outgoing::AddressRange;
@@ -35,9 +36,41 @@ enum Command {
         #[arg(long, value_parser = parse_network)]
         network: Network,
     },
+    /// See and block the pictures that this Hub shows. Works while it runs.
+    Pictures {
+        /// Database file of the Hub.
+        #[arg(long, default_value = DATABASE_FILE)]
+        database: PathBuf,
+        #[command(subcommand)]
+        action: PictureAction,
+    },
 }
 
+#[derive(Subcommand)]
+enum PictureAction {
+    /// Show the stored pictures with their servers, and what is blocked.
+    List,
+    /// Never show a picture again, or any picture of a server. Other Hubs
+    /// decide for themselves.
+    Block {
+        /// SHA-256 of the picture, or the ServerID.
+        #[arg(value_parser = parse_id)]
+        id: Id,
+    },
+    /// Take back a block.
+    Allow {
+        /// SHA-256 of the picture, or the ServerID.
+        #[arg(value_parser = parse_id)]
+        id: Id,
+    },
+}
+
+/// Of a picture or of a server.
+#[derive(Clone, Copy)]
+struct Id([u8; 32]);
+
 const IDENTITY_FILE: &str = "hub.identity";
+const DATABASE_FILE: &str = "hub.db";
 
 #[derive(Args)]
 struct RunOptions {
@@ -46,7 +79,7 @@ struct RunOptions {
     #[arg(long, default_value = IDENTITY_FILE)]
     identity: PathBuf,
     /// Database file. Must be on a local disk.
-    #[arg(long, default_value = "hub.db")]
+    #[arg(long, default_value = DATABASE_FILE)]
     database: PathBuf,
     /// Address to listen on.
     #[arg(long, default_value = "127.0.0.1:8443")]
@@ -109,11 +142,18 @@ fn parse_network(text: &str) -> Result<Network, hex::FromHexError> {
     Ok(Network(network))
 }
 
+fn parse_id(text: &str) -> Result<Id, hex::FromHexError> {
+    let mut id = [0; 32];
+    hex::decode_to_slice(text, &mut id)?;
+    Ok(Id(id))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let options = Options::parse();
     match options.command {
         Some(Command::Init { identity, network }) => init(&identity, network),
+        Some(Command::Pictures { database, action }) => pictures(&database, action),
         None => run(options.run).await,
     }
 }
@@ -125,6 +165,32 @@ fn init(path: &Path, network: Network) -> Result<()> {
     println!("Recovery phrase:\n\n{}\n", *entropy.to_phrase());
     println!("Write it down and keep it secret. It is not stored anywhere, and whoever has");
     println!("it can pretend to be this Hub.");
+    Ok(())
+}
+
+fn pictures(database: &Path, action: PictureAction) -> Result<()> {
+    let desk = PictureDesk::open(database)?;
+    match action {
+        PictureAction::List => {
+            for picture in desk.list()? {
+                println!("{}  {} bytes", hex::encode(picture.hash.0), picture.size);
+                for server in picture.servers {
+                    println!("  server {}", hex::encode(server.0));
+                }
+            }
+            for id in desk.blocked()? {
+                println!("blocked {}", hex::encode(id));
+            }
+        }
+        PictureAction::Block { id } => {
+            desk.block(id.0)?;
+            println!("Blocked. This Hub no longer shows it.");
+        }
+        PictureAction::Allow { id } => {
+            ensure!(desk.allow(id.0)?, "it was not blocked");
+            println!("Allowed again. The Hub gets the picture back by itself.");
+        }
+    }
     Ok(())
 }
 

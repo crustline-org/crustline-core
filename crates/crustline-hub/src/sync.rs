@@ -6,11 +6,18 @@ use anyhow::{Result, ensure};
 use crustline_core::DELTA_MS;
 use crustline_core::record::RecordHash;
 
+use crate::client::HttpPeer;
 use crate::http::Hub;
 use crate::store::{Header, HeadsPage, LogPage, MAX_FETCH, Position, Scope};
 
 /// Bounds the work caused by one neighbour in one session.
 const MAX_PAGES: usize = 10_000;
+
+/// Most pictures to get from one neighbour in one synchronization.
+const MAX_PICTURES: usize = 256;
+/// How many pictures in a row a neighbour may not have before the rest is left
+/// for the next time. Older Hubs have none.
+const MAX_MISSES: usize = 8;
 
 /// Another Hub, as seen by the reader. Its answers are not trusted.
 pub trait Peer: Sync {
@@ -72,6 +79,27 @@ pub async fn pull(hub: &Arc<Hub>, name: &str, peer: &impl Peer) -> Result<()> {
         let scope = peer.scope().await?;
         let name = name.to_owned();
         hub.with_store(move |store, _| store.finish_recovery(&name, scope))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Gets pictures that this Hub misses.
+pub async fn pull_pictures(hub: &Arc<Hub>, peer: &HttpPeer) -> Result<()> {
+    let missing = hub
+        .with_store(|store, now| store.missing_pictures(MAX_PICTURES, now))
+        .await?;
+    let mut misses = 0;
+    for hash in missing {
+        let Some(picture) = peer.picture(hash).await? else {
+            misses += 1;
+            if misses == MAX_MISSES {
+                break;
+            }
+            continue;
+        };
+        misses = 0;
+        hub.with_store(move |store, now| store.take_picture(&picture, now))
             .await?;
     }
     Ok(())

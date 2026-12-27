@@ -7,6 +7,7 @@ use crustline_core::record::{Network, Record, RecordHash, RecordType, Signer, ma
 use crustline_core::{Code, DELTA_MS};
 use rusqlite::{OptionalExtension, Transaction, params};
 
+use super::pictures::note_use;
 use super::replicate::{Header, append_change};
 use super::room::check_count;
 use super::scope::Scope;
@@ -378,6 +379,7 @@ fn put_version(tx: &Transaction, new: &Valid) -> Result<()> {
         record.wire(),
         Announcement::from_record(record).map(|announcement| announcement.game)
     ])?;
+    note_use(tx, record, tx.last_insert_rowid())?;
     tx.prepare_cached(
         "INSERT OR REPLACE INTO versions (type, subject, tag, generation, ts, hash, keep_until)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

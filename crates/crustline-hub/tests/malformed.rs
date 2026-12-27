@@ -140,8 +140,11 @@ fn announce(server: &Server, ts: u64, name: &str) -> Record {
         endpoints: vec![endpoint],
         players: 1,
         max_players: 2,
+        queue: 0,
         compat: None,
         about: Default::default(),
+        project: None,
+        has_join_screen: false,
     };
     let mut draft = server.draft(ts, name);
     draft.body = announcement.to_body();

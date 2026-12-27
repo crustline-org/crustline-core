@@ -1,6 +1,6 @@
 [package]
 name = "crustline-chip"
-description = "Crustline device check on the player's computer: talks to its TPM 2.0 chip"
+description = "Crustline service on the player's computer: the TPM 2.0 chip and the secret of the player"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -15,8 +15,11 @@ unsafe_code = "deny"
 
 [dependencies]
 anyhow = "1"
+crustline-core = { path = "../crustline-core" }
 getrandom = "0.4.4"
+hex = "0.4.3"
 sha2 = "0.11.3"
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -26,11 +29,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
     "Win32_System_TpmBaseServices",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
 crustline-device = { path = "../crustline-device", features = ["software-chip"] }
+ed25519-dalek = "3.0.0"
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 rsa = { version = "0.10.0", default-features = false, features = ["encoding", "pkcs1v15", "std"] }
 sha2 = "0.11.3"

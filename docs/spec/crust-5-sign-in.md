@@ -71,7 +71,8 @@ finish-answer = {
   1 => [* bytes .size 32],   ; present: players in the test room
   2 => text,                 ; token: lets the player into the game
   3 => uint,                 ; token_expires, Unix milliseconds
-  * uint => any              ; unknown fields, keys 4 and above
+  ? 4 => door,               ; the player may enter the game through the node
+  * uint => any              ; unknown fields, keys 5 and above
 }
 ```
 
@@ -81,6 +82,41 @@ finish-answer = {
 | `finish` | `/crustline/v1/join/finish` |
 
 A node may also answer `GET /crustline/v1/hubs` on the same connection with the Hubs that show it, as an array of at most 16 texts such as `https://192.0.2.1:8443#<HubID>`. A client treats them as claims: it uses a Hub only after the Hub has proven its HubID, and does not connect to local addresses without the permission of the user. If a node does not know the path, the sign-in is still valid.
+
+A game with an encrypted connection of its own needs to know by what it recognizes the game server. After `begin`, a client may ask `GET /crustline/v1/game-certificate` on the same connection:
+
+```cddl
+game-certificate = {
+  0 => bstr,                 ; the certificate in DER, at most 16 KiB
+  1 => text,                 ; the name in it, 1 to 253 characters A-Z a-z 0-9 . - _ :
+  * uint => any              ; unknown fields
+}
+```
+
+No signature covers the answer. It is as good as the connection, so a client MUST use it only if it came over a connection for which the node has proven that it is its end ([section 4](#4-verifying-the-node)), and only for the server that it signed in to. A node whose game needs no certificate answers 404.
+
+With `door`, the node passes packets of the player on to a game server that does not know Crustline:
+
+```cddl
+door = {
+  0 => 1..65535,             ; UDP port, at the address of this connection
+  1 => bytes .size 6,        ; session
+  2 => bytes .size 32,       ; key
+  * uint => any              ; unknown fields
+}
+```
+
+Each packet of the game travels inside one UDP packet:
+
+```text
+kind (1) | session (6) | number (8, big-endian) | encrypted content | tag (16)
+```
+
+- `kind` is 1 for a packet of the game, 2 for a sign of life and 3 if the node has ended the session. A sign of life has no content. The node returns it, and the client SHOULD send one every 15 seconds.
+- The content is encrypted with AES-256-GCM. The key is SHA-256 of a label and `key`. The label is `crustline/v0/door/player` for packets of the client and `crustline/v0/door/node` for those of the node, each followed by a zero byte. The nonce is four zero bytes and `number`. The first 15 bytes of the packet are the additional data.
+- A sender MUST NOT use a number twice with the same key, not even after a restart. So a client uses a `door` for one run only, and the node keeps count of its starts in the upper 24 bits of `number`.
+- A receiver MUST drop a packet whose number has come before or is too old to tell.
+- The node answers to the address from which the latest valid packet has come, so a player may change the network.
 
 - Nonces MUST come from a cryptographically secure random generator and MUST NOT be used twice.
 - A request body is at most 1024 bytes long. A client MUST limit how much of an answer it reads. 64 KiB is enough for every answer of this draft.
