@@ -84,7 +84,7 @@ cargo build -p crustline-node -p crustline-hub -p crustline-client
 python3 adapters/americasm/tests/check.py target/debug path/to/americasm-linux-x86_64
 ```
 
-It is not part of the automatic checks, because they would have to download the program of AmericasM.
+It runs every night with the newest server, see [`watch`](../watch/README.md).
 
 ## License
 

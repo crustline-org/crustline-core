@@ -74,7 +74,7 @@ cargo build -p crustline-node -p crustline-hub -p crustline-client
 python3 adapters/vi-mp/tests/check.py target/debug path/to/VI-MP-server-linux-x64 path/to/vimp-bot
 ```
 
-It is not part of the automatic checks, because they would have to download the program of VI:MP. The releases have `vimp-bot` only for Windows, so on Linux it has to be built from the source.
+It runs every night with the newest server, see [`watch`](../watch/README.md). The releases have `vimp-bot` only for Windows, so it runs there.
 
 ## License
 
