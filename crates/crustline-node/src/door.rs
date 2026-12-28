@@ -40,6 +40,10 @@ const RATE: f64 = 2000.0;
 const BURST: f64 = 2000.0;
 /// How often a player is told that the session has ended. Packets can be lost.
 const FAREWELLS: usize = 3;
+/// How long the game may still talk to a player who has been shown out. It removes
+/// the player itself then, and says why. Scripts of games ask for bans every two
+/// seconds.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 /// After a failure to read from the game, which usually does not run then.
 const PAUSE: Duration = Duration::from_millis(5);
 
@@ -175,19 +179,33 @@ impl Door {
         }
     }
 
-    /// Ends all sessions of a player, and returns them.
-    pub fn show_out(&self, player: &[u8; 32]) -> Vec<SessionId> {
+    /// Ends all sessions of a player, and returns them. The game hears nothing more
+    /// of the player, but the player hears its last words.
+    pub fn show_out(self: &Arc<Self>, player: &[u8; 32]) -> Vec<SessionId> {
         let mut sessions = lock(&self.sessions);
         let ended = sessions.of(player);
         for id in &ended {
-            if let Some(session) = sessions.remove(id) {
-                let mut packet = Vec::new();
-                for _ in 0..FAREWELLS {
-                    self.answer(&session.way, Kind::Closed, b"", &mut packet);
-                }
+            let Some(session) = sessions.remove(id) else {
+                continue;
+            };
+            if session.game.is_none() {
+                self.say_goodbye(&session);
+                continue;
             }
+            let door = self.clone();
+            lock(&self.answers).spawn(async move {
+                tokio::time::sleep(LAST_WORDS).await;
+                door.say_goodbye(&session);
+            });
         }
         ended
+    }
+
+    fn say_goodbye(&self, session: &Session) {
+        let mut packet = Vec::new();
+        for _ in 0..FAREWELLS {
+            self.answer(&session.way, Kind::Closed, b"", &mut packet);
+        }
     }
 
     /// Players whose game has come through the door and has not left.
@@ -457,7 +475,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_player_has_an_own_address_that_stays() {
-        let door = door();
+        let door = Arc::new(door());
         let address = |door: &Door, id| lock(&door.sessions).by_id[&id].address;
         let mut seen = std::collections::HashSet::new();
         for player in 0..5000u32 {

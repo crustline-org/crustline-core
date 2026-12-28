@@ -194,7 +194,7 @@ async fn nobody_passes_without_a_sign_in() {
 }
 
 #[tokio::test]
-async fn a_ban_ends_the_visit_at_once() {
+async fn a_ban_ends_the_visit_after_the_last_words_of_the_game() {
     let (dir, game, node) = world().await;
     let (joined, passage) = node.enter(1).await;
     let (_, other) = node.enter(2).await;
@@ -207,6 +207,12 @@ async fn a_ban_ends_the_visit_at_once() {
             .ban(&joined.player, "Cheating", None, now)
             .unwrap()
     );
+    // The game hears nothing more, but can say why it removes the player.
+    banned.send(b"still here").await.unwrap();
+    assert!(game.hears_nothing().await);
+    game.0.send_to(b"You are banned", from).await.unwrap();
+    let (reason, _) = timeout(PATIENCE, receive(&banned)).await.unwrap();
+    assert_eq!(reason, b"You are banned");
     timeout(PATIENCE, passage.closed()).await.unwrap();
     banned.send(b"still here").await.unwrap();
     assert!(game.hears_nothing().await);
