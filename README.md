@@ -137,6 +137,8 @@ How much you get depends on your game:
 |---|---|---|
 | **open.mp** | Name and players are read from the game, nothing to install in it | With a [ready component](adapters/open-mp/README.md) |
 | **SA-MP** | The same way, but not yet tried with an original server | No |
+| **FasterMP** | With the name you give it. A [ready script](adapters/fastermp/README.md) tells the number of players | Bans through the same script, not yet tried with the real game |
+| **AmericasM** | With the name you give it. A [ready script](adapters/americasm/README.md) tells the number of players | Bans through the same script, not yet tried with the real game |
 | **VI:MP** | Name and players are read from the game | Bans through a [ready script](adapters/vi-mp/README.md), not yet tried with the real game |
 | **Any other** | With the name you give it | Through a [C library](docs/sdk.md) or a [local web API](docs/local-api.md) |
 
