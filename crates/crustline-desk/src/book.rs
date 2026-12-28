@@ -72,10 +72,13 @@ struct Contents {
 pub struct Note {
     /// Unix milliseconds.
     pub at: u64,
-    /// An action, or `publish`.
+    /// An action, `publish`, `sign` or `release`.
     pub action: String,
     pub key: Option<Key>,
     pub content: Option<Content>,
+    /// Of a release.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 pub struct Book {
@@ -194,6 +197,7 @@ impl Book {
             action: name.as_str().unwrap_or_default().into(),
             key: Some(key.clone()),
             content: content.cloned(),
+            version: None,
         })?;
         self.save(Contents { decisions })
     }
@@ -228,6 +232,18 @@ impl Book {
             action: "publish".into(),
             key: None,
             content: None,
+            version: None,
+        })
+    }
+
+    /// `action` is `sign` or `release`.
+    pub fn note_release(&self, action: &str, version: &str, now: u64) -> Result<()> {
+        self.note(&Note {
+            at: now,
+            action: action.into(),
+            key: None,
+            content: None,
+            version: Some(version.into()),
         })
     }
 

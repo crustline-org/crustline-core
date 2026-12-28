@@ -150,7 +150,7 @@ async fn start(directory: &Path, publisher: Option<Publisher>) -> (HubClient, Pa
     let hub = address.parse::<crustline_net::hub::HubAddress>().unwrap();
     let look = Look::new(NET, vec![hub.clone()], vec!["127.0.0.0/8".parse().unwrap()]);
     let book = Book::open(&directory.join("desk")).unwrap();
-    let desk = Arc::new(Desk::new(look, book, publisher).unwrap());
+    let desk = Arc::new(Desk::new(look, book, publisher, None).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let code = desk.new_code().unwrap();

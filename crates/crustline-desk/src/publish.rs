@@ -168,7 +168,7 @@ fn lines(list: &[Listed]) -> String {
     lines.collect()
 }
 
-async fn run(mut command: Command) -> Result<String> {
+pub(crate) async fn run(mut command: Command) -> Result<String> {
     let name = command.as_std().get_program().to_owned();
     let name = Path::new(&name)
         .file_name()
