@@ -224,8 +224,6 @@ async fn sign_in(
 struct Row {
     key: Key,
     status: Status,
-    /// Whether the owner has ever decided about it.
-    is_decided: bool,
     /// `None` if no Hub lists it.
     now: Option<Content>,
     /// Names `now` in a decision.
@@ -248,6 +246,8 @@ struct Overview {
     /// What the decisions amount to.
     list: Vec<Listed>,
     published: Option<Published>,
+    /// Nothing can be published before there is a decision about these.
+    undecided: Vec<Listed>,
     can_publish: bool,
     journal: Vec<Note>,
 }
@@ -259,7 +259,6 @@ impl Row {
         Self {
             key,
             status,
-            is_decided: decision.is_some(),
             fingerprint: now.as_ref().map(Content::fingerprint),
             approved: decision.and_then(|decision| decision.approved.clone()),
             players: seen.map_or(0, |seen| seen.players),
@@ -271,6 +270,16 @@ impl Row {
             now,
         }
     }
+}
+
+/// Servers that players have, and about which nothing was decided here, such as
+/// those of a list that was signed by hand. Publishing would silently drop
+/// them. They count even if no Hub lists them, or none answers.
+fn undecided(book: &Book, published: Option<&Published>) -> Vec<Listed> {
+    let servers = published.into_iter().flat_map(|list| &list.servers);
+    let is_decided = |id: &str| book.decisions().iter().any(|made| made.key.id == id);
+    let servers = servers.filter(|server| !is_decided(&server.id));
+    servers.cloned().collect()
 }
 
 async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failure> {
@@ -287,13 +296,15 @@ async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failu
     let others = others.filter(|seen| book.decision(&seen.key).is_none());
     let others = others.map(|seen| Row::new(seen.key.clone(), None, Some(seen)));
     let publisher = desk.publisher.as_ref();
+    let published = publisher.map(Publisher::published).transpose()?.flatten();
     Ok(Json(Overview {
         rows: decided.chain(others).collect(),
         hubs: desk.look.hub_count(),
         seen_at: seen.at,
         problem: seen.problem.clone(),
         list: book.list(),
-        published: publisher.map(Publisher::published).transpose()?.flatten(),
+        undecided: undecided(&book, published.as_ref()),
+        published,
         can_publish: publisher.is_some(),
         journal: book.journal(NOTES)?,
     }))
@@ -398,8 +409,15 @@ async fn publish(
         let Ok(_one) = desk.publishing.try_lock() else {
             return Err(Failure::Refused("busy"));
         };
-        if desk.book.lock().await.list() != wanted.list {
-            return Err(Failure::Refused("outdated"));
+        {
+            let book = desk.book.lock().await;
+            if book.list() != wanted.list {
+                return Err(Failure::Refused("outdated"));
+            }
+            // The publisher makes sure that this is what players have.
+            if !undecided(&book, wanted.published.as_ref()).is_empty() {
+                return Err(Failure::Refused("undecided"));
+            }
         }
         publisher.publish(&wanted.list, &wanted.published).await?;
         desk.book.lock().await.note_publication(system_clock())?;

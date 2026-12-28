@@ -69,6 +69,7 @@ export const RUSSIAN = {
   'The Hubs did not answer: {0}': 'Хабы не ответили: {0}',
   'Without --launcher the desk only collects decisions and publishes nothing.': 'Без --launcher админка только собирает решения и ничего не публикует.',
   'Launchers do not compare texts and pictures yet, so players see a change before you approve it. To hide it, take the server off the list.': 'Лаунчер пока не сверяет тексты и картинки, поэтому игроки видят изменения ещё до твоего одобрения. Чтобы скрыть их, убери сервер из списка.',
+  'on no Hub now, wait until it is back': 'сейчас нет ни на одном хабе, подожди, пока вернётся',
   'Decide first about the servers that players already have': 'Сначала реши, что делать с серверами, которые игроки уже видят',
   'Players do not have your latest list': 'У игроков ещё не последний список',
 };

@@ -291,11 +291,35 @@ async fn a_list_is_published_completely_or_not_at_all() {
     };
     let (hub, page) = start(path, Some(publisher)).await;
     announce(&hub, 1, "One", &picture(1)).await;
-    announce(&hub, 2, "Two", &picture(2)).await;
+    let two = announce(&hub, 2, "Two", &picture(2)).await;
+
+    // Players have a server that no Hub lists now. It must not get lost.
+    let away = "ab".repeat(32);
+    let hand_signed = |ids: &[&str]| {
+        let servers: Vec<_> = ids
+            .iter()
+            .map(|id| json!({ "id": id, "name": "Old" }))
+            .collect();
+        let signed = json!({ "version": 1, "servers": servers }).to_string();
+        let file = json!({ "signed": signed, "signature": "" }).to_string();
+        std::fs::write(clone.join("brand/approved.json"), file).unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-qm", "By hand"]);
+        git(&clone, &["push", "-q", "origin", "main"]);
+    };
+    hand_signed(&[&away, &hex::encode(two.0)]);
+    let view = page.get().await;
+    assert_eq!(view["undecided"].as_array().unwrap().len(), 2);
+    let publication = json!({ "list": view["list"], "published": view["published"] });
+    let refusal = page.post("publish", publication).await.unwrap_err();
+    assert_eq!(refusal, "undecided");
+    hand_signed(&[&hex::encode(two.0)]);
+
     for row in page.get().await["rows"].as_array().unwrap() {
         page.decide(row, "approve").await.unwrap();
     }
     let view = page.get().await;
+    assert_eq!(view["undecided"], json!([]));
     let publication = json!({ "list": view["list"], "published": view["published"] });
 
     // Without a signature, nothing changes anywhere.

@@ -36,6 +36,7 @@ const EXPLAINED = {
   gone: 'No Hub lists this server now.',
   incomplete: 'The join screen could not be read. Ask the Hubs again.',
   'no-picture': 'No Hub has the picture, so you cannot see what you would approve. Ask again in a minute.',
+  undecided: 'Decide first about the servers that players already have',
   busy: 'The list is being published already.',
 };
 
@@ -157,11 +158,6 @@ function changes() {
     isDifferent: !same(state.list.map(({ id }) => id), before.map(({ id }) => id)) || !state.published,
   };
 }
-
-/** Servers that players have, and about which nothing was decided here. A list
- *  signed by hand has some, and publishing would silently drop them. */
-const undecided = () =>
-  state.rows.filter((row) => !row.is_decided && state.published?.servers.some((server) => server.id === row.key.id));
 
 const changeList = ({ added, removed }) =>
   h('ul', { class: 'changes' },
@@ -303,11 +299,12 @@ function draw() {
   );
   const change = changes();
   byId('publish').hidden = !state.can_publish || !change.isDifferent;
-  const waiting = undecided();
+  const waiting = state.undecided;
+  const isSeen = (server) => state.rows.some((row) => row.key.id === server.id);
   byId('publish').replaceChildren(
     waiting.length
       ? h('div', {}, h('strong', {}, t('Decide first about the servers that players already have')),
-          h('ul', { class: 'changes' }, waiting.map((row) => h('li', {}, foreign(row.now.name)))))
+          h('ul', { class: 'changes' }, waiting.map((server) => h('li', {}, foreign(server.name), !isSeen(server) && ` · ${t('on no Hub now, wait until it is back')}`))))
       : h('div', {}, h('strong', {}, t('Players do not have your latest list')), changeList(change)),
     h('button', { class: 'btn btn-primary', type: 'button', onclick: publish, disabled: waiting.length > 0 }, t('Sign and publish')));
   const rows = tab.rows?.();
