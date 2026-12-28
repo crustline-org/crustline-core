@@ -21,8 +21,10 @@ use tokio::sync::Mutex;
 
 use crate::book::{Action, Book, Decision, Listed, Note, Status};
 use crate::content::{Content, Key};
+use crate::daily;
 use crate::look::{Look, Seen};
 use crate::publish::{Published, Publisher};
+use crate::release::{self, Releases};
 
 const MAX_BODY: usize = 256 * 1024;
 const NOTES: usize = 100;
@@ -35,6 +37,8 @@ pub struct Desk {
     seen: Mutex<View>,
     /// `None` if the desk only collects decisions.
     publisher: Option<Publisher>,
+    /// `None` if the desk does not release anything.
+    releases: Option<Releases>,
     /// Only one at a time.
     publishing: Mutex<()>,
 }
@@ -49,13 +53,19 @@ struct View {
 }
 
 impl Desk {
-    pub fn new(look: Look, book: Book, publisher: Option<Publisher>) -> Result<Self> {
+    pub fn new(
+        look: Look,
+        book: Book,
+        publisher: Option<Publisher>,
+        releases: Option<Releases>,
+    ) -> Result<Self> {
         Ok(Self {
             access: Access::new()?,
             look,
             book: Mutex::new(book),
             seen: Mutex::default(),
             publisher,
+            releases,
             publishing: Mutex::default(),
         })
     }
@@ -81,6 +91,22 @@ impl Desk {
         }
     }
 
+    /// Keeps the releases from expiring while the desk is open.
+    pub async fn renew_releases(&self) -> Result<()> {
+        let Some(releases) = &self.releases else {
+            return Ok(());
+        };
+        releases.look().await?;
+        // Before the first release there is nothing that could expire.
+        if releases.is_on_a_hub().await {
+            let _one = self.publishing.lock().await;
+            if releases.renew(false).await? {
+                releases.send().await?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn router(self: Arc<Self>) -> Router {
         let owner_only = Router::new()
             .route("/api/overview", get(overview))
@@ -88,6 +114,8 @@ impl Desk {
             .route("/api/decisions", post(decide))
             .route("/api/pictures/{hash}", get(picture))
             .route("/api/publish", post(publish))
+            .route("/api/releases", get(releases))
+            .route("/api/releases/{step}", post(release))
             .route_layer(from_fn_with_state(self.clone(), require_session));
         Router::new()
             .route("/api/session", post(sign_in))
@@ -249,6 +277,7 @@ struct Overview {
     /// Nothing can be published before there is a decision about these.
     undecided: Vec<Listed>,
     can_publish: bool,
+    can_release: bool,
     journal: Vec<Note>,
 }
 
@@ -306,6 +335,7 @@ async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failu
         undecided: undecided(&book, published.as_ref()),
         published,
         can_publish: publisher.is_some(),
+        can_release: desk.releases.is_some(),
         journal: book.journal(NOTES)?,
     }))
 }
@@ -426,6 +456,95 @@ async fn publish(
     task.await
         .map_err(|error| Failure::Failed(error.into()))??;
     overview(state).await
+}
+
+#[derive(Serialize)]
+struct ReleaseView {
+    #[serde(flatten)]
+    view: release::View,
+    can_be_daily: bool,
+    is_daily: bool,
+}
+
+async fn releases(State(desk): State<Arc<Desk>>) -> Result<Json<ReleaseView>, Failure> {
+    let releases = desk.releases.as_ref();
+    let releases = releases.ok_or(Failure::Refused("no-releases"))?;
+    Ok(Json(ReleaseView {
+        view: releases.view().await?,
+        can_be_daily: daily::is_possible(),
+        is_daily: daily::is_arranged().await,
+    }))
+}
+
+#[derive(Deserialize)]
+struct Step {
+    version: Option<String>,
+    /// The staged release that the owner looked at.
+    fingerprint: Option<String>,
+    /// The name of a key on a drive. Without it, the key of this computer signs.
+    drive: Option<String>,
+}
+
+async fn release(
+    state: State<Arc<Desk>>,
+    Path(name): Path<String>,
+    body: Result<Json<Step>, JsonRejection>,
+) -> Result<Json<ReleaseView>, Failure> {
+    let Json(step) = body?;
+    let desk = state.0.clone();
+    // Goes on if the page is closed, so that nothing is left half done.
+    let task = tokio::spawn(async move {
+        let Ok(_one) = desk.publishing.try_lock() else {
+            return Err(Failure::Refused("busy"));
+        };
+        desk.take_step(&name, step).await
+    });
+    task.await
+        .map_err(|error| Failure::Failed(error.into()))??;
+    releases(state).await
+}
+
+impl Desk {
+    async fn take_step(&self, name: &str, step: Step) -> Result<(), Failure> {
+        let malformed = || Failure::Refused("malformed");
+        let releases = self.releases.as_ref();
+        let releases = releases.ok_or(Failure::Refused("no-releases"))?;
+        let fingerprint = step.fingerprint.as_deref().ok_or_else(malformed);
+        match name {
+            "look" => releases.look().await?,
+            "prepare" => {
+                let version = step.version.as_deref().ok_or_else(malformed)?;
+                releases.prepare(version).await?;
+            }
+            "sign" => {
+                let version = match &step.drive {
+                    Some(drive) => releases.sign_with_drive(fingerprint?, drive).await?,
+                    None => releases.sign_here(fingerprint?).await?,
+                };
+                self.note_release("sign", &version).await?;
+            }
+            "publish" => {
+                let version = releases.publish(fingerprint?).await?;
+                self.note_release("release", &version).await?;
+                releases.send().await?;
+            }
+            "send" => releases.send().await?,
+            "renew" => {
+                releases.renew(true).await?;
+                releases.send().await?;
+            }
+            "discard" => releases.discard()?,
+            "daily" => daily::arrange(&releases.signer).await?,
+            "not-daily" => daily::stop().await?,
+            _ => return Err(malformed()),
+        }
+        Ok(())
+    }
+
+    async fn note_release(&self, action: &str, version: &str) -> Result<()> {
+        let book = self.book.lock().await;
+        book.note_release(action, version, system_clock())
+    }
 }
 
 #[cfg(test)]

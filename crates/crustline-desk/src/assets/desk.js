@@ -37,7 +37,7 @@ const EXPLAINED = {
   incomplete: 'The join screen could not be read. Ask the Hubs again.',
   'no-picture': 'No Hub has the picture, so you cannot see what you would approve. Ask again in a minute.',
   undecided: 'Decide first about the servers that players already have',
-  busy: 'The list is being published already.',
+  busy: 'The desk is still busy with the last step.',
 };
 
 class SignedOut extends Error {}
@@ -119,6 +119,7 @@ function confirm(title, body, yes) {
 // State
 
 let state;
+let releases;
 let isBusy = false;
 
 async function run(action, done) {
@@ -231,8 +232,6 @@ function twin(row) {
 function serverCard(row, index, rows) {
   const { status, now, approved } = row;
   const [level, label] = STATUS[status];
-  const button = (kind, label, onclick, disabled = false) =>
-    h('button', { class: `btn btn-small ${kind}`, type: 'button', onclick, disabled }, label);
   const double = status !== 'approved' && status !== 'blocked' && twin(row);
   const sides =
     status === 'changed'
@@ -259,6 +258,134 @@ function serverCard(row, index, rows) {
       ]));
 }
 
+// Releases
+
+const megabytes = (size) => t('{0} MB', new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(size / 1e6));
+
+const PLATFORMS = { 'linux-x86_64': 'Linux', 'windows-x86_64': 'Windows' };
+
+const step = (name, body, done) =>
+  run(async () => {
+    try {
+      releases = await api(`releases/${name}`, body);
+    } catch (error) {
+      if (error instanceof SignedOut) throw error;
+      // Half of a step may be done, such as one of two Hubs.
+      releases = await api('releases').catch(() => releases);
+      throw error;
+    }
+    return api('overview'); // For the journal.
+  }, done);
+
+const button = (kind, label, onclick, disabled = false) =>
+  h('button', { class: `btn btn-small ${kind}`, type: 'button', onclick, disabled }, label);
+
+/** Says what goes on while the page waits. */
+async function longStep(text, ...rest) {
+  byId('working').textContent = text;
+  byId('working').hidden = false;
+  try {
+    await step(...rest);
+  } finally {
+    byId('working').hidden = true;
+  }
+}
+
+const prepare = ({ version }) =>
+  longStep(t('Downloading the files and comparing them with the build. This can take some minutes.'), 'prepare', { version }, t('Prepared. Now sign it.'));
+
+async function signHere({ version, fingerprint }) {
+  const text = h('p', {}, t('Windows asks for the PIN of the key of this computer. The window may be behind this one.'));
+  if (await confirm(t('Sign {0}?', version), text, t('Sign'))) {
+    await longStep(t('Waiting for the PIN in the window of Windows'), 'sign', { fingerprint }, t('Signed'));
+  }
+}
+
+async function signWithDrive({ version, fingerprint }, drive) {
+  const text = h('p', {}, t('After this, go to the black window of the desk and type the passphrase of {0}. It stays invisible while you type. This page never sees it.', drive.name));
+  if (await confirm(t('Sign {0}?', version), text, t('Sign'))) {
+    await longStep(t('Waiting for the passphrase of {0} in the black window', drive.name), 'sign', { fingerprint, drive: drive.name }, t('Signed'));
+  }
+}
+
+async function release({ version, fingerprint }) {
+  const text = h('p', {}, t('It goes to all Hubs, and servers install it by themselves. A released version cannot be changed or taken back, only followed by a newer one.'));
+  if (await confirm(t('Release {0} to everybody?', version), text, t('Release'))) {
+    await longStep(t('Sending it to the Hubs'), 'publish', { fingerprint }, t('Released'));
+  }
+}
+
+async function discard({ version }) {
+  const text = h('p', {}, t('The signatures are lost. You can prepare it again.'));
+  if (await confirm(t('Discard {0}?', version), text, t('Discard'))) await step('discard', {});
+}
+
+function candidateCard(candidate) {
+  return h('article', { class: 'card server' },
+    h('div', { class: 'server-head' }, h('h2', {}, candidate.version), h('span', { class: 'pill notice' }, t('Not signed'))),
+    h('p', { class: 'facts' }, candidate.files.map((file) => `${PLATFORMS[file.platform] ?? file.platform}, ${megabytes(file.size)}`).join(' · ')),
+    h('div', { class: 'actions' },
+      button('btn-primary', t('Prepare'), () => prepare(candidate), Boolean(releases.staged)),
+      h('a', { class: 'btn btn-small btn-ghost', href: candidate.url, target: '_blank', rel: 'noreferrer' }, t('Open on GitHub'))));
+}
+
+function stagedCard(staged) {
+  const isSigned = staged.signed_by.length >= staged.needed;
+  const missing = staged.waiting.filter((name) => !staged.drives.some((drive) => drive.name === name));
+  return h('article', { class: 'card server' },
+    h('div', { class: 'server-head' }, h('h2', {}, staged.version), h('span', { class: `pill ${isSigned ? 'good' : 'notice'}` }, t('{0} of {1} signatures', staged.signed_by.length, staged.needed))),
+    h('p', { class: 'facts' }, t('Before each signature the desk compares these files with the log of the build on GitHub.')),
+    h('dl', { class: 'files' }, staged.files.filter((file) => file.platform).map((file) =>
+      h('div', {}, h('dt', {}, `${PLATFORMS[file.platform] ?? file.platform}, ${megabytes(file.size)}`), h('dd', { class: 'mono' }, file.hash)))),
+    staged.signed_by.length > 0 && h('p', { class: 'facts' }, t('Signed by: {0}', staged.signed_by.join(', '))),
+    !isSigned && !staged.laptop && !staged.drives.length && h('p', { class: 'notice-line' }, t('Connect the drive with one of these keys: {0}', missing.join(', '))),
+    h('div', { class: 'actions' },
+      isSigned && button('btn-primary', t('Release'), () => release(staged)),
+      !isSigned && staged.laptop && button('btn-primary', t('Sign with this computer'), () => signHere(staged)),
+      !isSigned && staged.drives.map((drive) => button('btn-primary', t('Sign with {0}', drive.name), () => signWithDrive(staged, drive))),
+      !isSigned && button('btn-ghost', t('Look for drives'), () => step('look', {})),
+      button('btn-ghost', t('Discard'), () => discard(staged))));
+}
+
+function hubLine(hub) {
+  const says =
+    hub.problem ? ['problem', t('does not answer: {0}', hub.problem)]
+    : hub.version == null ? ['notice', t('has no release yet')]
+    : hub.version < releases.timestamp ? ['notice', t('has an older state')]
+    : ['good', t('up to date')];
+  return h('div', {}, h('dt', { class: 'mono' }, hub.address), h('dd', { class: says[0] }, says[1]));
+}
+
+function releasedCard() {
+  const { versions, hubs } = releases;
+  const days = Math.floor((new Date(releases.timestamp_expires) - Date.now()) / 86_400_000);
+  const isBehind = hubs.some((hub) => hub.version !== releases.timestamp);
+  return h('article', { class: 'card server' },
+    h('div', { class: 'server-head' },
+      h('h2', {}, versions.length ? t('Released: {0}', versions.join(', ')) : t('Nothing is released yet')),
+      h('span', { class: `pill ${days < 3 ? 'problem' : 'good'}` }, days < 0 ? t('Expired') : t('Days left: {0}', days))),
+    h('p', { class: 'facts' }, t('Servers accept releases until {0}. The desk renews this once a day while it is open.', dateTime.format(new Date(releases.timestamp_expires)))),
+    h('p', { class: 'facts' }, t('The signatures of the keys with a PIN or a passphrase last until {0}.', dateTime.format(new Date(releases.keys_expire)))),
+    h('dl', { class: 'files' }, hubs.map(hubLine)),
+    h('div', { class: 'actions' },
+      versions.length > 0 && isBehind && button('btn-primary', t('Send to the Hubs'), () => longStep(t('Sending it to the Hubs'), 'send', {}, t('Sent'))),
+      versions.length > 0 && button('btn-ghost', t('Renew now'), () => longStep(t('Sending it to the Hubs'), 'renew', {}, t('Renewed'))),
+      releases.can_be_daily && (releases.is_daily
+        ? button('btn-ghost', t('Stop renewing by itself'), () => step('not-daily', {}))
+        : button('btn-ghost', t('Renew every day by itself'), () => step('daily', {}, t('Windows now starts the desk every day for a moment to renew this. Do not move its folder.'))))),
+    releases.can_be_daily && !releases.is_daily && h('p', { class: 'notice-line' }, t('If the desk stays closed for seven days, servers stop accepting releases. Let Windows renew this every day.')));
+}
+
+const releasesPage = () =>
+  releases
+    ? [
+        releases.problem && h('p', { class: 'notice-line problem' }, t('GitHub cannot be asked: {0}', releases.problem)),
+        releases.staged && stagedCard(releases.staged),
+        releases.candidates.map(candidateCard),
+        releasedCard(),
+      ].flat().filter(Boolean)
+    : [h('p', { class: 'empty' }, t('Loading'))];
+
 // Views
 
 const withStatus = (...statuses) => () => state.rows.filter((row) => statuses.includes(row.status));
@@ -267,10 +394,11 @@ const TABS = [
   { path: '', title: 'To check', rows: withStatus('new', 'changed'), empty: 'Nothing to check. New and changed servers appear here.' },
   { path: 'list', title: 'In the list', rows: () => state.rows.filter((row) => row.approved && row.status !== 'blocked'), empty: 'No server is approved yet.' },
   { path: 'refused', title: 'Refused', rows: withStatus('rejected', 'blocked'), empty: 'No server was rejected or blocked.' },
-  { path: 'journal', title: 'Journal' },
+  { path: 'releases', title: 'Releases', page: releasesPage, count: () => (releases?.staged ? 1 : 0) + (releases?.candidates.length ?? 0) },
+  { path: 'journal', title: 'Journal', page: () => [journal()] },
 ];
 
-const DEEDS = { approve: 'Approved', reject: 'Rejected', block: 'Blocked', unblock: 'Block lifted', up: 'Moved up', down: 'Moved down', publish: 'List published' };
+const DEEDS = { approve: 'Approved', reject: 'Rejected', block: 'Blocked', unblock: 'Block lifted', up: 'Moved up', down: 'Moved down', publish: 'List published', sign: 'Release signed', release: 'Released' };
 
 const journal = () =>
   state.journal.length
@@ -278,18 +406,21 @@ const journal = () =>
         h('tr', {},
           h('td', {}, h('time', { datetime: new Date(note.at).toISOString() }, dateTime.format(note.at))),
           h('td', {}, t(DEEDS[note.action] ?? note.action)),
-          h('td', {}, note.key && [foreign(note.content?.name ?? ''), ' ', h('span', { class: 'mono muted', title: note.key.id }, shortKey(note.key.id))]))))))
+          h('td', {}, note.version, note.key && [foreign(note.content?.name ?? ''), ' ', h('span', { class: 'mono muted', title: note.key.id }, shortKey(note.key.id))]))))))
     : h('p', { class: 'empty' }, t('Your decisions appear here.'));
 
 function draw() {
   if (!state) return;
   const path = location.hash.replace(/^#\//, '');
-  const tab = TABS.find((tab) => tab.path === path) ?? TABS[0];
-  byId('tabs').replaceChildren(...TABS.map((other) => {
-    const count = other === TABS[0] ? other.rows().length : 0;
+  const tabs = TABS.filter((tab) => tab.path !== 'releases' || state.can_release);
+  const tab = tabs.find((tab) => tab.path === path) ?? tabs[0];
+  const isAboutServers = tab.path !== 'releases';
+  byId('tabs').replaceChildren(...tabs.map((other) => {
+    const count = other === tabs[0] ? other.rows().length : (other.count?.() ?? 0);
     return h('a', { href: `#/${other.path}`, 'aria-current': other === tab && 'page' }, t(other.title), count > 0 && h('span', { class: 'count' }, count));
   }));
   byId('seen-at').textContent = state.seen_at ? t('Hubs asked {0}', dateTime.format(state.seen_at)) : t('Asking the Hubs');
+  byId('notices').hidden = !isAboutServers;
   byId('notices').replaceChildren(
     ...[
       state.problem && h('p', { class: 'notice-line problem' }, t('The Hubs did not answer: {0}', state.problem)),
@@ -298,7 +429,7 @@ function draw() {
     ].filter(Boolean),
   );
   const change = changes();
-  byId('publish').hidden = !state.can_publish || !change.isDifferent;
+  byId('publish').hidden = !isAboutServers || !state.can_publish || !change.isDifferent;
   const waiting = state.undecided;
   const isSeen = (server) => state.rows.some((row) => row.key.id === server.id);
   byId('publish').replaceChildren(
@@ -310,7 +441,7 @@ function draw() {
   const rows = tab.rows?.();
   byId('view').replaceChildren(
     h('div', { class: 'page-head' }, h('h1', {}, t(tab.title))),
-    ...(rows ? (rows.length ? rows.map(serverCard) : [h('p', { class: 'empty' }, t(tab.empty))]) : [journal()]));
+    ...(rows ? (rows.length ? rows.map(serverCard) : [h('p', { class: 'empty' }, t(tab.empty))]) : tab.page()));
 }
 
 function showSignedOut() {
@@ -318,7 +449,15 @@ function showSignedOut() {
   byId('signed-out').hidden = false;
 }
 
-const refresh = () => run(() => api('refresh', {}));
+const refresh = () =>
+  run(async () => {
+    const answer = await api('refresh', {});
+    // GitHub is asked only when the owner wants to see it.
+    if (answer.can_release) releases = await (isOnReleases() ? api('releases/look', {}) : api('releases'));
+    return answer;
+  });
+
+const isOnReleases = () => location.hash === '#/releases';
 
 async function start() {
   document.documentElement.lang = isRussian ? 'ru' : 'en';
@@ -335,7 +474,10 @@ async function start() {
   }
   byId('desk').hidden = false;
   byId('refresh').onclick = refresh;
-  addEventListener('hashchange', draw);
+  addEventListener('hashchange', () => {
+    draw();
+    if (isOnReleases() && state?.can_release && !releases?.is_asked) step('look', {});
+  });
   await refresh();
   // Not while the owner decides something.
   setInterval(() => {

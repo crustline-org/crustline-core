@@ -138,6 +138,55 @@
   margin-top: 16px;
 }
 
+.files {
+  margin: 14px 0 0;
+}
+
+.files > div {
+  padding: 5px 0;
+}
+
+.files dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.files dd {
+  overflow-wrap: anywhere;
+}
+
+.files dd.good {
+  color: var(--ok);
+}
+
+.files dd.notice {
+  color: var(--warn);
+}
+
+.files dd.problem {
+  color: var(--bad);
+}
+
+.server .actions + .notice-line {
+  margin: 16px 0 0;
+}
+
+.working {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10;
+  margin: 0;
+  padding: 18px 20px;
+  background: var(--accent);
+  color: #151515;
+  font-weight: 700;
+  text-align: center;
+}
+
+.working[hidden] {
+  display: none;
+}
+
 .empty {
   padding: 40px 20px;
   color: var(--muted);
