@@ -1,6 +1,6 @@
 # Local API
 
-`crustd` runs beside your game server. Through the local API, the game server lets signed-in players in, hears of bans, and tells the node how many people are playing. It is plain HTTP with JSON on the same machine, so any language that can send a web request will do. For open.mp there is a [ready component](../adapters/open-mp/README.md).
+`crustd` runs beside your game server. Through the local API, the game server lets signed-in players in, hears of bans, and tells the node how many people are playing. It is plain HTTP with JSON on the same machine, so any language that can send a web request will do. For open.mp there is a [ready component](../adapters/open-mp/README.md), for FasterMP a [ready script](../adapters/fastermp/README.md).
 
 For C, C++ and engines that load native libraries, there is a [library](sdk.md) that does all of this for you.
 
