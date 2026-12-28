@@ -10,7 +10,7 @@ pause
 exit /b %CODE%
 
 :inner
-shift
+shift /1
 setlocal
 cd /d "%~dp0"
 if not exist crustline-desk.exe (
