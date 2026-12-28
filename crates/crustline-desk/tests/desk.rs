@@ -1,7 +1,7 @@
 //! The desk with a real Hub, a real Git repository and a signer that only
 //! pretends.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -236,11 +236,8 @@ async fn strangers_do_not_get_in() {
 }
 
 /// Pretends to be `crust-release approve`.
-#[cfg(unix)]
-fn signer(directory: &Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = directory.join("signer");
-    let script = r#"#!/usr/bin/env python3
+fn signer(directory: &Path) -> PathBuf {
+    let script = r#"
 import json, pathlib, sys
 if pathlib.Path(__file__).with_name("refuse").exists():
     sys.exit("error: the PIN is wrong")
@@ -249,12 +246,26 @@ out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
 version = json.loads(json.loads(out.read_text())["signed"])["version"] + 1 if out.exists() else 1
 out.write_text(json.dumps({"signed": json.dumps({"network": "", "version": version, "servers": servers}), "signature": ""}))
 "#;
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    std::fs::write(directory.join("signer.py"), script).unwrap();
+    if cfg!(windows) {
+        let start = "@python \"%~dp0signer.py\" %*\r\n";
+        program(&directory.join("signer.cmd"), start)
+    } else {
+        let start = "#!/bin/sh\nexec python3 \"$(dirname \"$0\")/signer.py\" \"$@\"\n";
+        program(&directory.join("signer"), start)
+    }
 }
 
-#[cfg(unix)]
+fn program(path: &Path, text: &str) -> PathBuf {
+    std::fs::write(path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    path.into()
+}
+
 #[tokio::test]
 async fn a_list_is_published_completely_or_not_at_all() {
     let directory = tempfile::tempdir().unwrap();
@@ -297,8 +308,7 @@ async fn a_list_is_published_completely_or_not_at_all() {
     std::fs::remove_file(path.join("refuse")).unwrap();
     // Nor if GitHub refuses it.
     let hook = origin.join("hooks/pre-receive");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program(&hook, "#!/bin/sh\nexit 1\n");
     assert_eq!(
         page.post("publish", publication.clone()).await.unwrap_err(),
         "failed"
