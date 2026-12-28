@@ -1,21 +1,106 @@
-# Tries our adapters with the newest servers of the multiplayers.
+# Tries our adapters every night with the newest servers of the multiplayers.
 name: Multiplayers
 
 on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
   pull_request:
     paths:
-      - adapters/watch/**
+      - adapters/**
+      - "!adapters/open-mp/**"
       - .github/workflows/multiplayers.yml
-  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  # Pinned so that a new compiler release cannot fail an unrelated change.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
-  releases:
-    runs-on: ubuntu-latest
+  programs:
+    name: Our programs (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 adapters/watch/explore.py
+      - run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal --no-self-update
+      - run: cargo build --locked -p crustline-node -p crustline-hub -p crustline-client
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.os }}
+          path: |
+            target/debug/crustd*
+            target/debug/crustline*
+            !target/debug/*.d
+            !target/debug/*.pdb
+          retention-days: 1
+          if-no-files-found: error
+
+  # Runs programs of others, so it has no rights and no secrets.
+  adapter:
+    name: ${{ matrix.name }}
+    needs: programs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: fastermp, os: ubuntu-latest }
+          - { name: americasm, os: ubuntu-latest }
+          - { name: revivedmp, os: ubuntu-latest }
+          - { name: vi-mp, os: windows-latest }
+          - { name: vi-mp-beta, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs-${{ matrix.os }}
+          path: programs
+      - run: chmod +x programs/*
+      - run: >
+          uv run --no-project --with cryptography==51.0.1 --with blake3==1.0.12
+          adapters/watch/watch.py ${{ matrix.name }} programs
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ matrix.name }}
+          path: result.json
+
+  report:
+    name: Open or close issues
+    needs: adapter
+    if: always() && github.event_name != 'pull_request' && needs.adapter.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: results
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ASSIGNEE: spaceosint
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 adapters/watch/report.py results "$RUN"
