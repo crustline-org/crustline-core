@@ -626,7 +626,7 @@ impl Node {
             board: board.clone(),
         };
         let (told, told_by_game) = watch::channel(None);
-        let reports = status::prefer(told_by_game, reports(&settings));
+        let reports = status::prefer(told_by_game, reports(&settings), settings.name.clone());
         let relays = protected.as_ref().map(Protected::relays);
         let local_api = LocalApi {
             endpoint: endpoint.clone(),

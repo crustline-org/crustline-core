@@ -62,7 +62,7 @@ VI:MP and Crustline each have their own key for a player. At the door, each play
 
 - **A player with two licenses is two players.** Whoever has one for the door and another one for VI:MP's own way in is banned only at the door by a ban in the panel. For bans that hold everywhere, link the two, or let the game listen only on this machine, with `endpoint_add_udp "127.0.0.1:7788"`. Then only players of Crustline can enter.
 - **A new identity is a new player**, as with every ban by key.
-- **VI:MP looks at the program files of players, but not at the door.** It treats everybody there as somebody on its own machine.
+- **VI:MP does not put out players at the door for their program files.** It treats everybody there as somebody on its own machine. It still writes `integrity: … would be refused` to its log, also for `opentrack.dll` of the OpenTrack launcher.
 - The list on the Hubs shows a new number of players after up to a minute.
 
 ## Check

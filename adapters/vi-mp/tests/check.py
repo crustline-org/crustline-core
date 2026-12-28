@@ -12,6 +12,7 @@ version of VI:MP. Everything else is what an owner and a player would run.
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,18 @@ def wait_for(what, condition, patience=rehearse.PATIENCE):
     while not condition():
         check(time.monotonic() < end, f"timeout: {what}")
         time.sleep(0.05)
+
+
+def free_game_port():
+    """VI:MP takes the same port for UDP and TCP."""
+    while True:
+        port = free_port(kind=socket.SOCK_DGRAM)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
 
 
 def request(method, url, body=None, token=None):
@@ -62,7 +75,7 @@ class Program(Machine):
 
 class Game(Program):
     def open(self, node):
-        self.port = free_port()
+        self.port = free_game_port()
         resources = self.directory / "resources"
         shutil.copytree(HERE.parent / "crustline", resources / "crustline", dirs_exist_ok=True)
         settings = f"""
@@ -97,7 +110,8 @@ class Node(rehearse.Server):
         super().create()
         added = self.run("crustd", "adapter", "add", "vi-mp", "--allow", "status,auth,bans")
         self.adapter_token = added.strip()
-        self.api_port, self.sign_in_port, self.door_port = (free_port() for _ in range(3))
+        self.api_port, self.sign_in_port = free_port(), free_port()
+        self.door_port = free_port(kind=socket.SOCK_DGRAM)
 
     def serve(self, hub, game_port):
         self.start(
