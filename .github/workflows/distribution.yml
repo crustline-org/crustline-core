@@ -1,0 +1,94 @@
+# Builds what owners download for the distribution in distributions/crustline:
+# the installers, and the node that a release signs.
+#
+# On a pull request it only builds, to show that the distribution is sound.
+# On a tag such as v0.1.0 it also collects the files in a draft release.
+# Nothing here signs anything: the signers download `crustd-*`, sign them with
+# crust-release on their own computers, and a person publishes the draft.
+name: Distribution
+
+on:
+  pull_request:
+    paths:
+      - distributions/**
+      - packaging/build.py
+      - packaging/install.sh
+      - .github/workflows/distribution.yml
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # Pinned so that a new compiler release cannot change what is built.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  # install.sh fetches the installer from here, and accepts only the file that
+  # was built with it.
+  INSTALL_URL: https://github.com/crustline-org/crustline-core/releases/latest/download/
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - run: >
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          --target x86_64-unknown-linux-musl
+      - name: Build the installer and the node
+        run: |
+          python3 packaging/build.py --distribution distributions/crustline --out dist --url "$INSTALL_URL"
+          cp target/x86_64-unknown-linux-musl/release/crustd dist/crustd-linux-x86_64
+          cd dist && sha256sum -- * | tee SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Build the installer and the node
+        run: |
+          python packaging/build.py --distribution distributions/crustline --out dist
+          cp target/x86_64-pc-windows-msvc/release/crustd.exe dist/crustd-windows-x86_64.exe
+          cd dist && sha256sum -- * | tee SHA256SUMS-windows.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/
+          if-no-files-found: error
+
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Collect the files in a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: >
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag
+          --title "$TAG"
+          --notes "RepoID e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4. Compare it with the one that the installer shows."

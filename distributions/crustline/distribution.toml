@@ -1,0 +1,48 @@
+# The first public distribution: whose releases an installer trusts and which
+# network its server joins. packaging/build.py puts this file and 1.root.json
+# into the installers.
+#
+# The RepoID is the SHA-256 of 1.root.json. Compare it with the one that the
+# installer shows, from a source other than this file.
+
+name = "Crustline"
+network = "6372757374706f63"
+repo_id = "e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4"
+hubs = [
+    "https://208.66.108.75:8443#998ed919049bf4709824f2c0730279b2f9a0b34a528a5d1682688423bb7ad58d",
+    "https://131.196.198.241:8443#3d34f4051b0f46b7519b11cd6ae4f6b2a43c8b741a098edb1e9d0b29b078c223",
+]
+
+[[games]]
+id = "mp.open"
+name = "GTA San Andreas (open.mp)"
+port = 7777
+query = true
+
+[[games]]
+id = "com.sa-mp"
+name = "GTA San Andreas (SA-MP)"
+port = 7777
+query = true
+
+[[games]]
+id = "app.fastermp"
+name = "FasterMP"
+port = 30120
+
+[[games]]
+id = "tech.americasm"
+name = "AmericasM"
+port = 30120
+
+[[games]]
+id = "app.vimp"
+name = "VI:MP"
+port = 7788
+query = true
+
+[[games]]
+id = "mp.revive"
+name = "ReVIvedMP"
+port = 7777
+query = true
