@@ -17,6 +17,8 @@ crustline-desk --data C:\opentrack-desk\data --launcher C:\opentrack-desk\launch
 
 Use a clone that is only for the desk. Without `--launcher`, the desk collects decisions and publishes nothing. `--signer` names `crust-release` if it is not in the `PATH`. `--help` lists all options.
 
+The workflow [`desk.yml`](../../.github/workflows/desk.yml) builds an archive for Windows with this program and [`start.cmd`](../../packaging/desk/start.cmd), which has all these options for the first public network. It also starts the desk from there on Windows.
+
 ## Releases of the node
 
 With `--releases C:\crustline-release`, the directory in which [`crust-release`](../../release/README.md) works, the desk also releases new versions of `crustd`:
