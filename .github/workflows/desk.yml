@@ -1,0 +1,40 @@
+# Builds the archive with the desk for Windows, and starts it from there.
+name: Desk
+
+on:
+  pull_request:
+    paths:
+      - crates/crustline-desk/**
+      - packaging/desk/**
+      - .github/workflows/desk.yml
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+jobs:
+  windows:
+    name: Archive for Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build -p crustline-desk --release --locked
+      - name: Collect the files
+        run: |
+          New-Item -ItemType Directory OpenTrack-desk
+          Copy-Item target/release/crustline-desk.exe, packaging/desk/start.cmd OpenTrack-desk
+      - name: Start it as its owner would
+        run: python packaging/desk/try.py OpenTrack-desk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenTrack-desk-windows
+          path: |
+            OpenTrack-desk/crustline-desk.exe
+            OpenTrack-desk/start.cmd
+          if-no-files-found: error
