@@ -572,6 +572,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "crustline-desk"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "crustline-client",
+ "crustline-core",
+ "crustline-hub",
+ "crustline-net",
+ "crustline-node",
+ "ed25519-dalek",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "crustline-device"
 version = "0.0.0"
 dependencies = [
