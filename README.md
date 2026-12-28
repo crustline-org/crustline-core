@@ -14,7 +14,7 @@ You run a game server. The list where players find it, the accounts, the bans an
 You do not have to believe any of this. Every promise below ends with a way to check it.
 
 > [!IMPORTANT]
-> **Crustline is not ready for your live server yet.** There is no public release. What you can do today is [run the whole network on your own computer](#break-it-yourself) and try to break it. See also [what is missing](#what-is-missing).
+> **Crustline is early.** The first release, 0.1.0, [can be installed](docs/installation.md), and it is meant for owners who want to try it with us. You can also [run the whole network on your own computer](#break-it-yourself) and try to break it. See also [what is missing](#what-is-missing).
 
 ## A day without us
 
@@ -146,7 +146,7 @@ How much you get depends on your game:
 
 You should know this before you plan with Crustline.
 
-- **A release.** The keys that will sign it are still being made. The [installers](docs/installation.md) exist and are tested, but only with test keys.
+- **More than one signer.** Release 0.1.0 is signed by one person with two of three keys. Hardware keys and further people will take their places.
 - **A real San Andreas.** Sign-in works with official open.mp servers and programs that speak the game's network protocol. Nobody has entered with the real game yet.
 - **Strangers.** Our two Hubs on the internet belong to one person. The network proves itself only when others run Hubs too.
 - **A server browser with windows and buttons.** The player's program in this repository runs in a terminal.

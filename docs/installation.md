@@ -3,7 +3,13 @@
 The Crustline node runs beside your game server. It announces the server to several Hubs and signs players in. This guide is for owners of game servers.
 
 > [!IMPORTANT]
-> **There is no public release yet.** Installers exist only for tests and are signed with test keys, and they say so when they start. The addresses below are placeholders.
+> **This is an early release, 0.1.0.** One person signs it for now, with two of three keys. More signers and hardware keys will take their places later, and installed nodes follow that change by themselves. The installer for Linux has made a node on a clean machine. The one for Windows has not been tried outside the automatic checks yet.
+
+The RepoID of the releases is:
+
+```text
+e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4
+```
 
 ## Before you start
 
@@ -24,13 +30,13 @@ The Crustline node runs beside your game server. It announces the server to seve
 ## Linux
 
 ```sh
-curl -fsSL https://<address>/install.sh | sh
+curl -fsSL https://github.com/crustline-org/crustline-core/releases/latest/download/install.sh | sh
 ```
 
 To look at the script before it runs:
 
 ```sh
-curl -fsSLO https://<address>/install.sh
+curl -fsSLO https://github.com/crustline-org/crustline-core/releases/latest/download/install.sh
 less install.sh
 sh install.sh
 ```
@@ -39,9 +45,12 @@ The installer shows the RepoID and asks you to compare it. It then downloads the
 
 ## Windows
 
-Run `crustline-setup-windows-x86_64.exe` and allow it to make changes. It asks the same questions, creates the service *Crustline node*, and opens the port in the Windows firewall.
+Download [`crustline-setup-windows-x86_64.exe`](https://github.com/crustline-org/crustline-core/releases/latest/download/crustline-setup-windows-x86_64.exe), run it and allow it to make changes. Windows warns about an unknown publisher, because the file has no signature of Windows yet. It asks the same questions, creates the service *Crustline node*, and opens the port in the Windows firewall.
 
 ## Docker
+
+> [!NOTE]
+> Release 0.1.0 has no container image yet. The commands below show how it will work.
 
 ```sh
 docker volume create crustline
@@ -53,7 +62,7 @@ docker run -d --name crustline --restart unless-stopped \
 The volume holds the identity, settings and data, and has to be on a local disk. To get an image without a registry, download it with the Linux installer, which verifies it like any other release:
 
 ```sh
-./crustline-setup-linux-x86_64 --root ./crustline-trust image --repo-id <RepoID> --output crustline.tar
+./crustline-setup-linux-x86_64 --root ./crustline-trust image --repo-id e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4 --output crustline.tar
 docker load --input crustline.tar
 ```
 
@@ -154,7 +163,7 @@ Install the node on the new machine, choose *Move an existing server here*, and 
 For scripts and hosting panels, give all answers as options:
 
 ```sh
-sudo ./crustline-setup-linux-x86_64 install --repo-id <RepoID> \
+sudo ./crustline-setup-linux-x86_64 install --repo-id e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4 \
     --name "My server" --game org.example.game --address 192.0.2.7:27015 \
     --max-players 50 --visibility public --phrase-to /root/crustline-phrase.txt \
     --update-with-players allowed
