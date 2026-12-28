@@ -592,6 +592,8 @@ async fn answer(game: &UdpSocket, name: &[u8], players: u16) {
     let (length, node) = loop {
         match game.recv_from(&mut question).await {
             // Windows tells a socket here that nobody waited for its last answer.
+            // The question for another game, which this one does not know.
+            Ok((length, _)) if !question[..length].starts_with(b"SAMP") => {}
             Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
             result => break result.unwrap(),
         }
