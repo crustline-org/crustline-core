@@ -1,0 +1,94 @@
+# Asks the Hubs of the public network for the newest release, as a node of an
+# owner does, and installs a node from them on this clean machine.
+#
+# The server it installs is private, so no Hub is told about it.
+name: Public network
+
+on:
+  pull_request:
+    paths:
+      - distributions/**
+      - .github/workflows/public-network.yml
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  NETWORK: 6372757374706f63
+  REPO_ID: e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4
+
+jobs:
+  hubs:
+    name: Each Hub has the newest release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        hub:
+          - https://208.66.108.75:8443#998ed919049bf4709824f2c0730279b2f9a0b34a528a5d1682688423bb7ad58d
+          - https://131.196.198.241:8443#3d34f4051b0f46b7519b11cd6ae4f6b2a43c8b741a098edb1e9d0b29b078c223
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: cargo build --locked --release --package crust-updater
+      - name: Ask this Hub alone, and install what it has
+        env:
+          HUB: ${{ matrix.hub }}
+        run: |
+          updater="target/release/crust-updater --root $RUNNER_TEMP/node"
+          $updater init --trusted-root distributions/crustline/1.root.json --repo-id "$REPO_ID"
+          $updater check --network "$NETWORK" --hub "$HUB"
+          $updater install --network "$NETWORK" --hub "$HUB"
+          $updater status
+          sha256sum "$RUNNER_TEMP"/node/releases/*/crustd
+
+  install:
+    name: The installer makes a node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - run: >
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          --target x86_64-unknown-linux-musl
+      - name: Build the installer of the distribution
+        run: >
+          python3 packaging/build.py --distribution distributions/crustline --out dist
+          --url https://github.com/crustline-org/crustline-core/releases/latest/download/
+      - name: Install a private server
+        run: >
+          sudo dist/crustline-setup-linux-x86_64 install --repo-id "$REPO_ID"
+          --name "Release check" --game org.example.check --address 127.0.0.1:27015
+          --max-players 1 --phrase-to /root/phrase.txt
+      - name: Show what runs
+        run: |
+          sleep 20
+          sudo /opt/crustline/boot/crustline-setup status
+          sudo sha256sum /opt/crustline/releases/*/crustd
+      - if: failure()
+        run: sudo journalctl --unit crustline --no-pager | tail -100
+
+  published:
+    name: The published one line installs a node
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install a private server with the line from the guide
+        run: >
+          curl -fsSL https://github.com/crustline-org/crustline-core/releases/latest/download/install.sh
+          | sh -s -- install --repo-id "$REPO_ID"
+          --name "Release check" --game org.example.check --address 127.0.0.1:27015
+          --max-players 1 --phrase-to /root/phrase.txt
+      - name: Show what runs
+        run: |
+          sleep 20
+          sudo /opt/crustline/boot/crustline-setup status
+          sudo sha256sum /opt/crustline/releases/*/crustd
+      - if: failure()
+        run: sudo journalctl --unit crustline --no-pager | tail -100
