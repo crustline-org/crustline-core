@@ -3,7 +3,7 @@
 A resource for servers of FasterMP, the multiplayer for GTA. Players can enter through [the door of a Crustline node](../../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline), and everybody else enters as before. A ban of a player who has shown who they are holds at both ways in.
 
 > [!WARNING]
-> This is an experiment without a release. It is checked with the official server of FasterMP build 199 (protocol 11) for Windows, under Wine, and with the `bot` of that server, which joins without a game and runs no client scripts. Nobody has tried it with the real game yet.
+> This is an experiment without a release. It is checked with the official server of FasterMP build 214 for Linux and with the `bot` of that server, which joins without a game and runs no client scripts. Nobody has tried it with the real game yet.
 
 The program of the server is not changed. The resource is a script that asks the node on the same machine for bans and tells it how many people play.
 

@@ -3,7 +3,7 @@
 A resource for servers of AmericasM, the multiplayer for GTA. Players can enter through [the door of a Crustline node](../../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline), and everybody else enters as before. A ban of a player who has come through the door holds at both ways in.
 
 > [!WARNING]
-> This is an experiment without a release. It is checked with the official server of AmericasM 6.3.1 for Linux and with the simulated players of its `americasm-cli`. Nobody has tried it with the real game yet.
+> This is an experiment without a release. It is checked with the official server of AmericasM 6.4.2 for Linux and with the simulated players of its `americasm-cli`. Nobody has tried it with the real game yet.
 
 The program of the server is not changed. The resource is a script that asks the node on the same machine for bans and tells it how many people play.
 

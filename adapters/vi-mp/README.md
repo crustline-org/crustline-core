@@ -3,7 +3,7 @@
 A resource for servers of [VI:MP](https://vimp.app), the multiplayer for GTA. Players can enter through [the door of a Crustline node](../../crates/crustline-node/README.md#a-door-to-a-game-server-without-crustline), and everybody else enters as before. A ban of a player who has come through the door holds at both ways in.
 
 > [!WARNING]
-> This is an experiment without a release. It is checked with the official server of VI:MP 0.3.9 for Linux and with its simulated players, `vimp-bot`. Nobody has tried it with the real game yet.
+> This is an experiment without a release. It is checked with the official server of VI:MP 0.3.9 and 0.4.0-beta.3 for Windows and with its simulated players, `vimp-bot`. Nobody has tried it with the real game yet.
 
 The program of the server is not changed. The resource is a script that asks the node on the same machine for bans and tells it how many people play.
 
