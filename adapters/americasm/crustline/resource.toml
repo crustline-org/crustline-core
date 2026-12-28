@@ -1,0 +1,12 @@
+[resource]
+api_version = 2
+name = "crustline"
+version = "0.1.0"
+author = "Crustline"
+description = "Bans of the Crustline node hold at both ways into this server"
+
+[capabilities]
+http = true
+
+[scripts]
+server = ["server.lua"]

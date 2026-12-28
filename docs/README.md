@@ -18,6 +18,7 @@ Start with the [architecture overview](architecture.md) if you are new to Crustl
 | [Local API](local-api.md) | How a game server lets signed-in players in and removes banned ones |
 | [Crustline for open.mp](../adapters/open-mp/README.md) | How players enter an open.mp server with their identity |
 | [Crustline for FasterMP](../adapters/fastermp/README.md) | How bans hold at both ways into a FasterMP server |
+| [Crustline for AmericasM](../adapters/americasm/README.md) | The same for an AmericasM server, without a code to type |
 | [Roadmap](roadmap.md) | What gets built, in what order, and what each stage has to prove |
 | [Specification index](spec/README.md) | Which protocol documents are planned |
 | [Glossary](glossary.md) | What the project's terms mean |
