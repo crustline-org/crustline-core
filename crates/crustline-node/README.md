@@ -211,7 +211,7 @@ encoding = "windows-1251"  # only for a name that is not UTF-8
 - The query address has to be IPv4, like the protocol itself.
 - The number of players is the word of the server. open.mp does not count its NPCs.
 
-[ReVIvedMP](#revivedmp) answers with a protocol of its own, which the node tries if the first question stays without an answer.
+[ReVIvedMP](#revivedmp) and [VI:MP](../../adapters/vi-mp/README.md) answer with protocols of their own, which the node tries if the first question stays without an answer.
 
 Tried with a server of open.mp 1.6.7 and players that a test component added. Not tried yet: players with a real game client, and a server of the original SA-MP.
 
