@@ -1,10 +1,10 @@
 //! Asks a game server for its status over the SA-MP query protocol, which
-//! open.mp servers also answer, or over that of ReVIvedMP. Nothing has to be
-//! installed in the game.
+//! open.mp servers also answer, or over those of ReVIvedMP and VI:MP. Nothing
+//! has to be installed in the game.
 //!
 //! The first is described at <https://open.mp/docs/tutorials/QueryMechanism>. The
-//! second is written down here from what a server answers, not from its source,
-//! which has the GPL.
+//! others are written down here from what a server answers, not from its source,
+//! which has the GPL in both cases.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
@@ -24,6 +24,9 @@ const HEADER: usize = 11;
 const REVIVED_QUESTION: &[u8; 8] = b"RVQ1\0\0\0\x01";
 /// How its answer begins, before the same number.
 const REVIVED_ANSWER: &[u8; 8] = b"RVI1\0\0\0\x01";
+/// The same for VI:MP: two letters, a kind and a number that comes back.
+const VIMP_QUESTION: &[u8; 11] = b"VM\x06\x01\0\0\0\0\0\0\0";
+const VIMP_ANSWER: &[u8; 11] = b"VM\x0d\x01\0\0\0\0\0\0\0";
 /// Larger than any answer about the server.
 const MAX_ANSWER: usize = 2048;
 /// Longest name in characters. The game itself allows fewer.
@@ -106,6 +109,8 @@ impl Query {
         let answer = answer.await.context("no answer")??;
         let status = if answer.starts_with(REVIVED_ANSWER) {
             parse_revived(&answer)
+        } else if answer.starts_with(VIMP_ANSWER) {
+            parse_vimp(&answer)
         } else {
             parse(&answer, self.encoding)
         };
@@ -131,7 +136,7 @@ impl Query {
         socket.send(&question).await?;
         let mut answer = vec![0; MAX_ANSWER];
         let mut is_other_asked = false;
-        // Only a game that is silent so far hears the other question.
+        // Only a game that is silent so far hears the other questions.
         let other = tokio::time::sleep(self.timing.timeout / 2);
         tokio::pin!(other);
         loop {
@@ -140,11 +145,13 @@ impl Query {
                 () = &mut other, if !is_other_asked => {
                     is_other_asked = true;
                     socket.send(REVIVED_QUESTION).await?;
+                    socket.send(VIMP_QUESTION).await?;
                     continue;
                 }
             };
             let answered = &answer[..length];
-            if answered.starts_with(&question) || answered.starts_with(REVIVED_ANSWER) {
+            let known: [&[u8]; 3] = [&question, REVIVED_ANSWER, VIMP_ANSWER];
+            if known.iter().any(|start| answered.starts_with(start)) {
                 answer.truncate(length);
                 return Ok(answer);
             }
@@ -177,10 +184,6 @@ fn parse(answer: &[u8], encoding: &'static Encoding) -> Option<Status> {
 /// Name, description and tags, each text with its length in one byte before it,
 /// then the players and the slots in one byte each. More follows.
 fn parse_revived(answer: &[u8]) -> Option<Status> {
-    fn text(rest: &[u8]) -> Option<(&[u8], &[u8])> {
-        let (length, rest) = rest.split_first()?;
-        rest.split_at_checked((*length).into())
-    }
     let rest = answer.get(REVIVED_ANSWER.len()..)?;
     let (name, rest) = text(rest)?;
     let (_description, rest) = text(rest)?;
@@ -196,6 +199,34 @@ fn parse_revived(answer: &[u8]) -> Option<Status> {
         max_players: (*max_players).into(),
         ..Status::default()
     })
+}
+
+/// The version of the protocol in two bytes, the name, then the players and the slots
+/// in one byte each. A place in the world may follow, after a byte that says so, and
+/// then whether there is a password. A name that was cut follows once more in whole.
+fn parse_vimp(answer: &[u8]) -> Option<Status> {
+    let (_version, rest) = answer.get(VIMP_ANSWER.len()..)?.split_at_checked(2)?;
+    let (name, rest) = text(rest)?;
+    let (players, rest) = rest.split_first()?;
+    let (max_players, rest) = rest.split_first()?;
+    let whole = || {
+        let (has_place, rest) = rest.split_first()?;
+        let rest = rest.get(if *has_place == 0 { 0 } else { 16 }..)?;
+        let (whole, _) = text(rest.get(1..)?)?;
+        whole.starts_with(name).then_some(whole)
+    };
+    Some(Status {
+        name: decode(whole().unwrap_or(name), encoding_rs::UTF_8),
+        players: (*players).into(),
+        max_players: (*max_players).into(),
+        ..Status::default()
+    })
+}
+
+/// With its length in one byte before it. Returns the rest as well.
+fn text(rest: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = rest.split_first()?;
+    rest.split_at_checked((*length).into())
 }
 
 fn decode(name: &[u8], encoding: &'static Encoding) -> String {
@@ -251,8 +282,54 @@ mod tests {
         }
     }
 
+    /// From a server of VI:MP 0.3.9 with two players, a place in the world and a name
+    /// that is cut at first.
+    fn vimp() -> Vec<u8> {
+        let name = "Тестовый сервер с длинным названием".as_bytes();
+        let place = b"\x01\x66\xbe\x0e\xc5\0\x84\xb9\xc5\x9a\x99\x39\x40\0\0\0\0";
+        let (cut, whole) = ([32], [name.len() as u8]);
+        let parts: [&[u8]; 9] = [
+            VIMP_ANSWER,
+            b"\x02\0",
+            &cut,
+            &name[..32],
+            b"\x02\x10",
+            place,
+            b"\0",
+            &whole,
+            name,
+        ];
+        parts.concat()
+    }
+
+    #[test]
+    fn an_answer_of_vimp_is_read() {
+        let answer = vimp();
+        let status = parse_vimp(&answer).unwrap();
+        assert_eq!(status.name, "Тестовый сервер с длинным названием");
+        assert_eq!((status.players, status.max_players), (2, 16));
+        // Without the whole name, the cut one counts.
+        let end = VIMP_ANSWER.len() + 2 + 1 + 32 + 2;
+        for length in 0..answer.len() {
+            let status = parse_vimp(&answer[..length]);
+            assert_eq!(status.is_some(), length >= end, "{length}");
+            if let Some(status) = status {
+                assert_eq!(status.name, "Тестовый сервер с");
+            }
+        }
+        // A short name without a place.
+        let short = [VIMP_ANSWER, &b"\x02\0\x02Hi\x01\x20\0\0"[..]].concat();
+        assert_eq!(parse_vimp(&short).unwrap().name, "Hi");
+    }
+
     #[tokio::test]
-    async fn a_game_that_is_silent_hears_the_other_question() -> Result<()> {
+    async fn a_game_that_is_silent_hears_the_other_questions() -> Result<()> {
+        silent(REVIVED_QUESTION, REVIVED).await?;
+        silent(VIMP_QUESTION, &vimp()).await
+    }
+
+    /// Knows only this question.
+    async fn silent(known: &[u8], answer: &[u8]) -> Result<()> {
         let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let query = Query {
             host: Ipv4Addr::LOCALHOST.to_string(),
@@ -265,8 +342,8 @@ mod tests {
             let mut question = [0; 100];
             loop {
                 let (length, from) = game.recv_from(&mut question).await?;
-                if question[..length] == REVIVED_QUESTION[..] {
-                    game.send_to(REVIVED, from).await?;
+                if question[..length] == *known {
+                    game.send_to(answer, from).await?;
                     return anyhow::Ok(());
                 }
             }
