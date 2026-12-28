@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from crust_release import publish, staging
+from crust_release import approve, publish, staging
 from crust_release.errors import ReleaseError
 from crust_release.keys import (
     ALGORITHMS,
@@ -157,6 +157,20 @@ def _status(args: argparse.Namespace) -> None:
     if Staging(args.staging).exists():
         print("\nStaged:")
         _print_review(args)
+
+
+def _approve(args: argparse.Namespace) -> None:
+    servers = approve.read_servers(args.servers)
+    text, known = approve.next_list(servers, args.network, args.out, _now())
+    print(approve.describe(servers, known))
+    if not args.yes and not _confirmed("Sign this list? [y/N] "):
+        raise ReleaseError("not signed")
+    signed = approve.sign(text, load_signer(args.key))
+    try:
+        args.out.write_bytes(signed)
+    except OSError as error:
+        raise ReleaseError(f"cannot write {args.out}: {error}") from error
+    print(f"Written to {args.out}")
 
 
 def _compare_builds(staged: Staged, built: dict[str, str]) -> None:
@@ -324,6 +338,16 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("--trusted-root", type=Path, required=True)
 
     command("status", _status, "Show the published state and what is staged.", [both])
+
+    sub = command("approve", _approve, "Sign the list of servers that a launcher shows.")
+    sub.add_argument("servers", type=Path, help="text file with a ServerID and a name in each line")
+    sub.add_argument("--network", required=True, help="16 hexadecimal digits")
+    sub.add_argument(
+        "--out", type=Path, default="approved.json",
+        help="the signed list. One that is there already is replaced by a newer version",
+    )  # fmt: skip
+    sub.add_argument("--key", required=True, help=key_help)
+    sub.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return parser
 
 

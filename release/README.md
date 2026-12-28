@@ -162,6 +162,17 @@ uv run crust-release renew $dirs --role root --role targets --role stable --role
 
 `status` shows the expiry dates.
 
+## Approved servers
+
+A launcher can show only the servers that its owner has approved, in the owner's order. `approve` signs that list. It has nothing to do with releases and touches no repository, so give it a key of its own:
+
+```sh
+crust-release tpm-key servers
+crust-release approve servers.txt --network 0011223344556677 --key tpm:servers --out approved.json
+```
+
+`servers.txt` has a ServerID and a name in each line, the first server on top. `crustd id` prints the ServerID of a node. The command shows what is new and what is gone, and asks before it signs. Launchers never go back to an older list, so to undo a change, sign the old servers again.
+
 ## Release descriptions
 
 All platforms of a release share one small file, which `add-release` writes:
