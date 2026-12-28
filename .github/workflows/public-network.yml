@@ -74,3 +74,21 @@ jobs:
           sudo sha256sum /opt/crustline/releases/*/crustd
       - if: failure()
         run: sudo journalctl --unit crustline --no-pager | tail -100
+
+  published:
+    name: The published one line installs a node
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install a private server with the line from the guide
+        run: >
+          curl -fsSL https://github.com/crustline-org/crustline-core/releases/latest/download/install.sh
+          | sh -s -- install --repo-id "$REPO_ID"
+          --name "Release check" --game org.example.check --address 127.0.0.1:27015
+          --max-players 1 --phrase-to /root/phrase.txt
+      - name: Show what runs
+        run: |
+          sleep 20
+          sudo /opt/crustline/boot/crustline-setup status
+          sudo sha256sum /opt/crustline/releases/*/crustd
+      - if: failure()
+        run: sudo journalctl --unit crustline --no-pager | tail -100
