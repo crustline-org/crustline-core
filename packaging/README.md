@@ -44,6 +44,8 @@ Owners choose from these games. With `query = true`, the node asks the game serv
 
 `test = true` makes every installation say that it is not for real servers. Leave it out only when the repository has real keys.
 
+The distribution of the first public network is in [`distributions/crustline`](../distributions/crustline). The workflow [Distribution](../.github/workflows/distribution.yml) builds its installers and the node on every tag such as `v0.1.0`, and collects them in a draft release. It signs nothing.
+
 ## Build
 
 ```sh
