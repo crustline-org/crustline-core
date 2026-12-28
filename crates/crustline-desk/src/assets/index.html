@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#151515" />
+    <title>OpenTrack desk</title>
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <link rel="stylesheet" href="/panel.css" />
+    <link rel="stylesheet" href="/desk.css" />
+    <script type="module" src="/desk.js"></script>
+  </head>
+  <body>
+    <noscript>The desk needs JavaScript.</noscript>
+
+    <main id="signed-out" class="sign-in" hidden>
+      <div class="card sign-in-card">
+        <p class="brand"><img src="/logo.png" alt="" width="36" height="36" /><span>OpenTrack</span></p>
+        <h1 data-t>The desk is closed</h1>
+        <p class="muted" data-t>Its link works once. Start the program again to get a new one.</p>
+      </div>
+    </main>
+
+    <div id="desk" hidden>
+      <header class="top-bar">
+        <a class="brand" href="#/"><img src="/logo.png" alt="" width="30" height="30" /><span>OpenTrack</span></a>
+        <span class="server-name" data-t>Servers</span>
+        <span class="muted seen-at" id="seen-at"></span>
+        <button class="btn btn-ghost btn-small" id="refresh" type="button" data-t>Ask the Hubs</button>
+      </header>
+      <div class="frame">
+        <nav class="side" id="tabs"></nav>
+        <main id="content" tabindex="-1">
+          <div id="notices"></div>
+          <section class="card publish" id="publish" hidden></section>
+          <div id="view"></div>
+        </main>
+      </div>
+    </div>
+
+    <dialog id="confirm" aria-labelledby="confirm-title">
+      <h2 id="confirm-title"></h2>
+      <div id="confirm-body"></div>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" id="confirm-no" data-t>Cancel</button>
+        <button class="btn btn-primary" type="button" id="confirm-yes"></button>
+      </div>
+    </dialog>
+
+    <p class="toast" id="toast" role="status"></p>
+  </body>
+</html>

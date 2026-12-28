@@ -1,0 +1,155 @@
+/* What the desk has in addition to the panel of a node. */
+.seen-at {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.side .count {
+  float: right;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.notice-line {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.notice-line.problem {
+  background: var(--bad-bg);
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.publish {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+  margin-bottom: 24px;
+  padding: 18px 20px;
+  border-color: var(--accent);
+}
+
+.publish strong,
+.server h2 {
+  overflow-wrap: anywhere;
+}
+
+.changes li {
+  overflow-wrap: anywhere;
+}
+
+.changes .plus {
+  color: var(--ok);
+}
+
+.changes .minus {
+  color: var(--bad);
+}
+
+.server {
+  margin-bottom: 20px;
+  padding: 20px;
+}
+
+.server-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.server-head h2 {
+  margin-right: auto;
+}
+
+.server .facts {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.server .id {
+  overflow-wrap: anywhere;
+}
+
+.sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.side-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-alt);
+}
+
+.side-card h3 {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.side-card h4 {
+  margin: 16px 0 6px;
+  font-size: 13px;
+}
+
+.side-card dl > div {
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+
+.side-card dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.side-card dd {
+  overflow-wrap: anywhere;
+}
+
+.side-card .is-different {
+  background: var(--highlight);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.shot {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  margin-top: 4px;
+  border-radius: 6px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.empty {
+  padding: 40px 20px;
+  color: var(--muted);
+  text-align: center;
+}
+
+#confirm-body {
+  margin: 14px 0;
+}
+
+@media (width <= 760px) {
+  .seen-at {
+    display: none;
+  }
+}

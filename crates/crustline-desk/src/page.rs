@@ -1,0 +1,447 @@
+//! The page, which is served only within this machine. It opens with a link that
+//! works once, like the panel of a node.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use crustline_core::picture::{Picture, PictureHash, Size};
+use crustline_net::loopback::{bearer, local_host};
+use crustline_net::system_clock;
+use crustline_node::panel::access::{Access, Code};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::book::{Action, Book, Decision, Listed, Note, Status};
+use crate::content::{Content, Key};
+use crate::look::{Look, Seen};
+use crate::publish::{Published, Publisher};
+
+const MAX_BODY: usize = 256 * 1024;
+const NOTES: usize = 100;
+
+pub struct Desk {
+    access: Access,
+    look: Look,
+    book: Mutex<Book>,
+    /// What the Hubs said last. Decisions are about this.
+    seen: Mutex<View>,
+    /// `None` if the desk only collects decisions.
+    publisher: Option<Publisher>,
+    /// Only one at a time.
+    publishing: Mutex<()>,
+}
+
+#[derive(Default)]
+struct View {
+    servers: Vec<Seen>,
+    /// Unix milliseconds, or 0 before the first answer.
+    at: u64,
+    /// Why the last attempt failed.
+    problem: Option<String>,
+}
+
+impl Desk {
+    pub fn new(look: Look, book: Book, publisher: Option<Publisher>) -> Result<Self> {
+        Ok(Self {
+            access: Access::new()?,
+            look,
+            book: Mutex::new(book),
+            seen: Mutex::default(),
+            publisher,
+            publishing: Mutex::default(),
+        })
+    }
+
+    /// Lets one browser in.
+    pub fn new_code(&self) -> Result<String> {
+        self.access.new_code(system_clock())
+    }
+
+    pub async fn refresh(&self) {
+        let result = self.look.servers().await;
+        let mut seen = self.seen.lock().await;
+        match result {
+            Ok(servers) => {
+                *seen = View {
+                    servers,
+                    at: system_clock(),
+                    problem: None,
+                }
+            }
+            // What was seen before stays, with its time.
+            Err(error) => seen.problem = Some(format!("{error:#}")),
+        }
+    }
+
+    pub fn router(self: Arc<Self>) -> Router {
+        let owner_only = Router::new()
+            .route("/api/overview", get(overview))
+            .route("/api/refresh", post(refresh))
+            .route("/api/decisions", post(decide))
+            .route("/api/pictures/{hash}", get(picture))
+            .route("/api/publish", post(publish))
+            .route_layer(from_fn_with_state(self.clone(), require_session));
+        Router::new()
+            .route("/api/session", post(sign_in))
+            .merge(owner_only)
+            .merge(assets())
+            .layer(DefaultBodyLimit::max(MAX_BODY))
+            .layer(from_fn(only_this_page))
+            .with_state(self)
+    }
+}
+
+macro_rules! assets {
+    ($($path:literal => $file:literal, $kind:literal;)*) => {
+        fn assets() -> Router<Arc<Desk>> {
+            Router::new()$(.route($path, get(|| async {
+                let bytes: &'static [u8] = include_bytes!($file);
+                ([(header::CONTENT_TYPE, $kind)], bytes)
+            })))*
+        }
+    };
+}
+
+// The look is that of the panel of a node.
+assets! {
+    "/" => "assets/index.html", "text/html; charset=utf-8";
+    "/desk.css" => "assets/desk.css", "text/css; charset=utf-8";
+    "/desk.js" => "assets/desk.js", "text/javascript; charset=utf-8";
+    "/russian.js" => "assets/russian.js", "text/javascript; charset=utf-8";
+    "/panel.css" => "../../crustline-node/src/panel/assets/panel.css", "text/css; charset=utf-8";
+    "/logo.png" => "../../crustline-node/src/panel/assets/logo.png", "image/png";
+    "/fonts/manrope.ttf" => "../../crustline-node/src/panel/assets/fonts/manrope.ttf", "font/ttf";
+}
+
+enum Failure {
+    SignedOut,
+    /// The page explains these by their code.
+    Refused(&'static str),
+    Failed(anyhow::Error),
+}
+
+#[derive(Serialize)]
+struct Explanation {
+    code: &'static str,
+    detail: Option<String>,
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let (status, code, detail) = match self {
+            Self::SignedOut => (StatusCode::UNAUTHORIZED, "signed-out", None),
+            Self::Refused(code) => (StatusCode::CONFLICT, code, None),
+            Self::Failed(error) => {
+                let detail = Some(format!("{error:#}"));
+                (StatusCode::INTERNAL_SERVER_ERROR, "failed", detail)
+            }
+        };
+        (status, Json(Explanation { code, detail })).into_response()
+    }
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<JsonRejection> for Failure {
+    fn from(_: JsonRejection) -> Self {
+        Self::Refused("malformed")
+    }
+}
+
+/// Refuses requests that a website in the same browser could cause.
+async fn only_this_page(request: Request, next: Next) -> Response {
+    let mut response = if is_from_this_page(request.headers()) {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "this address is not allowed").into_response()
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; \
+             font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+             frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn is_from_this_page(headers: &HeaderMap) -> bool {
+    let Some(host) = local_host(headers) else {
+        return false;
+    };
+    let origin = headers.get(header::ORIGIN);
+    origin.is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
+}
+
+async fn require_session(
+    State(desk): State<Arc<Desk>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let session = bearer(request.headers()).ok_or(Failure::SignedOut)?;
+    if !desk.access.is_session(session, system_clock()) {
+        return Err(Failure::SignedOut);
+    }
+    Ok(next.run(request).await)
+}
+
+#[derive(Serialize)]
+struct Session {
+    session: String,
+}
+
+async fn sign_in(
+    State(desk): State<Arc<Desk>>,
+    body: Result<Json<Code>, JsonRejection>,
+) -> Result<Json<Session>, Failure> {
+    let Json(Code { code }) = body?;
+    let session = desk.access.redeem(&code, system_clock())?;
+    let session = session.ok_or(Failure::SignedOut)?;
+    Ok(Json(Session { session }))
+}
+
+/// One server as the page shows it.
+#[derive(Serialize)]
+struct Row {
+    key: Key,
+    status: Status,
+    /// Whether the owner has ever decided about it.
+    is_decided: bool,
+    /// `None` if no Hub lists it.
+    now: Option<Content>,
+    /// Names `now` in a decision.
+    fingerprint: Option<String>,
+    approved: Option<Content>,
+    players: u64,
+    max_players: u64,
+    hubs: usize,
+    at: Option<u64>,
+    is_complete: bool,
+    has_hidden_characters: bool,
+}
+
+#[derive(Serialize)]
+struct Overview {
+    rows: Vec<Row>,
+    hubs: usize,
+    seen_at: u64,
+    problem: Option<String>,
+    /// What the decisions amount to.
+    list: Vec<Listed>,
+    published: Option<Published>,
+    can_publish: bool,
+    journal: Vec<Note>,
+}
+
+impl Row {
+    fn new(key: Key, decision: Option<&Decision>, seen: Option<&Seen>) -> Self {
+        let now = seen.map(|seen| seen.content.clone());
+        let status = decision.map_or(Status::New, |decision| decision.status(now.as_ref()));
+        Self {
+            key,
+            status,
+            is_decided: decision.is_some(),
+            fingerprint: now.as_ref().map(Content::fingerprint),
+            approved: decision.and_then(|decision| decision.approved.clone()),
+            players: seen.map_or(0, |seen| seen.players),
+            max_players: seen.map_or(0, |seen| seen.max_players),
+            hubs: seen.map_or(0, |seen| seen.hubs),
+            at: seen.map(|seen| seen.at),
+            is_complete: seen.is_none_or(|seen| seen.is_complete),
+            has_hidden_characters: now.as_ref().is_some_and(Content::has_hidden_characters),
+            now,
+        }
+    }
+}
+
+async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failure> {
+    let seen = desk.seen.lock().await;
+    let book = desk.book.lock().await;
+    let find = |key: &Key| seen.servers.iter().find(|seen| seen.key == *key);
+    // Those with a decision first, in the order of the launcher.
+    let decided = book.decisions().iter();
+    let decided = decided.map(|decision| {
+        let key = &decision.key;
+        Row::new(key.clone(), Some(decision), find(key))
+    });
+    let others = seen.servers.iter();
+    let others = others.filter(|seen| book.decision(&seen.key).is_none());
+    let others = others.map(|seen| Row::new(seen.key.clone(), None, Some(seen)));
+    let publisher = desk.publisher.as_ref();
+    Ok(Json(Overview {
+        rows: decided.chain(others).collect(),
+        hubs: desk.look.hub_count(),
+        seen_at: seen.at,
+        problem: seen.problem.clone(),
+        list: book.list(),
+        published: publisher.map(Publisher::published).transpose()?.flatten(),
+        can_publish: publisher.is_some(),
+        journal: book.journal(NOTES)?,
+    }))
+}
+
+async fn refresh(state: State<Arc<Desk>>) -> Result<Json<Overview>, Failure> {
+    state.refresh().await;
+    overview(state).await
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    key: Key,
+    action: Action,
+    /// The content that the owner looked at.
+    fingerprint: Option<String>,
+}
+
+async fn decide(
+    state: State<Arc<Desk>>,
+    body: Result<Json<Choice>, JsonRejection>,
+) -> Result<Json<Overview>, Failure> {
+    let Json(choice) = body?;
+    let desk = &state.0;
+    let seen = {
+        let view = desk.seen.lock().await;
+        let mut servers = view.servers.iter();
+        servers.find(|seen| seen.key == choice.key).cloned()
+    };
+    let content = seen.as_ref().map(|seen| &seen.content);
+    let mut pictures = Vec::new();
+    if matches!(choice.action, Action::Approve | Action::Reject) {
+        let content = content.ok_or(Failure::Refused("gone"))?;
+        if choice.fingerprint != Some(content.fingerprint()) {
+            return Err(Failure::Refused("outdated"));
+        }
+        if choice.action == Action::Approve {
+            if !seen.as_ref().is_some_and(|seen| seen.is_complete) {
+                return Err(Failure::Refused("incomplete"));
+            }
+            for hash in content.pictures() {
+                let picture = find_picture(desk, hash).await?;
+                // Nobody can approve what they have not seen.
+                pictures.push((hash, picture.ok_or(Failure::Refused("no-picture"))?));
+            }
+        }
+    } else if content.is_none() && desk.book.lock().await.decision(&choice.key).is_none() {
+        return Err(Failure::Refused("gone"));
+    }
+    {
+        let mut book = desk.book.lock().await;
+        for (hash, picture) in &pictures {
+            book.keep_picture(hash, picture.bytes())?;
+        }
+        book.decide(&choice.key, choice.action, content, system_clock())?;
+    }
+    overview(state).await
+}
+
+async fn find_picture(desk: &Desk, hash: &str) -> Result<Option<Picture>, Failure> {
+    let mut bytes = [0; 32];
+    // The text also names a file, so nothing but digits may pass.
+    if hex::decode_to_slice(hash, &mut bytes).is_err() || hash != hex::encode(bytes) {
+        return Err(Failure::Refused("malformed"));
+    }
+    let hash = PictureHash(bytes);
+    let kept = desk.book.lock().await.picture(&hex::encode(bytes));
+    let kept = kept.and_then(|bytes| Picture::new(bytes, Size::Screen).ok());
+    if let Some(picture) = kept.filter(|picture| picture.hash() == hash) {
+        return Ok(Some(picture));
+    }
+    Ok(desk.look.picture(hash).await)
+}
+
+async fn picture(
+    State(desk): State<Arc<Desk>>,
+    Path(hash): Path<String>,
+) -> Result<Response, Failure> {
+    let picture = find_picture(&desk, &hash).await?;
+    let picture = picture.ok_or(Failure::Refused("no-picture"))?;
+    let kind = [(header::CONTENT_TYPE, picture.format().media_type())];
+    Ok((kind, Bytes::from(picture.into_bytes())).into_response())
+}
+
+/// Both lists as the page showed them.
+#[derive(Deserialize)]
+struct Publication {
+    list: Vec<Listed>,
+    published: Option<Published>,
+}
+
+async fn publish(
+    state: State<Arc<Desk>>,
+    body: Result<Json<Publication>, JsonRejection>,
+) -> Result<Json<Overview>, Failure> {
+    let Json(wanted) = body?;
+    let desk = state.0.clone();
+    // Goes on if the page is closed, so that nothing is left half done.
+    let task = tokio::spawn(async move {
+        let publisher = desk.publisher.as_ref();
+        let publisher = publisher.ok_or(Failure::Refused("no-publisher"))?;
+        let Ok(_one) = desk.publishing.try_lock() else {
+            return Err(Failure::Refused("busy"));
+        };
+        if desk.book.lock().await.list() != wanted.list {
+            return Err(Failure::Refused("outdated"));
+        }
+        publisher.publish(&wanted.list, &wanted.published).await?;
+        desk.book.lock().await.note_publication(system_clock())?;
+        Ok(())
+    });
+    task.await
+        .map_err(|error| Failure::Failed(error.into()))??;
+    overview(state).await
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_text_has_a_translation() {
+        let (script, russian) = (
+            include_str!("assets/desk.js"),
+            include_str!("assets/russian.js"),
+        );
+        let page = include_str!("assets/index.html");
+        let marked = page
+            .split("data-t>")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('<').unwrap()]);
+        // Not the end of a longer name, such as `get`.
+        let is_call = |at: &usize| !script[..*at].ends_with(|c: char| c.is_alphanumeric());
+        let called = script
+            .match_indices("t('")
+            .map(|(at, _)| at)
+            .filter(is_call);
+        let called = called.map(|at| script[at + 3..].split('\'').next().unwrap());
+        let texts: Vec<_> = marked
+            .chain(called)
+            .filter(|text| !text.is_empty())
+            .collect();
+        assert!(texts.len() > 50);
+        for text in texts {
+            // Single words stand without quotes.
+            let is_known = [format!("'{text}':"), format!("  {text}:")];
+            assert!(
+                is_known.iter().any(|entry| russian.contains(entry)),
+                "russian.js has no entry for: {text}"
+            );
+        }
+    }
+}
