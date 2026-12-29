@@ -5,10 +5,8 @@
 //! links in their place. So they are read and written as that account, never as
 //! the administrator.
 
-use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -79,7 +77,9 @@ pub struct Automatic {
 
 /// The account that owns the files of the game server.
 struct Owner {
+    #[cfg(unix)]
     user: u32,
+    #[cfg(unix)]
     group: u32,
 }
 
@@ -188,7 +188,10 @@ fn running() -> Result<Vec<PathBuf>> {
 impl Owner {
     #[cfg(unix)]
     fn run(&self, script: &str, file: &Path, input: Option<&[u8]>) -> Result<Vec<u8>> {
+        use std::io::Write;
         use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
         let mut child = Command::new("/bin/sh")
             .args(["-c", script, "sh"])
             .arg(file)
@@ -242,7 +245,7 @@ impl GameServer {
             }
         };
         #[cfg(windows)]
-        let owner = Owner { user: 0, group: 0 };
+        let owner = Owner {};
         let file = directory.join(SETTINGS);
         let settings = if file.exists() {
             let text = String::from_utf8(owner.read(&file)?);
