@@ -37,6 +37,10 @@ const EXPLAINED = {
   incomplete: 'The join screen could not be read. Ask the Hubs again.',
   'no-picture': 'No Hub has the picture, so you cannot see what you would approve. Ask again in a minute.',
   undecided: 'Decide first about the servers that players already have',
+  'lost-picture': 'An approved picture is no longer on this computer. Approve its server again.',
+  'not-approved': 'Only an approved server can be edited.',
+  'bad-summary': 'The summary has to be one line with at most 45 characters.',
+  'bad-picture': 'This picture cannot be used. Take another one.',
   busy: 'The desk is still busy with the last step.',
 };
 
@@ -143,6 +147,87 @@ async function run(action, done) {
 const decide = (row, action, done) =>
   run(() => api('decisions', { key: row.key, action, fingerprint: row.fingerprint }), done);
 
+// Edits
+
+const MAX_SUMMARY = 45;
+/** What Hubs and launchers accept for a list. */
+const MAX_SIDE = 640;
+const MAX_BYTES = 96 * 1024;
+
+/** The picture as it is if it is small enough, and otherwise a smaller JPEG. */
+async function fitting(file) {
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_SIDE / Math.max(image.width, image.height));
+  if (scale === 1 && file.size <= MAX_BYTES && ['image/png', 'image/jpeg'].includes(file.type)) return file;
+  const canvas = h('canvas', { width: Math.max(1, Math.round(image.width * scale)), height: Math.max(1, Math.round(image.height * scale)) });
+  const context = canvas.getContext('2d');
+  // JPEG has no transparency, and would show black.
+  context.fillStyle = '#151515';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  for (const quality of [0.9, 0.8, 0.65, 0.5, 0.3]) {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (blob && blob.size <= MAX_BYTES) return blob;
+  }
+  throw new Error(t('This picture cannot be used. Take another one.'));
+}
+
+const base64 = async (blob) => btoa(Array.from(new Uint8Array(await blob.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
+
+async function editServer(row) {
+  const { approved, edit } = row;
+  // `undefined` leaves the picture of the server, and an empty text shows none.
+  let chosen = edit.picture ?? undefined;
+  let file;
+  const place = h('div', { class: 'edit-picture' });
+  const show = (part) => place.replaceChildren(part);
+  const showChosen = () => show(picture(chosen === undefined ? approved.picture : chosen));
+  const choose = (hash) => () => {
+    chosen = hash;
+    file = undefined;
+    input.value = '';
+    showChosen();
+  };
+  const input = h('input', { type: 'file', id: 'edit-file', accept: 'image/*', onchange: async () => {
+    const [picked] = input.files;
+    if (!picked) return;
+    try {
+      const fits = await fitting(picked);
+      if (input.files[0] !== picked) return;
+      file = fits;
+      show(h('img', { class: 'shot', alt: '', src: URL.createObjectURL(file) }));
+    } catch {
+      choose(chosen)();
+      show(h('p', { class: 'notice-line problem' }, t('This picture cannot be used. Take another one.')));
+    }
+  } });
+  const summary = h('input', { type: 'text', id: 'edit-summary', maxlength: MAX_SUMMARY, value: row.shown.summary ?? '' });
+  const restore = () => (summary.value = approved.summary ?? '');
+  showChosen();
+  const body = [
+    h('label', { for: 'edit-summary' }, t('Summary')),
+    summary,
+    h('p', { class: 'hint' }, t('The server says: '), text(approved.summary)),
+    h('div', { class: 'actions' }, button('btn-ghost', t('Take the text of the server'), restore)),
+    h('label', { for: 'edit-file' }, t('Picture')),
+    place,
+    input,
+    h('p', { class: 'hint' }, t('Any size: the desk makes it smaller if it has to.')),
+    h('div', { class: 'actions' },
+      button('btn-ghost', t('Take the picture of the server'), choose(undefined)),
+      button('btn-ghost', t('Show no picture'), choose(''))),
+    h('p', { class: 'muted' }, t('Your version stays when the server changes its own, until you take that of the server again.')),
+  ];
+  const name = row.shown.name || shortKey(row.key.id);
+  if (!(await confirm(t('Edit {0}', name), body, t('Save')))) return;
+  const own = summary.value.trim();
+  const change = {
+    summary: own === (approved.summary ?? '').trim() ? null : own,
+    picture: chosen ?? null,
+  };
+  await run(async () => api('edits', { key: row.key, edit: change, file: file ? await base64(file) : null }), t('Saved. Now publish the list.'));
+}
+
 async function block(row) {
   const name = (row.now ?? row.approved)?.name ?? shortKey(row.key.id);
   const text = h('p', {}, t('It leaves the list, whatever it says later. Players see that after you publish the list. Its pictures stay on the Hubs until you block them there.'));
@@ -153,18 +238,24 @@ async function block(row) {
 function changes() {
   const before = state.published?.servers ?? [];
   const has = (list, id) => list.some((server) => server.id === id);
+  const isOther = (server) => {
+    const old = before.find((other) => other.id === server.id);
+    return old && !same(old.cards, server.cards);
+  };
   return {
+    edited: state.list.filter(isOther),
     added: state.list.filter((server) => !has(before, server.id)),
     removed: before.filter((server) => !has(state.list, server.id)),
-    isDifferent: !same(state.list.map(({ id }) => id), before.map(({ id }) => id)) || !state.published,
+    isDifferent: !same(state.list, before) || !state.published,
   };
 }
 
-const changeList = ({ added, removed }) =>
+const changeList = ({ added, removed, edited }) =>
   h('ul', { class: 'changes' },
     added.map((server) => h('li', { class: 'plus' }, '+ ', foreign(server.name))),
     removed.map((server) => h('li', { class: 'minus' }, '− ', foreign(server.name))),
-    !added.length && !removed.length && h('li', {}, t('Only the order changes')));
+    edited.map((server) => h('li', {}, '~ ', foreign(server.name), ` · ${t('other texts or pictures')}`)),
+    !added.length && !removed.length && !edited.length && h('li', {}, t('Only the order changes')));
 
 async function publish() {
   const body = [
@@ -185,7 +276,9 @@ const field = (name, value, isDifferent) =>
 
 const text = (value) => (value ? foreign(value) : h('span', { class: 'muted' }, '—'));
 
-function sideCard(title, content, other) {
+/** `edit` marks what the owner has put in place of the words of the server. */
+function sideCard(title, content, other, edit) {
+  const own = (name, value) => (value == null ? name : [name, ' · ', h('strong', {}, t('your version'))]);
   const differs = (read) => other != null && !same(read(content), read(other));
   const { screen, project } = content;
   const part = (name, get, show = text) => field(name, show(get(content)), differs(get));
@@ -193,10 +286,10 @@ function sideCard(title, content, other) {
     h('h3', {}, title),
     h('dl', {},
       part(t('Name'), (c) => c.name),
-      part(t('Summary'), (c) => c.summary),
+      part(own(t('Summary'), edit?.summary), (c) => c.summary),
       part(t('Mode'), (c) => c.mode),
       part(t('Languages'), (c) => c.languages, (codes) => text(codes.join(', '))),
-      part(t('Picture'), (c) => c.picture, picture)),
+      part(own(t('Picture'), edit?.picture), (c) => c.picture, picture)),
     (screen || other?.screen) && [
       h('h4', {}, t('While a player waits to come in')),
       h('dl', {},
@@ -230,15 +323,17 @@ function twin(row) {
 }
 
 function serverCard(row, index, rows) {
-  const { status, now, approved } = row;
+  const { status, now, approved, shown } = row;
   const [level, label] = STATUS[status];
   const double = status !== 'approved' && status !== 'blocked' && twin(row);
   const sides =
-    status === 'changed'
-      ? [sideCard(t('Approved'), approved, now), sideCard(t('Now, players see this already'), now, approved)]
-      : [sideCard(now ? t('Now') : t('Approved'), now ?? approved ?? { name: '', languages: [] })];
+    shown && now && !same(shown, now)
+      ? [sideCard(t('Players see this'), shown, now, row.edit), sideCard(t('The server says this now'), now, shown)]
+      : [sideCard(shown ? t('Players see this') : t('Now'), shown ?? now ?? { name: '', languages: [] }, null, shown && row.edit)];
+  // Also after the owner has kept the older one.
+  const isNews = now && status !== 'blocked' && !same(now, approved);
   return h('article', { class: 'card server' },
-    h('div', { class: 'server-head' }, h('h2', {}, foreign((now ?? approved)?.name || shortKey(row.key.id))), h('span', { class: `pill ${level}` }, t(label))),
+    h('div', { class: 'server-head' }, h('h2', {}, foreign((shown ?? now)?.name || shortKey(row.key.id))), h('span', { class: `pill ${level}` }, t(label))),
     h('p', { class: 'facts' },
       now
         ? t('{0} · says it has {1} of {2} players · on {3} of {4} Hubs', row.key.game, row.players, row.max_players, row.hubs, state.hubs)
@@ -249,7 +344,9 @@ function serverCard(row, index, rows) {
     !row.is_complete && h('p', { class: 'notice-line' }, t('The join screen could not be read. Ask the Hubs again.')),
     h('div', { class: 'sides' }, sides),
     h('div', { class: 'actions' },
-      now && status !== 'approved' && status !== 'blocked' && button('btn-primary', t('Approve'), () => decide(row, 'approve', t('Approved')), !row.is_complete),
+      isNews && button('btn-primary', approved ? t('Approve the new version') : t('Approve'), () => decide(row, 'approve', t('Approved')), !row.is_complete),
+      status === 'changed' && button('btn-ghost', t('Keep the approved version'), () => decide(row, 'keep', t('Players still see the approved version'))),
+      approved && status !== 'blocked' && button('btn-ghost', t('Edit'), () => editServer(row)),
       now && !['rejected', 'blocked'].includes(status) && button('btn-ghost', status === 'new' ? t('Reject') : t('Take off the list'), () => decide(row, 'reject', t('Rejected'))),
       status === 'blocked' ? button('btn-ghost', t('Lift the block'), () => decide(row, 'unblock')) : button('btn-danger', t('Block'), () => block(row)),
       approved && status !== 'blocked' && rows.length > 1 && [
@@ -398,7 +495,7 @@ const TABS = [
   { path: 'journal', title: 'Journal', page: () => [journal()] },
 ];
 
-const DEEDS = { approve: 'Approved', reject: 'Rejected', block: 'Blocked', unblock: 'Block lifted', up: 'Moved up', down: 'Moved down', publish: 'List published', sign: 'Release signed', release: 'Released' };
+const DEEDS = { approve: 'Approved', keep: 'Change refused', edit: 'Edited', reject: 'Rejected', block: 'Blocked', unblock: 'Block lifted', up: 'Moved up', down: 'Moved down', publish: 'List published', sign: 'Release signed', release: 'Released' };
 
 const journal = () =>
   state.journal.length
@@ -425,7 +522,6 @@ function draw() {
     ...[
       state.problem && h('p', { class: 'notice-line problem' }, t('The Hubs did not answer: {0}', state.problem)),
       !state.can_publish && h('p', { class: 'notice-line' }, t('Without --launcher the desk only collects decisions and publishes nothing.')),
-      withStatus('changed')().length > 0 && h('p', { class: 'notice-line' }, t('Launchers do not compare texts and pictures yet, so players see a change before you approve it. To hide it, take the server off the list.')),
     ].filter(Boolean),
   );
   const change = changes();

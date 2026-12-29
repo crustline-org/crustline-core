@@ -3,6 +3,7 @@
 //!
 //! Launchers read the list from the repository of the launcher.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -16,6 +17,8 @@ use crate::book::Listed;
 
 /// In the repository of the launcher.
 const FILE: &str = "brand/approved.json";
+/// Beside it. The name of each file is its SHA-256.
+const PICTURES: &str = "brand/pictures";
 const BRANCH: &str = "main";
 
 pub struct Publisher {
@@ -27,9 +30,15 @@ pub struct Publisher {
     pub key: String,
     /// 16 hexadecimal digits.
     pub network: String,
+    /// Where players find the pictures, such as the address of a CDN that takes them
+    /// from the repository.
+    pub pictures: Vec<String>,
     /// For the file with the servers.
     pub directory: PathBuf,
 }
+
+/// Files in the clone, and what was in them before.
+type Before = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 /// What players have now, or get with the next start of the launcher.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,8 +89,14 @@ impl Publisher {
     }
 
     /// Signs and pushes this list. `seen` is the list that the owner compared it
-    /// with. If anything fails, the clone is as it was before.
-    pub async fn publish(&self, list: &[Listed], seen: &Option<Published>) -> Result<()> {
+    /// with, and `pictures` has all that the list names, by their hashes. If
+    /// anything fails, the clone is as it was before.
+    pub async fn publish(
+        &self,
+        list: &[Listed],
+        pictures: &BTreeMap<String, Vec<u8>>,
+        seen: &Option<Published>,
+    ) -> Result<()> {
         self.update().await?;
         ensure!(
             self.published()? == *seen,
@@ -95,77 +110,106 @@ impl Publisher {
             "{} has changes of its own that were not pushed",
             self.clone.display()
         );
-        let before = fs::read(self.file()).ok();
+        let before = self.before(pictures)?;
         let head = self.git(["rev-parse", "HEAD"]).await?;
-        let result = self.sign_and_push(list).await;
+        let result = self.sign_and_push(list, pictures, &before).await;
         if result.is_err() {
             self.undo(head.trim(), before).await?;
         }
         result
     }
 
-    async fn sign_and_push(&self, list: &[Listed]) -> Result<()> {
-        let servers = self.directory.join("servers.txt");
-        fs::write(&servers, lines(list)).context("cannot write the servers")?;
+    /// The list, the pictures that come and those that go.
+    fn before(&self, pictures: &BTreeMap<String, Vec<u8>>) -> Result<Before> {
+        let mut names = BTreeSet::new();
+        match fs::read_dir(self.clone.join(PICTURES)) {
+            Ok(files) => {
+                for file in files {
+                    names.insert(file?.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("cannot read the published pictures"),
+        }
+        let wanted: BTreeSet<_> = pictures.keys().cloned().collect();
+        let changed = names.symmetric_difference(&wanted);
+        let changed = changed.map(|name| Path::new(PICTURES).join(name));
+        let files = [PathBuf::from(FILE)].into_iter().chain(changed);
+        let files = files.map(|file| {
+            let bytes = fs::read(self.clone.join(&file)).ok();
+            (file, bytes)
+        });
+        Ok(files.collect())
+    }
+
+    async fn sign_and_push(
+        &self,
+        list: &[Listed],
+        pictures: &BTreeMap<String, Vec<u8>>,
+        before: &Before,
+    ) -> Result<()> {
+        let servers = self.directory.join("servers.json");
+        fs::write(&servers, serde_json::to_vec_pretty(list)?)
+            .context("cannot write the servers")?;
         let mut signer = Command::new(&self.signer);
         signer.arg("approve").arg(&servers);
         signer.args(["--network", &self.network, "--key", &self.key, "--yes"]);
+        for folder in &self.pictures {
+            signer.args(["--pictures", folder]);
+        }
         signer.arg("--out").arg(self.file());
         // On Windows, Python cannot print every name into a pipe without this.
         signer.env("PYTHONIOENCODING", "utf-8");
         run(signer).await?;
         let result = self.published()?.context("nothing was signed")?;
-        ensure!(
-            result.servers.len() == list.len(),
-            "another list was signed"
-        );
-        self.git(["add", "--", FILE]).await?;
-        let message = "Approve servers";
-        self.git(["commit", "--quiet", "-m", message, "--", FILE])
-            .await?;
+        ensure!(result.servers == list, "another list was signed");
+        fs::create_dir_all(self.clone.join(PICTURES)).context("cannot write the pictures")?;
+        for (file, _) in &before[1..] {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let place = self.clone.join(file);
+            match pictures.get(name.as_ref()) {
+                Some(bytes) => fs::write(place, bytes),
+                None => fs::remove_file(place),
+            }
+            .context("cannot write the pictures")?;
+        }
+        let files = || before.iter().map(|(file, _)| file.as_os_str());
+        self.git(
+            ["add", "--all", "--"]
+                .map(OsStr::new)
+                .into_iter()
+                .chain(files()),
+        )
+        .await?;
+        let commit = ["commit", "--quiet", "-m", "Approve servers", "--"].map(OsStr::new);
+        self.git(commit.into_iter().chain(files())).await?;
         let target = format!("HEAD:{BRANCH}");
         self.git(["push", "--quiet", "origin", &target]).await?;
         Ok(())
     }
 
-    async fn undo(&self, head: &str, before: Option<Vec<u8>>) -> Result<()> {
+    async fn undo(&self, head: &str, before: Before) -> Result<()> {
         self.git(["reset", "--quiet", head]).await?;
-        match before {
-            Some(bytes) => fs::write(self.file(), bytes)?,
-            None => match fs::remove_file(self.file()) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            },
+        for (file, bytes) in before {
+            let place = self.clone.join(file);
+            match bytes {
+                Some(bytes) => fs::write(place, bytes)?,
+                None => match fs::remove_file(place) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+                    _ => {}
+                },
+            }
         }
         Ok(())
     }
 
-    async fn git<const N: usize>(&self, arguments: [&str; N]) -> Result<String> {
+    async fn git<S: AsRef<OsStr>>(&self, arguments: impl IntoIterator<Item = S>) -> Result<String> {
         let mut git = Command::new("git");
         git.arg("-C").arg(&self.clone).args(arguments);
         // A question in a terminal that nobody looks at would never end.
         git.env("GIT_TERMINAL_PROMPT", "0");
         run(git).await
     }
-}
-
-/// One server in each line, as `crust-release approve` reads them.
-fn lines(list: &[Listed]) -> String {
-    let lines = list.iter().map(|listed| {
-        let name = listed
-            .name
-            .chars()
-            .filter(|c| !crate::content::is_hidden(*c));
-        let name = name.collect::<String>();
-        let words: Vec<_> = name.split_whitespace().collect();
-        let name = if words.is_empty() {
-            listed.id[..8].to_owned()
-        } else {
-            words.join(" ")
-        };
-        format!("{} {name}\n", listed.id)
-    });
-    lines.collect()
 }
 
 pub(crate) async fn run(mut command: Command) -> Result<String> {
@@ -185,23 +229,4 @@ pub(crate) async fn run(mut command: Command) -> Result<String> {
         bail!("{name}: {}", text.trim());
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_cannot_add_a_line() {
-        let id = "ab".repeat(32);
-        let listed = |name: &str| Listed {
-            id: id.clone(),
-            name: name.into(),
-        };
-        let evil = listed(&format!("One\n{} Two\u{202e}", "cd".repeat(32)));
-        let text = lines(&[evil, listed("\u{200b}")]);
-        assert_eq!(text.lines().count(), 2);
-        assert!(text.lines().all(|line| line.starts_with(&id)));
-        assert!(text.ends_with(" abababab\n"));
-    }
 }

@@ -37,6 +37,10 @@ struct Options {
     /// it, the desk only collects decisions.
     #[arg(long, value_name = "DIRECTORY")]
     launcher: Option<PathBuf>,
+    /// Address of a folder in which players find the pictures of the launcher's
+    /// repository, such as that of a CDN. Can be repeated.
+    #[arg(long, value_name = "URL")]
+    pictures: Vec<String>,
     /// The key that signs the list, as `crust-release` names it.
     #[arg(long, default_value = "tpm:servers")]
     key: String,
@@ -121,6 +125,7 @@ async fn main() -> Result<()> {
         signer: options.signer,
         key: options.key,
         network: hex::encode(options.network.0),
+        pictures: options.pictures,
         directory: options.data.clone(),
     });
     if let Some(publisher) = &publisher {

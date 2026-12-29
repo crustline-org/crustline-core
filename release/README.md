@@ -173,6 +173,24 @@ crust-release approve servers.txt --network 0011223344556677 --key tpm:servers -
 
 `servers.txt` has a ServerID and a name in each line, the first server on top. `crustd id` prints the ServerID of a node. The command shows what is new and what is gone, and asks before it signs. Launchers never go back to an older list, so to undo a change, sign the old servers again.
 
+A server can change its texts and pictures at any time. To show only what you have approved, give a JSON file in place of `servers.txt`:
+
+```json
+[{
+  "id": "…", "name": "for people who read the list",
+  "cards": [{
+    "game": "org.example.game", "name": "Quiet Shore", "mode": "Roleplay", "summary": "A town by the sea",
+    "languages": ["en"], "picture": "<SHA-256>",
+    "screen": { "title": "Welcome", "texts": ["Tip"], "picture": null },
+    "project": { "id": "…", "name": "Shores", "mode": null, "summary": null, "picture": null }
+  }]
+}]
+```
+
+Players then see the card. Only the number of players and the addresses still come from the server. A game without a card is not shown. Without `cards`, everything is the word of the server.
+
+The list has only the SHA-256 of a picture. Launchers look for the file, which has the hash as its name, first in the folders of `--pictures https://…/`, then on the Hubs, then in `pictures/` beside the list. The [desk](../crates/crustline-desk/README.md) does all this.
+
 ## Release descriptions
 
 All platforms of a release share one small file, which `add-release` writes:

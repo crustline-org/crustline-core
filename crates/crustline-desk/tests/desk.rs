@@ -6,6 +6,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use crustline_client::hub::HubClient;
 use crustline_core::announcement::{About, Announcement, KIND, LIFETIME_MS};
 use crustline_core::identity::{NewDelegation, RootKeys};
@@ -241,10 +243,10 @@ fn signer(directory: &Path) -> PathBuf {
 import json, pathlib, sys
 if pathlib.Path(__file__).with_name("refuse").exists():
     sys.exit("error: the PIN is wrong")
-servers = [dict(zip(("id", "name"), line.split(" ", 1))) for line in open(sys.argv[2]).read().splitlines()]
+servers = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
 version = json.loads(json.loads(out.read_text())["signed"])["version"] + 1 if out.exists() else 1
-out.write_text(json.dumps({"signed": json.dumps({"network": "", "version": version, "servers": servers}), "signature": ""}))
+out.write_text(json.dumps({"signed": json.dumps({"network": "", "version": version, "pictures": [sys.argv[sys.argv.index("--pictures") + 1]], "servers": servers}), "signature": ""}))
 "#;
     std::fs::write(directory.join("signer.py"), script).unwrap();
     if cfg!(windows) {
@@ -287,6 +289,7 @@ async fn a_list_is_published_completely_or_not_at_all() {
         signer: signer(path),
         key: "test".into(),
         network: hex::encode(NET.0),
+        pictures: vec!["https://cdn.example.org/pictures/".into()],
         directory: path.join("desk"),
     };
     let (hub, page) = start(path, Some(publisher)).await;
@@ -318,6 +321,21 @@ async fn a_list_is_published_completely_or_not_at_all() {
     for row in page.get().await["rows"].as_array().unwrap() {
         page.decide(row, "approve").await.unwrap();
     }
+    // The owner puts a picture of their own in place of that of the first server.
+    let row = page.get().await["rows"][0].clone();
+    let edit = |summary: &str, file: &[u8]| {
+        json!({
+            "key": row["key"], "edit": { "summary": summary, "picture": null },
+            "file": BASE64_STANDARD.encode(file),
+        })
+    };
+    let own = picture(9);
+    let refusal = page.post("edits", edit("Two\nlines", own.bytes())).await;
+    assert_eq!(refusal.unwrap_err(), "bad-summary");
+    let refusal = page.post("edits", edit("Ours", b"<svg>")).await;
+    assert_eq!(refusal.unwrap_err(), "bad-picture");
+    let view = page.post("edits", edit("Ours", own.bytes())).await.unwrap();
+    assert_eq!(view["rows"][0]["status"], "approved");
     let view = page.get().await;
     assert_eq!(view["undecided"], json!([]));
     let publication = json!({ "list": view["list"], "published": view["published"] });
@@ -346,10 +364,43 @@ async fn a_list_is_published_completely_or_not_at_all() {
     assert_eq!(view["published"]["servers"], view["list"]);
     assert_eq!(view["list"].as_array().unwrap().len(), 2);
     let shown = git(&origin, &["show", "--name-only", "--format=", "main"]);
-    assert_eq!(shown.trim(), "brand/approved.json");
+    let edited = view["rows"][0]["shown"]["picture"].as_str().unwrap();
+    assert_eq!(edited, hex::encode(own.hash().0));
+    let other = view["rows"][1]["shown"]["picture"].as_str().unwrap();
+    let files = |hashes: &[&str]| {
+        let mut files: Vec<_> = hashes
+            .iter()
+            .map(|hash| format!("brand/pictures/{hash}"))
+            .collect();
+        files.push("brand/approved.json".into());
+        files.sort();
+        files.join("\n")
+    };
+    assert_eq!(shown.trim(), files(&[edited, other]));
+    let kept = std::fs::read(clone.join("brand/pictures").join(edited)).unwrap();
+    assert_eq!(kept, own.bytes());
+    let card = &view["published"]["servers"][0]["cards"][0];
+    assert_eq!(
+        (&card["summary"], &card["game"]),
+        (&json!("Ours"), &json!(GAME))
+    );
     // The owner compared the list with one that is no longer the last.
     assert_eq!(
         page.post("publish", publication).await.unwrap_err(),
         "failed"
     );
+
+    // A picture that is no longer shown leaves the repository.
+    let back = json!({ "key": row["key"], "edit": {}, "file": null });
+    let view = page.post("edits", back).await.unwrap();
+    let publication = json!({ "list": view["list"], "published": view["published"] });
+    let view = page.post("publish", publication).await.unwrap();
+    let own = view["rows"][0]["shown"]["picture"].as_str().unwrap();
+    let tracked = git(
+        &origin,
+        &["ls-tree", "-r", "--name-only", "main", "brand/pictures"],
+    );
+    let mut wanted = [own, other].map(|hash| format!("brand/pictures/{hash}"));
+    wanted.sort();
+    assert_eq!(tracked.trim(), wanted.join("\n"));
 }
