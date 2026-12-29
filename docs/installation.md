@@ -55,10 +55,12 @@ curl -fsSL https://github.com/crustline-org/crustline-core/releases/latest/downl
 
 It finds the running game server, takes the name, the port and the number of players from its `server.toml`, connects both, opens the port of the node in `ufw` or `firewalld`, and prints a link to a [panel on another machine](remote-panel.md). Whoever runs that panel can ban players on your server, so name only one you trust. The server is in no list until you decide so in the panel, and updates are installed by themselves at night.
 
-- Restart the game server once afterwards. The installer does not do it, because people may be playing.
+- With `--code CODE` from a page of that panel, the page shows how the installation goes and asks the questions: which game servers to connect, and when to restart them. Whoever has that page manages the servers. If no game server is running, the installer waits for it.
+- Without a code, restart the game server once afterwards. The installer does not do it then, because people may be playing.
+- Every game server gets a node of its own. The first is in `/opt/crustline`, the next in `/opt/crustline-2` with the command `crustline-setup-2`, the service `crustline-2` and other ports.
 - The earlier `server.toml` stays beside the new one as `server.toml.before-crustline`.
 - The recovery phrase is in a file that the installer names. Write it down and delete the file. Removing the node does not delete it.
-- If there are several game servers, or none is running, add `--server DIRECTORY`. If the machine is behind a router and the panel cannot tell its address, add `--address HOST:PORT`.
+- Without a code, if there are several game servers or none is running, add `--server DIRECTORY`. If the machine is behind a router and the panel cannot tell its address, add `--address HOST:PORT`.
 - Running it again changes nothing that is already in order.
 
 `sudo crustline-setup panel` prints a new link. With `--local`, it is the panel on the machine itself.

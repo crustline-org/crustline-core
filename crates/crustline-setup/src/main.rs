@@ -2,10 +2,12 @@
 
 mod automatic;
 mod distribution;
+mod guide;
 mod launch;
 mod node;
 mod owner;
 mod prompt;
+mod restart;
 mod service;
 mod updates;
 
@@ -30,9 +32,10 @@ use prompt::Prompt;
 #[derive(Parser)]
 #[command(version)]
 struct Options {
-    /// Directory of the installation
-    #[arg(long, env = "CRUSTLINE_ROOT", default_value = service::DEFAULT_ROOT)]
-    root: PathBuf,
+    /// Directory of the installation. Without it, the one that this program
+    /// belongs to
+    #[arg(long, env = "CRUSTLINE_ROOT")]
+    root: Option<PathBuf>,
     /// Run this node instead of an installed version, for container images
     #[arg(long, env = "CRUSTLINE_PROGRAM", hide = true)]
     program: Option<PathBuf>,
@@ -142,7 +145,7 @@ fn main() -> ExitCode {
 
 fn run(options: Options) -> Result<()> {
     let node = Installation {
-        home: Home::new(options.root),
+        home: Home::new(options.root.unwrap_or_else(launch::own_root)),
         fixed: options.program,
     };
     let distribution = options.distribution.as_deref();

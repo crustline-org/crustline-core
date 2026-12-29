@@ -30,7 +30,9 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const DOES_NOT_EXIST: i32 = 1060;
 
 pub const DEFAULT_ROOT: &str = r"C:\Program Files\Crustline";
-pub const LOG_HINT: &str = r"data\crustd.log in the installation directory";
+pub fn log_hint(_: &Home) -> String {
+    r"data\crustd.log in the installation directory".into()
+}
 
 /// Fails if a node cannot be installed here, before anything is changed.
 pub fn check_system(root: &Path) -> Result<()> {
@@ -152,7 +154,7 @@ pub fn secure(home: &Home) -> Result<()> {
     Ok(())
 }
 
-pub fn start() -> Result<()> {
+pub fn start(_: &Home) -> Result<()> {
     let access = ServiceAccess::START | ServiceAccess::QUERY_STATUS;
     let service = open(access)?.context("the service is not installed")?;
     if service.query_status()?.current_state == ServiceState::Stopped {
@@ -161,7 +163,7 @@ pub fn start() -> Result<()> {
     wait_for(&service, ServiceState::Running)
 }
 
-pub fn stop() -> Result<()> {
+pub fn stop(_: &Home) -> Result<()> {
     let access = ServiceAccess::STOP | ServiceAccess::QUERY_STATUS;
     let Some(service) = open(access)? else {
         return Ok(());
@@ -184,7 +186,7 @@ fn wait_for(service: &Service, state: ServiceState) -> Result<()> {
     Ok(())
 }
 
-pub fn state() -> Result<State> {
+pub fn state(_: &Home) -> Result<State> {
     let Some(service) = open(ServiceAccess::QUERY_STATUS)? else {
         return Ok(State::NotInstalled);
     };
@@ -258,26 +260,26 @@ pub fn register_updates(home: &Home) -> Result<()> {
     let path = file.to_str().context("the directory is not text")?;
     call("schtasks", &["/create", "/tn", TASK, "/xml", path, "/f"])?;
     fs::remove_file(file)?;
-    start_update()
+    start_update(home)
 }
 
 /// Looks for updates now, or goes on with one that is not finished.
-pub fn start_update() -> Result<()> {
+pub fn start_update(_: &Home) -> Result<()> {
     call("schtasks", &["/run", "/tn", TASK]).map(drop)
 }
 
 /// Interrupts an update. It goes on with the next start.
-pub fn stop_update() -> Result<()> {
+pub fn stop_update(_: &Home) -> Result<()> {
     // Fails if there is none.
     let _ = call("schtasks", &["/end", "/tn", TASK]);
     Ok(())
 }
 
 /// Removes the service, but no files of the installation.
-pub fn unregister(_: &Home) -> Result<()> {
-    stop_update()?;
+pub fn unregister(home: &Home) -> Result<()> {
+    stop_update(home)?;
     let _ = call("schtasks", &["/delete", "/tn", TASK, "/f"]);
-    stop()?;
+    stop(home)?;
     if let Some(service) = open(ServiceAccess::DELETE)? {
         service.delete()?;
     }

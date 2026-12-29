@@ -19,7 +19,7 @@ address = "https://panel.example"
 | See the state of the node, the players and the bans | Run programs or read other files |
 | Ban players and lift bans | Install a version or choose where updates come from |
 | Choose when regular updates are installed | See the keys or the recovery phrase |
-| Change the name, public address, number of players, languages, mode, line and picture | Change the Hubs, the ports, or where the game is asked |
+| Change the name, public address, number of players, languages, mode, line and picture, and the project of the server | Change the Hubs, the ports, or where the game is asked |
 | Have the server listed or not | Hide an address that was listed before |
 
 The players and their bans stay in `accounts.db` on the machine of the server. If the panel is away, the server and all bans work as before.
@@ -45,3 +45,19 @@ The signature is by the working key, over `crustline/v1/remote-panel\0` and the 
 A request has `id`, `method`, `path` and perhaps `body`. An answer has the same `id`, `status` and `body`. The node may send an answer twice when it stops. These paths exist, with the same content as in the owner panel:
 
 `GET /api/overview`, `GET /api/players?find=&page=`, `GET` and `POST /api/bans`, `DELETE /api/bans/{player}`, `GET` and `PUT /api/updates`, `GET` and `PUT /api/card`.
+
+### The page during the installation
+
+The [installer](installation.md#without-questions) can take the code of a page of the panel. It then sends `setup` whenever something has changed, without a session:
+
+| Field | Content |
+|---|---|
+| `code` | From the command that the owner copied |
+| `run` | Tells apart the machines on which the command runs |
+| `step` | `searching`, `no_game`, `choose`, `installing`, `restart`, `restarting`, `restart_yourself`, `done` or `failed` |
+| `servers` | `name`, `directory`, `port` and `max_players` of each, and `link` as soon as its node has one. The panel makes the owner of the page the owner of these servers |
+| `question` | A number if the installer waits for an answer, otherwise `null` |
+| `restart_at` | When the game servers restart, in milliseconds since 1970, or `null` |
+| `error` | Why it `failed` |
+
+The panel answers `is_known`, whether the page exists, and `answer`. It may hold a question for up to 30 seconds. The answer to `choose` is a list of positions in `servers`. The answer to `restart` is `"now"`, `"never"` or `{"at": <time>}`. Nothing else can be answered, so the page cannot run anything on the machine.

@@ -45,15 +45,15 @@ impl<'a> Node<'a> {
 
 impl Service for Node<'_> {
     fn stop(&mut self) -> Result<(), String> {
-        service::stop().map_err(|error| format!("{error:#}"))
+        service::stop(self.home).map_err(|error| format!("{error:#}"))
     }
 
     fn start(&mut self) -> Result<(), String> {
-        service::start().map_err(|error| format!("{error:#}"))
+        service::start(self.home).map_err(|error| format!("{error:#}"))
     }
 
     fn is_stopped(&mut self) -> Result<bool, String> {
-        let state = service::state().map_err(|error| format!("{error:#}"))?;
+        let state = service::state(self.home).map_err(|error| format!("{error:#}"))?;
         Ok(matches!(state, State::Stopped | State::NotInstalled))
     }
 
@@ -159,7 +159,7 @@ impl Installation {
         let updater = self.updater(&distribution)?;
         if let Some(version) = on_trial(self.home.path())? {
             drop(updater);
-            service::start_update()?;
+            service::start_update(&self.home)?;
             bail!(
                 "version {version} is still on trial, which takes some minutes; see\n\
                  `crustline-setup status`"
@@ -178,7 +178,7 @@ impl Installation {
             }
             return Ok(());
         };
-        if service::state()? == State::Stopped {
+        if service::state(&self.home)? == State::Stopped {
             match block_on(updater.install(&offered, Some(version)))? {
                 Installed::New(_) => println!("Installed version {version}"),
                 Installed::AlreadyCurrent(_) => println!("Version {version} is already installed"),
@@ -198,7 +198,7 @@ impl Installation {
             bail!("version {to} does not work here: {reason}\nVersion {from} is running again");
         }
         println!("Installed version {version}");
-        service::start_update()?;
+        service::start_update(&self.home)?;
         self.start_and_report(&Settings::load(&self.home.settings())?)?;
         println!("If version {version} fails in the next minutes, version {installed} returns.");
         Ok(())
@@ -247,7 +247,7 @@ impl Installation {
         else {
             return Ok(None);
         };
-        if service::state()? == State::Stopped {
+        if service::state(&self.home)? == State::Stopped {
             // The owner has a reason, and nobody would notice a failure.
             if let Some(available) = &mut report.available {
                 available.wait = Some(Wait::Stopped);
@@ -263,7 +263,7 @@ impl Installation {
     pub fn go_back(&self) -> Result<()> {
         self.ensure_updatable()?;
         // It may be watching the version that the owner wants to leave.
-        service::stop_update()?;
+        service::stop_update(&self.home)?;
         let distribution = Distribution::load(&self.home)?;
         let mut report = Report::load(&self.home.update_report());
         let mut node = Node::new(&self.home, &report);
@@ -272,7 +272,7 @@ impl Installation {
         drop(updater);
         let Ok(outcome) = result else {
             // Whatever was interrupted has to go on.
-            service::start_update()?;
+            service::start_update(&self.home)?;
             return Err(result.unwrap_err().into());
         };
         record(&mut report, &outcome);

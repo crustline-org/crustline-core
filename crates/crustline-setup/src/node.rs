@@ -21,8 +21,9 @@ use fs_err as fs;
 use jiff::Timestamp;
 use semver::Version;
 
-use crate::automatic::{self, Automatic, done};
+use crate::automatic::{self, Automatic, GameServer, done};
 use crate::distribution::Distribution;
+use crate::guide::{Guide, Step};
 use crate::launch::program_in;
 use crate::owner::{
     Answers, choose_identity, choose_settings, choose_updates, create_identity, warnings,
@@ -40,6 +41,14 @@ pub struct Installation {
     pub fixed: Option<PathBuf>,
 }
 
+/// What to install, and whom to trust.
+struct Source<'a> {
+    distribution: &'a Distribution,
+    root: &'a [u8],
+    repo_id: Option<RepoId>,
+    version: Option<&'a Version>,
+}
+
 impl Installation {
     /// Installs the node, or completes and repairs an earlier installation.
     pub fn install(
@@ -49,7 +58,7 @@ impl Installation {
         version: Option<&Version>,
         automatic: &Automatic,
         answers: &Answers,
-        mut prompt: Option<&mut Prompt>,
+        prompt: Option<&mut Prompt>,
     ) -> Result<()> {
         ensure!(
             self.fixed.is_none(),
@@ -57,26 +66,92 @@ impl Installation {
         );
         service::check_system(self.home.path())?;
         let (distribution, root) = Distribution::choose(distribution)?;
-        if !automatic.auto || distribution.test {
+        let source = Source {
+            distribution: &distribution,
+            root: &root,
+            repo_id,
+            version,
+        };
+        if !automatic.auto {
+            introduce(&distribution);
+            self.install_one(&source, None, answers, prompt)?;
+            return Ok(());
+        }
+        if distribution.test {
             introduce(&distribution);
         }
+        let mut guide = automatic.guide()?;
+        let result = self.install_beside(&source, automatic, answers, prompt, guide.as_mut());
+        if let (Err(error), Some(guide)) = (&result, &mut guide) {
+            guide.fail(error);
+        }
+        result
+    }
+
+    /// Finds the game servers on this machine and gives each a node.
+    fn install_beside(
+        &self,
+        source: &Source,
+        automatic: &Automatic,
+        answers: &Answers,
+        mut prompt: Option<&mut Prompt>,
+        mut guide: Option<&mut Guide>,
+    ) -> Result<()> {
         // Before anything is changed.
-        let mut game = match automatic.auto {
-            true => Some(automatic.find(prompt.as_deref_mut())?),
-            false => None,
-        };
-        let is_new_server = !self.home.server_identity().exists();
-        let answers = match &game {
-            Some(game) => &game.answer(answers, &self.home)?,
-            None => answers,
-        };
-        self.trust(&distribution, &root, repo_id, prompt.as_deref_mut())?;
-        let was_running = service::state()? == State::Running;
+        let mut games = automatic.find(prompt.as_deref_mut(), guide.as_deref_mut())?;
+        ensure!(
+            games.len() == 1 || (answers.address.is_none() && answers.name.is_none()),
+            "--address and --name are for one game server; name it with --server"
+        );
+        if let Some(guide) = guide.as_deref_mut() {
+            guide.tell(Step::Installing);
+        }
+        for (number, game) in games.iter_mut().enumerate() {
+            let node = Self {
+                home: game.home(&self.home)?,
+                fixed: None,
+            };
+            service::check_system(node.home.path())?;
+            let is_new_server = !node.home.server_identity().exists();
+            let answers = game.answer(answers, &node.home)?;
+            node.install_one(source, Some(game), &answers, prompt.as_deref_mut())?;
+            game.tell(answers.phrase_to.as_deref().filter(|_| is_new_server));
+            match guide.as_deref_mut() {
+                Some(guide) => {
+                    let link = automatic::wait_for_link(&node.home);
+                    let link = link.context("the node does not reach the panel")?;
+                    guide.servers[number].link = Some(link);
+                    guide.tell(Step::Installing);
+                }
+                None => automatic::show_link(&node.home),
+            }
+        }
+        match guide {
+            Some(guide) => automatic::finish(&games, guide),
+            None => Ok(()),
+        }
+    }
+
+    fn install_one(
+        &self,
+        source: &Source,
+        mut game: Option<&mut GameServer>,
+        answers: &Answers,
+        mut prompt: Option<&mut Prompt>,
+    ) -> Result<()> {
+        let Source {
+            distribution,
+            root,
+            repo_id,
+            version,
+        } = *source;
+        self.trust(distribution, root, repo_id, prompt.as_deref_mut())?;
+        let was_running = service::state(&self.home)? == State::Running;
 
         let is_new = crust_updater::active_program(self.home.path())?.is_none();
         if is_new {
             println!("Looking for the newest version ...");
-            self.install_files(&distribution, version)?;
+            self.install_files(distribution, version)?;
         }
         self.copy_program()?;
         for directory in self.home.writable() {
@@ -85,13 +160,17 @@ impl Installation {
         // The account of the service must exist before files are given to it.
         service::register(&self.home)?;
         service::secure(&self.home)?;
+        let has_settings = self.home.settings().exists();
         let mut settings = match &game {
             // Nobody is asked, and the panel shows what is chosen.
-            Some(game) => self.decide(&distribution, answers, None, game.updates())?,
-            None => self.decide(&distribution, answers, prompt, None)?,
+            Some(game) => self.decide(distribution, answers, None, game.updates())?,
+            None => self.decide(distribution, answers, prompt, None)?,
         };
+        if game.is_some() && !has_settings {
+            automatic::free_ports(&mut settings, &self.home);
+        }
         if was_running {
-            service::stop()?;
+            service::stop(&self.home)?;
         } else {
             check_port(settings.sign_in_listen())?;
         }
@@ -107,12 +186,7 @@ impl Installation {
             println!("\nLooking for the newest version ...");
             self.update(version, false)?;
         }
-        service::register_updates(&self.home)?;
-        if let Some(game) = &game {
-            let phrase = answers.phrase_to.as_deref().filter(|_| is_new_server);
-            game.finish(&self.home, self.fixed.as_deref(), phrase)?;
-        }
-        Ok(())
+        service::register_updates(&self.home)
     }
 
     /// Makes identity and settings without a service, for a container.
@@ -371,7 +445,7 @@ impl Installation {
             None => println!("Version:    unknown"),
         }
         if self.fixed.is_none() {
-            let state = match service::state()? {
+            let state = match service::state(&self.home)? {
                 State::Running if block_on(check_node(&self.home)).is_err() => {
                     "running, but players cannot sign in"
                 }
@@ -441,14 +515,14 @@ impl Installation {
 
     /// Starts the node and waits until players can sign in.
     fn start(&self) -> Result<()> {
-        service::start()?;
+        service::start(&self.home)?;
         let start = Instant::now();
         // The service can be running although the node in it keeps failing.
         while let Err(error) = block_on(check_node(&self.home)) {
             ensure!(
                 start.elapsed() < PATIENCE,
                 "the node does not work: {error:#}; see {}",
-                service::LOG_HINT
+                service::log_hint(&self.home)
             );
             sleep(Duration::from_millis(500));
         }
@@ -548,8 +622,8 @@ impl Installation {
             return self.report_ports(&settings);
         }
         service::secure(&self.home)?;
-        if service::state()? == State::Running {
-            service::stop()?;
+        if service::state(&self.home)? == State::Running {
+            service::stop(&self.home)?;
         }
         self.start_and_report(&settings)
     }

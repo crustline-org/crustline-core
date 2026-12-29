@@ -141,6 +141,22 @@ pub async fn seen_address(panel: &str) -> Result<Option<IpAddr>> {
     Ok(answer.address)
 }
 
+/// What an owner has answered on the page of the panel, see [`report`].
+#[derive(Debug, Deserialize)]
+pub struct Reply {
+    /// Whether the page with this code exists.
+    pub is_known: bool,
+    #[serde(default)]
+    pub answer: Option<serde_json::Value>,
+}
+
+/// Tells the page of the panel how the installation goes. If the message has a
+/// question, the panel waits for a while for the answer.
+pub async fn report(panel: &str, message: &impl Serialize) -> Result<Reply> {
+    let client = client(panel)?;
+    post(&client, panel, "setup", None, message).await
+}
+
 /// Where the panel is was decided by the owner, not by an answer.
 fn client(panel: &str) -> Result<Client> {
     let client = Client::builder()
