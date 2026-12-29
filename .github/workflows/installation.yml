@@ -43,14 +43,14 @@ jobs:
         run: uv run --project release python packaging/tests/prepare.py "$RUNNER_TEMP/work" --image
       - name: Use the container image
         run: python3 packaging/tests/check_image.py "$RUNNER_TEMP/work"
-      - name: Install, update and remove
-        run: sudo python3 packaging/tests/check.py "$RUNNER_TEMP/work"
       - name: Get a FasterMP server
         run: >
           uv run --no-project --with cryptography==51.0.1 --with blake3==1.0.12
           adapters/watch/watch.py fastermp --only-download "$RUNNER_TEMP/fastermp"
       - name: Install beside it without questions
         run: sudo python3 packaging/tests/check_auto.py "$RUNNER_TEMP/work" "$RUNNER_TEMP/fastermp/sixm-server"
+      - name: Install, update and remove
+        run: sudo python3 packaging/tests/check.py "$RUNNER_TEMP/work"
       - if: failure()
         run: sudo journalctl --unit crustline --no-pager | tail -100
 

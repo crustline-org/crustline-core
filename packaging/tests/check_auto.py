@@ -33,11 +33,13 @@ GAME_PORT = 31044
 USER = "sixm-owner"
 SETTINGS = f"""\
 # The settings of a real owner
-name = "Night City"  # with a comment
-who = "home"
+who = "home"  # with a comment
 open_port = false
 bind = "127.0.0.1:{GAME_PORT}"
 max_players = 40
+
+[list]
+name = "Night City"
 
 [convars]
 greeting = "hello"

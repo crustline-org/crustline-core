@@ -273,6 +273,11 @@ impl GameServer {
         self.settings.get(key)?.as_str()
     }
 
+    /// What the server says about itself in the list of the game.
+    fn listed(&self, key: &str) -> Option<&str> {
+        self.settings.get("list")?.get(key)?.as_str()
+    }
+
     fn port(&self) -> u16 {
         let port = |address: &str| address.rsplit(':').next()?.parse().ok();
         self.text("bind").and_then(port).unwrap_or(PORT)
@@ -294,7 +299,7 @@ impl GameServer {
 
     /// Fills in what the owner has not said on the command line.
     pub fn answer(&self, given: &Answers, home: &Home) -> Result<Answers> {
-        let name = self.text("name").map(str::trim);
+        let name = self.listed("name").map(str::trim);
         let name = name.filter(|name| !name.is_empty());
         let mut answers = given.clone();
         answers.game = Some(GAME.into());
@@ -305,9 +310,14 @@ impl GameServer {
         // The owner decides in the panel when the address becomes known.
         answers.visibility.get_or_insert(VisibilityOption::Private);
         if answers.address.is_none() && !home.settings().exists() {
-            answers.address = Some(HostPort {
-                host: self.public_address()?.to_string(),
-                port: self.port(),
+            // Its owner may have named the address for the list of the game.
+            let named = self.listed("public").and_then(|text| text.parse().ok());
+            answers.address = Some(match named {
+                Some(address) => address,
+                None => HostPort {
+                    host: self.public_address()?.to_string(),
+                    port: self.port(),
+                },
             });
         }
         if answers.phrase_from.is_none() && answers.phrase_to.is_none() {
@@ -487,9 +497,11 @@ mod tests {
 
     const TEXT: &str = "\
 # Our server
-name = \"Night City\" # shown in the list
-bind = \"0.0.0.0:31000\"
+bind = \"0.0.0.0:31000\" # not the usual one
 max_players = 40
+
+[list]
+name = \"Night City\"
 
 [convars]
 greeting = \"hi\"
@@ -532,7 +544,13 @@ greeting = \"hi\"
             answers.visibility,
             Some(VisibilityOption::Private)
         ));
+        fs::remove_file(home.settings()).unwrap();
+        let named = TEXT.replace("[list]", "[list]\npublic = \"play.example.com:31001\"");
+        let (_directory, listed) = self::server(&named);
+        let address = listed.answer(&Answers::default(), &home).unwrap().address;
+        assert_eq!(address.unwrap().to_string(), "play.example.com:31001");
         let given = Answers {
+            address: "192.0.2.7:31000".parse().ok(),
             name: Some("Other".into()),
             ..Answers::default()
         };
