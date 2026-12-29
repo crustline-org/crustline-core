@@ -26,7 +26,7 @@ No accounts, email or websites are needed. The identity is created locally.
 
 ## 12.3 Local web panel
 
-A page on loopback with a one-time code from the console. It shows the publication state, diagnostics, the mode, the Hub list, the accepted sign-in methods, accounts and bans, and the update policy and state. Remote access is off. The protection is described in [13.3](13-threat-model.md#133-threats-added-in-the-second-revision), T-22 and T-31.
+A page on loopback with a one-time code from the console. It shows the publication state, diagnostics, the mode, the Hub list, the accepted sign-in methods, accounts and bans, and the update policy and state. Remote access is off, unless the owner names a [panel on another machine](../remote-panel.md). The protection is described in [13.3](13-threat-model.md#133-threats-added-in-the-second-revision), T-22 and T-31.
 
 ## 12.4 Minimum resource requirements
 

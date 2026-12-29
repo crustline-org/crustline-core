@@ -35,11 +35,19 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 12;
 /// For the answer of the node to `crustd panel`.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The node has to ask the other panel first.
+const REMOTE_PATIENCE: Duration = Duration::from_secs(20);
 const MAX_ANSWER: usize = 1024;
 
 #[derive(Serialize, Deserialize)]
 pub struct Code {
     pub code: String,
+}
+
+/// To a panel on another machine.
+#[derive(Serialize, Deserialize)]
+pub struct Link {
+    pub link: String,
 }
 
 /// Where the node of this identity keeps the way into its panel.
@@ -170,6 +178,19 @@ impl Drop for AccessFile {
 
 /// Asks the running node for a link, with the secret from its file.
 pub async fn request_link(file: &Path) -> Result<String> {
+    let (address, answer) = ask(file, "/api/code", PATIENCE).await?;
+    let Code { code } = serde_json::from_slice(&answer)?;
+    Ok(link(address, &code))
+}
+
+/// Asks the running node for a link to the panel on another machine.
+pub async fn request_remote_link(file: &Path) -> Result<String> {
+    let answer = ask(file, "/api/remote-link", REMOTE_PATIENCE).await?;
+    let Link { link } = serde_json::from_slice(&answer.1)?;
+    Ok(link)
+}
+
+async fn ask(file: &Path, path: &str, patience: Duration) -> Result<(SocketAddr, Bytes)> {
     let entrance = fs::read(file).with_context(|| {
         format!(
             "cannot read {}; the panel opens only while crustd runs, for the same user",
@@ -182,13 +203,12 @@ pub async fn request_link(file: &Path) -> Result<String> {
         address.ip().is_loopback(),
         "the panel is not on this machine"
     );
-    let answer = tokio::time::timeout(PATIENCE, post(address, "/api/code", &secret));
+    let answer = tokio::time::timeout(patience, post(address, path, &secret));
     let answer = answer
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in time")))
         .context("the panel does not answer; is crustd running?")?;
-    let Code { code } = serde_json::from_slice(&answer)?;
-    Ok(link(address, &code))
+    Ok((address, answer))
 }
 
 /// Plain HTTP is enough, because the request does not leave the machine.

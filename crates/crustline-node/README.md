@@ -269,6 +269,7 @@ prints a link to the panel of the running node. The link works once, within 5 mi
 - **No secrets.** The panel never shows or asks for the recovery phrase or a key.
 - **Languages.** English and Russian. The panel starts in the first language of the browser that it knows, and the owner can choose another one in the top bar. The translations are in `src/panel/assets/languages.js`.
 - **Way in.** While the node runs, `server.panel` beside the identity lets `crustd panel` ask for links. Only the user of the node can read it. On Windows, the permissions of the directory decide.
+- **From another machine.** The owner can let [a panel that somebody else runs](../../docs/remote-panel.md) manage the server too. It is off by default.
 - `--no-panel`, or `enabled = false` under `[panel]`, turns the panel off. `listen` there sets the address, like `--panel`.
 
 On an installed node, the owner can change the name, game, query, addresses, visibility and Hubs in the panel. It writes them to `config/crustd.toml`, which removes comments from that file, and starts the node again. The game keeps running. The ports the node listens on can be changed only in the file, because a mistake there would close the panel too.

@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 clap = { version = "4", features = ["derive"] }
 crustline-client = { path = "../crustline-client" }
@@ -34,6 +35,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = { version = "1", features = ["serde"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,6 +44,7 @@ serde_json = "1"
 sha2 = "0.11.3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [dev-dependencies]
 crustline-chip = { path = "../crustline-chip" }

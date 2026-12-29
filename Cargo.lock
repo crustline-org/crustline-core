@@ -689,6 +689,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "clap",
  "crust-updater",
  "crustline-chip",
@@ -715,6 +716,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "tower",
 ]
 
 [[package]]

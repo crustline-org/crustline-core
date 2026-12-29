@@ -169,6 +169,7 @@ pub fn choose_settings(
         hub: HubSettings::default(),
         panel: PanelSettings::default(),
         update: None,
+        remote_panel: None,
         local_api: LocalApiSettings::default(),
         devices: Default::default(),
         unknown: toml::Table::new(),
