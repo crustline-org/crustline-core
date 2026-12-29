@@ -113,7 +113,7 @@ struct Link {
 /// without encryption, which is for tests.
 pub fn origin(address: &str) -> Result<String> {
     let url: Url = address.parse().context("this is not an address")?;
-    let is_local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    let is_local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
     ensure!(
         url.scheme() == "https" || (url.scheme() == "http" && is_local),
         "it has to start with https://"
