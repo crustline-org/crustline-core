@@ -27,11 +27,11 @@ if errorlevel 1 (
 )
 
 echo Looking for crust-release
-rem This version has the command "approve".
-call crust-release approve --help >nul 2>nul
+rem This version can sign cards.
+call crust-release approve --help 2>nul | findstr /c:"--pictures" >nul
 if not errorlevel 1 goto signer
 echo Installing crust-release
-call uv tool install --reinstall "git+https://github.com/crustline-org/crustline-core@9d430809b858b7bfc41c66eb2bed37ff813d69b0#subdirectory=release"
+call uv tool install --reinstall "git+https://github.com/crustline-org/crustline-core@1748fd328cf7e608c2bb7862c24a3ac04da18bd0#subdirectory=release"
 if errorlevel 1 (
   echo crust-release could not be installed.
   exit /b 1
@@ -54,6 +54,7 @@ if not defined RELEASES echo C:\crustline-release\repo was not found, so the pag
 
 echo Starting the desk
 crustline-desk.exe --data data --launcher launcher %RELEASES% --network 6372757374706f63 ^
+  --pictures https://opentrack-pictures.b-cdn.net/pictures/ ^
   --hub "https://208.66.108.75:8443#998ed919049bf4709824f2c0730279b2f9a0b34a528a5d1682688423bb7ad58d" ^
   --hub "https://131.196.198.241:8443#3d34f4051b0f46b7519b11cd6ae4f6b2a43c8b741a098edb1e9d0b29b078c223" ^
   %1 %2 %3 %4
