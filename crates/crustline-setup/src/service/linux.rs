@@ -253,13 +253,14 @@ pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
     Ok(Some(commands.join(" && ")).filter(|text| !text.is_empty()))
 }
 
-/// Opens the ports in the firewall of this machine, if it has one.
-pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<()> {
-    for command in firewall(tcp, udp) {
+/// Opens the ports in the firewall of this machine. Returns whether it has one.
+pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<bool> {
+    let commands = firewall(tcp, udp);
+    for command in &commands {
         let arguments: Vec<_> = command.iter().map(String::as_str).collect();
         call(arguments[0], &arguments[1..])?;
     }
-    Ok(())
+    Ok(!commands.is_empty())
 }
 
 fn firewall(tcp: &[u16], udp: Option<u16>) -> Vec<Vec<String>> {

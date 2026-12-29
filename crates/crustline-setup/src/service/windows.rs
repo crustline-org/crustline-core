@@ -317,8 +317,8 @@ pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
 }
 
 /// The same as [`open_ports`], which opens them here.
-pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<()> {
-    open_ports(tcp, udp).map(drop)
+pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<bool> {
+    open_ports(tcp, udp).map(|_| true)
 }
 
 fn allow(protocol: &str, ports: &[u16]) -> Result<()> {

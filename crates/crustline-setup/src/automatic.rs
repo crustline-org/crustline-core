@@ -465,14 +465,24 @@ impl GameServer {
     }
 }
 
+fn phrase_names(home: &Home) -> impl Iterator<Item = PathBuf> {
+    let others = (2..).map(|number| format!("recovery-phrase-{number}.txt"));
+    let names = std::iter::once(PHRASE.to_owned()).chain(others);
+    names.map(|name| home.path().join(name))
+}
+
 /// A name that no earlier server has used.
 fn phrase_file(home: &Home) -> PathBuf {
-    let first = home.path().join(PHRASE);
-    let others = (2..).map(|number| home.path().join(format!("recovery-phrase-{number}.txt")));
-    std::iter::once(first)
-        .chain(others)
+    let mut names = phrase_names(home);
+    names
         .find(|file| !file.exists())
         .expect("there are enough numbers")
+}
+
+/// The files with recovery phrases that the owner has not deleted yet.
+pub fn phrases(home: &Home) -> Vec<PathBuf> {
+    let there = phrase_names(home).take(10).filter(|file| file.exists());
+    there.collect()
 }
 
 fn table<'a>(parent: &'a mut Table, name: &str, is_implicit: bool) -> Result<&'a mut Table> {
@@ -625,5 +635,6 @@ greeting = \"hi\"
         fs::write(directory.path().join(PHRASE), "").unwrap();
         let file = phrase_file(&home);
         assert_eq!(file.file_name().unwrap(), "recovery-phrase-2.txt");
+        assert_eq!(phrases(&home), [directory.path().join(PHRASE)]);
     }
 }

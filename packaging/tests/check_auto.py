@@ -76,7 +76,10 @@ class Panel(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.wfile.write(content)
+        except BrokenPipeError:
+            pass  # the node was restarted meanwhile
 
     def log_message(self, *_):
         pass
@@ -113,6 +116,18 @@ class Game:
 
     def output(self):
         return self.log.read_text(errors="replace")
+
+
+def pretend_firewall(work):
+    """A real one could cut off the machine that runs this test."""
+    directory = work / "firewall"
+    directory.mkdir()
+    calls = directory / "calls"
+    program = directory / "ufw"
+    program.write_text(f'#!/bin/sh\necho "$@" >>{calls}\necho "Status: active"\n')
+    program.chmod(0o755)
+    os.environ["PATH"] = f"{directory}:{os.environ['PATH']}"
+    return calls
 
 
 def main():
@@ -163,6 +178,7 @@ def main():
         phrase_file = ROOT / "recovery-phrase.txt"
         check(re.match(PHRASE, phrase_file.read_text().strip()), "the phrase is in its file")
         check(stat.S_IMODE(phrase_file.stat().st_mode) == 0o600, "that nobody else can read")
+        check("Opened port" not in output, "it claims to open a firewall only if there is one")
         check("listed" not in setup("status").split(f":{HUB_PORT}")[-1], "no list has it yet")
 
         game.stop()
@@ -176,13 +192,21 @@ def main():
         print(ask("GET", "/api/overview"))
 
         first = server_id()
+        calls = pretend_firewall(work)
         output = install(work, *automatic)
+        allowed = calls.read_text().split("\n")
+        check({"allow 7443/tcp", "allow 7443/udp"} <= set(allowed), "ufw is told about the port")
+        check("Opened port 7443" in output, "and the owner too")
         check(server_id() == first, "running it again keeps the server")
         check("24 words" not in output, "and does not speak of a new key")
         check(settings.read_text() == text, "and changes nothing in the game server")
         check(f"{PANEL}/#link-" in setup("panel"), "a new link is there at any time")
         check("http://127.0.0.1:" in setup("panel", "--local"), "the own panel is still there")
-        setup("uninstall", "--delete-data")
+        output = setup("uninstall", "--delete-data")
+        check(str(phrase_file) in output and phrase_file.exists(), "the phrase is never deleted")
+        phrase_file.unlink()
+        ROOT.rmdir()
+        check(not ROOT.exists(), "and nothing else is left")
     except BaseException:
         if game.log.exists():
             print(game.output()[-4000:])

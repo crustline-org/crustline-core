@@ -57,7 +57,7 @@ It finds the running game server, takes the name, the port and the number of pla
 
 - Restart the game server once afterwards. The installer does not do it, because people may be playing.
 - The earlier `server.toml` stays beside the new one as `server.toml.before-crustline`.
-- The recovery phrase is in a file that the installer names. Write it down and delete the file.
+- The recovery phrase is in a file that the installer names. Write it down and delete the file. Removing the node does not delete it.
 - If there are several game servers, or none is running, add `--server DIRECTORY`. If the machine is behind a router and the panel cannot tell its address, add `--address HOST:PORT`.
 - Running it again changes nothing that is already in order.
 

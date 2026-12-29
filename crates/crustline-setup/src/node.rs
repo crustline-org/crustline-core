@@ -21,7 +21,7 @@ use fs_err as fs;
 use jiff::Timestamp;
 use semver::Version;
 
-use crate::automatic::{Automatic, done};
+use crate::automatic::{self, Automatic, done};
 use crate::distribution::Distribution;
 use crate::launch::program_in;
 use crate::owner::{
@@ -428,10 +428,11 @@ impl Installation {
         let ports = [settings.listen.port()];
         let door = settings.door().map(|(listen, _)| listen.port());
         match service::open_ports_now(&ports, door) {
-            Ok(()) => done(&format!(
+            Ok(true) => done(&format!(
                 "Opened port {} in the firewall of this machine",
                 ports[0]
             )),
+            Ok(false) => {}
             // The panel tries the port from outside and says what to do.
             Err(error) => println!("The firewall could not be changed: {error:#}"),
         }
@@ -578,6 +579,13 @@ impl Installation {
             // Fails if the owner keeps something else in it.
             let _ = std::fs::remove_dir(root);
             println!("The node and all its data are removed.");
+            // Whoever has not written the words down could never get them back.
+            for phrase in automatic::phrases(&self.home) {
+                println!(
+                    "The key of your server is still in {}. Delete the file yourself.",
+                    phrase.display()
+                );
+            }
         } else {
             println!(
                 "The node is removed. Its identity, settings and data are still in {}.",
