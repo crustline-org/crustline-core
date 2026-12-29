@@ -1,0 +1,196 @@
+"""Installs a node beside a real FasterMP server without any questions.
+
+    python3 packaging/tests/check_auto.py WORK_DIRECTORY SIXM_SERVER
+
+The same rules as for check.py. The panel here is a small imitation that checks
+no signatures: how a node proves itself is tested in crustline-node.
+"""
+
+import json
+import os
+import pwd
+import queue
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from check import (
+    HUB_PORT, PHRASE, ROOT, check, install, publish, run, serve_files, server_id, setup,
+    start_hub, wait_for,
+)  # fmt: skip
+
+PANEL_PORT = 18090
+PANEL = f"http://localhost:{PANEL_PORT}"
+# Nobody connects to it, because the server stays private.
+ADDRESS = "9.9.9.9"
+GAME_PORT = 31044
+USER = "sixm-owner"
+SETTINGS = f"""\
+# The settings of a real owner
+name = "Night City"  # with a comment
+who = "home"
+open_port = false
+bind = "127.0.0.1:{GAME_PORT}"
+max_players = 40
+
+[convars]
+greeting = "hello"
+"""
+
+
+class Panel(BaseHTTPRequestHandler):
+    address = None
+    links = 0
+    requests = queue.Queue()
+    answers = queue.Queue()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        for answer in body.get("answers", ()):
+            self.answers.put(answer)
+        match self.path.rsplit("/", 1)[1]:
+            case "begin":
+                reply = {"nonce": "00" * 32, "address": self.address}
+            case "open":
+                reply = {"session": "session"}
+            case "poll":
+                try:
+                    reply = {"requests": [self.requests.get(timeout=2)]}
+                except queue.Empty:
+                    reply = {"requests": []}
+            case "link":
+                Panel.links += 1
+                reply = {"link": f"{PANEL}/#link-{self.links}"}
+            case _:
+                reply = {}
+        content = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def log_message(self, *_):
+        pass
+
+
+def ask(method, path, body=None):
+    """What the panel asks the node for its owner."""
+    number = time.monotonic_ns() % 2**32
+    request = {"id": number, "method": method, "path": path}
+    if body is not None:
+        request["body"] = body
+    Panel.requests.put(request)
+    while (answer := Panel.answers.get(timeout=30))["id"] != number:
+        pass
+    check(answer["status"] == 200, f"the panel can ask for {path}")
+    return answer["body"]
+
+
+class Game:
+    def __init__(self, program, directory):
+        self.program, self.directory = program, directory
+        self.log = directory.parent / "game.log"
+
+    def start(self):
+        user = ("setpriv", f"--reuid={USER}", f"--regid={USER}", "--clear-groups")
+        self.process = subprocess.Popen(
+            [*user, self.program], cwd=self.directory, stdin=subprocess.PIPE,
+            stdout=self.log.open("w"), stderr=subprocess.STDOUT,
+        )  # fmt: skip
+
+    def stop(self):
+        self.process.kill()
+        self.process.wait()
+
+    def output(self):
+        return self.log.read_text(errors="replace")
+
+
+def main():
+    work, program = (Path(argument).resolve() for argument in sys.argv[1:])
+    check(not ROOT.exists(), "the machine has no node yet")
+    text = (work / "distribution/distribution.toml").read_text()
+    repo_id = re.search(r'repo_id = "(\w+)"', text)[1]
+    publish(work, "1.0.0")
+    serve_files(work / "site")
+    panel = ThreadingHTTPServer(("127.0.0.1", PANEL_PORT), Panel)
+    threading.Thread(target=panel.serve_forever, daemon=True).start()
+
+    run("useradd", "--create-home", USER)
+    account = pwd.getpwnam(USER)
+    directory = Path(account.pw_dir) / "game"
+    directory.mkdir()
+    program = shutil.copy(program, directory / "sixm-server")
+    settings = directory / "server.toml"
+    settings.write_text(SETTINGS)
+    settings.chmod(0o640)
+    for path in (directory, program, settings):
+        os.chown(path, account.pw_uid, account.pw_gid)
+    game = Game(program, directory)
+    hub = start_hub(work)
+    automatic = ("--auto", "--remote-panel", PANEL, "--repo-id", repo_id)
+    try:
+        output = install(work, *automatic, expect=1)
+        check("Start it and run this again" in output, "without a game server, it says so")
+        check(not (ROOT / "config/crustd.toml").exists(), "and sets nothing up")
+        game.start()
+        wait_for((directory / "sixm-server.cert").exists, "the game server has a certificate")
+        output = install(work, *automatic, expect=1)
+        check("--address HOST:PORT" in output, "an unknown address is asked for")
+        check(settings.read_text() == SETTINGS, "the game server is not touched before that")
+
+        Panel.address = ADDRESS
+        output = install(work, *automatic)
+        print(output)
+        check(f"{PANEL}/#link-1" in output, "the last line is the link to the panel")
+        text = settings.read_text()
+        check(all(line in text for line in SETTINGS.splitlines()), "the settings are kept")
+        mode = settings.stat()
+        check(stat.S_IMODE(mode.st_mode) == 0o640, "with the same rights")
+        backup = directory / "server.toml.before-crustline"
+        check(backup.read_text() == SETTINGS, "the earlier settings are beside them")
+        owners = {path.stat().st_uid for path in directory.rglob("*")}
+        check(owners == {account.pw_uid}, "everything still belongs to the owner of the game")
+        phrase_file = ROOT / "recovery-phrase.txt"
+        check(re.match(PHRASE, phrase_file.read_text().strip()), "the phrase is in its file")
+        check(stat.S_IMODE(phrase_file.stat().st_mode) == 0o600, "that nobody else can read")
+        check("listed" not in setup("status").split(f":{HUB_PORT}")[-1], "no list has it yet")
+
+        game.stop()
+        game.start()
+        connected = "connected to the Crustline node"
+        wait_for(lambda: connected in game.output(), "the game server finds the node")
+        card = ask("GET", "/api/card")
+        print(card)
+        check(card["name"] == "Night City", "the panel shows the name of the game server")
+        check(f"{ADDRESS}:{GAME_PORT}" in json.dumps(card), "and its public address")
+        print(ask("GET", "/api/overview"))
+
+        first = server_id()
+        output = install(work, *automatic)
+        check(server_id() == first, "running it again keeps the server")
+        check("24 words" not in output, "and does not speak of a new key")
+        check(settings.read_text() == text, "and changes nothing in the game server")
+        check(f"{PANEL}/#link-" in setup("panel"), "a new link is there at any time")
+        check("http://127.0.0.1:" in setup("panel", "--local"), "the own panel is still there")
+        setup("uninstall", "--delete-data")
+    except BaseException:
+        if game.log.exists():
+            print(game.output()[-4000:])
+        raise
+    finally:
+        hub.kill()
+        if hasattr(game, "process"):
+            game.stop()
+    print("All checks have passed.")
+
+
+if __name__ == "__main__":
+    main()

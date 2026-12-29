@@ -16,10 +16,12 @@ use crustline_net::hub::HubAddress;
 use crustline_net::identity::LocalIdentity;
 use crustline_node::home::Home;
 use crustline_node::settings::{Settings, Visibility};
+use crustline_node::updates::UpdateSettings;
 use fs_err as fs;
 use jiff::Timestamp;
 use semver::Version;
 
+use crate::automatic::{Automatic, done};
 use crate::distribution::Distribution;
 use crate::launch::program_in;
 use crate::owner::{
@@ -45,6 +47,7 @@ impl Installation {
         distribution: Option<&Path>,
         repo_id: Option<RepoId>,
         version: Option<&Version>,
+        automatic: &Automatic,
         answers: &Answers,
         mut prompt: Option<&mut Prompt>,
     ) -> Result<()> {
@@ -54,13 +57,25 @@ impl Installation {
         );
         service::check_system(self.home.path())?;
         let (distribution, root) = Distribution::choose(distribution)?;
-        introduce(&distribution);
+        if !automatic.auto || distribution.test {
+            introduce(&distribution);
+        }
+        // Before anything is changed.
+        let mut game = match automatic.auto {
+            true => Some(automatic.find(prompt.as_deref_mut())?),
+            false => None,
+        };
+        let is_new_server = !self.home.server_identity().exists();
+        let answers = match &game {
+            Some(game) => &game.answer(answers, &self.home)?,
+            None => answers,
+        };
         self.trust(&distribution, &root, repo_id, prompt.as_deref_mut())?;
         let was_running = service::state()? == State::Running;
 
         let is_new = crust_updater::active_program(self.home.path())?.is_none();
         if is_new {
-            println!("\nLooking for the newest version ...");
+            println!("Looking for the newest version ...");
             self.install_files(&distribution, version)?;
         }
         self.copy_program()?;
@@ -70,19 +85,34 @@ impl Installation {
         // The account of the service must exist before files are given to it.
         service::register(&self.home)?;
         service::secure(&self.home)?;
-        let settings = self.decide(&distribution, answers, prompt)?;
-        service::secure(&self.home)?;
+        let mut settings = match &game {
+            // Nobody is asked, and the panel shows what is chosen.
+            Some(game) => self.decide(&distribution, answers, None, game.updates())?,
+            None => self.decide(&distribution, answers, prompt, None)?,
+        };
         if was_running {
             service::stop()?;
         } else {
             check_port(settings.sign_in_listen())?;
         }
-        self.start_and_report(&settings)?;
+        if let Some(game) = &mut game {
+            game.connect(&self.home, &mut settings)?;
+        }
+        service::secure(&self.home)?;
+        match &game {
+            Some(_) => self.start_quietly(&settings)?,
+            None => self.start_and_report(&settings)?,
+        }
         if !is_new {
             println!("\nLooking for the newest version ...");
             self.update(version, false)?;
         }
-        service::register_updates(&self.home)
+        service::register_updates(&self.home)?;
+        if let Some(game) = &game {
+            let phrase = answers.phrase_to.as_deref().filter(|_| is_new_server);
+            game.finish(&self.home, self.fixed.as_deref(), phrase)?;
+        }
+        Ok(())
     }
 
     /// Makes identity and settings without a service, for a container.
@@ -100,7 +130,7 @@ impl Installation {
         for directory in self.home.writable() {
             fs::create_dir_all(directory)?;
         }
-        self.decide(&distribution, answers, prompt)?;
+        self.decide(&distribution, answers, prompt, None)?;
         println!(
             "\nUpdates are never installed in a container. Look for them with `update --check`,"
         );
@@ -130,14 +160,17 @@ impl Installation {
                 self.home.path().display()
             );
         } else {
-            println!("\nAll updates have to be signed by the repository with this RepoID:\n");
-            println!("  {repo_id}\n");
+            let show = || {
+                println!("\nAll updates have to be signed by the repository with this RepoID:\n");
+                println!("  {repo_id}\n");
+            };
             match (expected, prompt) {
                 (Some(expected), _) => ensure!(
                     expected == repo_id,
                     "the RepoID differs from the expected {expected}; do not use this installer"
                 ),
                 (None, Some(prompt)) => {
+                    show();
                     prompt.say(
                         "Compare it with a source that you did not get this installer from, such as\n\
                          another operator. If it differs, the installer is a fake.",
@@ -145,6 +178,7 @@ impl Installation {
                     ensure!(prompt.confirm("Is it the same?")?, "nothing was installed");
                 }
                 (None, None) => {
+                    show();
                     bail!("--repo-id is needed, because there is no terminal to ask on")
                 }
             }
@@ -159,6 +193,7 @@ impl Installation {
         distribution: &Distribution,
         answers: &Answers,
         mut prompt: Option<&mut Prompt>,
+        chosen: Option<UpdateSettings>,
     ) -> Result<Settings> {
         let path = self.home.settings();
         let is_new = !path.exists();
@@ -166,16 +201,20 @@ impl Installation {
             println!("\nKeeping the settings in {}", path.display());
             Settings::load(&path)?
         } else {
-            println!();
+            if chosen.is_none() {
+                println!();
+            }
             choose_settings(answers, distribution, prompt.as_deref_mut())?
         };
+        let is_asked = chosen.is_none();
+        settings.update = settings.update.or(chosen);
         let has_answer = prompt.is_some() || answers.updates.is_some();
         if self.fixed.is_none() && settings.update.is_none() && (is_new || has_answer) {
             let sees_players = settings.query.is_some();
             let update = choose_updates(answers, sees_players, prompt.as_deref_mut())?;
             settings.update = Some(update);
         }
-        for warning in warnings(&settings) {
+        for warning in warnings(&settings).iter().filter(|_| is_asked) {
             println!("\nWarning: {warning}");
         }
         let path = self.home.server_identity();
@@ -382,8 +421,25 @@ impl Installation {
         Ok(())
     }
 
-    /// Starts the node and waits until it can be found, or says why not.
-    pub fn start_and_report(&self, settings: &Settings) -> Result<()> {
+    /// Starts the node and opens the firewall of this machine.
+    fn start_quietly(&self, settings: &Settings) -> Result<()> {
+        self.start()?;
+        done("Installed the program. It also starts with this machine");
+        let ports = [settings.listen.port()];
+        let door = settings.door().map(|(listen, _)| listen.port());
+        match service::open_ports_now(&ports, door) {
+            Ok(()) => done(&format!(
+                "Opened port {} in the firewall of this machine",
+                ports[0]
+            )),
+            // The panel tries the port from outside and says what to do.
+            Err(error) => println!("The firewall could not be changed: {error:#}"),
+        }
+        Ok(())
+    }
+
+    /// Starts the node and waits until players can sign in.
+    fn start(&self) -> Result<()> {
         service::start()?;
         let start = Instant::now();
         // The service can be running although the node in it keeps failing.
@@ -395,6 +451,13 @@ impl Installation {
             );
             sleep(Duration::from_millis(500));
         }
+        Ok(())
+    }
+
+    /// Starts the node and waits until it can be found, or says why not.
+    pub fn start_and_report(&self, settings: &Settings) -> Result<()> {
+        self.start()?;
+        let start = Instant::now();
         println!("\nThe node is running, also after a restart of this machine.");
         self.report_ports(settings)?;
         let identity = LocalIdentity::open(&self.home.server_identity())?;

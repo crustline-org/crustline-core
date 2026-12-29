@@ -316,6 +316,11 @@ pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The same as [`open_ports`], which opens them here.
+pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<()> {
+    open_ports(tcp, udp).map(drop)
+}
+
 fn allow(protocol: &str, ports: &[u16]) -> Result<()> {
     let ports: Vec<_> = ports.iter().map(u16::to_string).collect();
     let ports = format!("localport={}", ports.join(","));

@@ -1,0 +1,608 @@
+//! An installation without questions: it finds the game server on this machine,
+//! connects it and hands everything else over to a panel on another machine.
+//!
+//! The files of the game server belong to another account, which could have put
+//! links in their place. So they are read and written as that account, never as
+//! the administrator.
+
+use std::io::Write;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
+use crustline_net::outgoing::is_public;
+use crustline_node::adapters::{Adapters, Right};
+use crustline_node::home::Home;
+use crustline_node::remote;
+use crustline_node::settings::{
+    CertificateSettings, DoorSettings, HostPort, RemotePanelSettings, Settings,
+};
+use crustline_node::updates::{UpdateSettings, WithPlayers};
+use fs_err as fs;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::launch;
+use crate::node::block_on;
+use crate::owner::{Answers, VisibilityOption, own_address};
+use crate::prompt::Prompt;
+
+const GAME: &str = "app.fastermp";
+const GAME_NAME: &str = "FasterMP";
+const PROGRAM: &str = "sixm-server";
+const PORT: u16 = 30120;
+const SETTINGS: &str = "server.toml";
+const CERTIFICATE: &str = "sixm-server.cert";
+/// The name in every certificate of the game.
+const CERTIFICATE_NAME: &str = "sixm";
+/// Beside the settings of the node. Its service cannot read other directories.
+const CERTIFICATE_COPY: &str = "game.cert";
+const BACKUP: &str = "server.toml.before-crustline";
+const ADAPTER: &str = "fastermp";
+const MAX_PLAYERS: u64 = 64;
+/// A small part of a game server, which it runs as a script.
+const RESOURCE: [(&str, &str); 3] = [
+    (
+        "resource.toml",
+        include_str!("../../../adapters/fastermp/crustline/resource.toml"),
+    ),
+    (
+        "server.luau",
+        include_str!("../../../adapters/fastermp/crustline/server.luau"),
+    ),
+    (
+        "client.luau",
+        include_str!("../../../adapters/fastermp/crustline/client.luau"),
+    ),
+];
+const PHRASE: &str = "recovery-phrase.txt";
+/// For the first connection to the panel.
+const PATIENCE: Duration = Duration::from_secs(40);
+
+#[derive(Args, Default)]
+pub struct Automatic {
+    /// Find the game server on this machine, connect it and ask nothing. So far
+    /// only for FasterMP on Linux
+    #[arg(long, requires = "remote_panel")]
+    pub auto: bool,
+    /// Let this panel on another machine manage the server, such as
+    /// https://panel.example. Whoever runs it can ban players here
+    #[arg(long, value_name = "ADDRESS", requires = "auto")]
+    pub remote_panel: Option<String>,
+    /// Directory of the game server, if it is not running or there are several
+    #[arg(long, value_name = "DIRECTORY", requires = "auto")]
+    pub server: Option<PathBuf>,
+}
+
+/// The account that owns the files of the game server.
+struct Owner {
+    user: u32,
+    group: u32,
+}
+
+pub struct GameServer {
+    directory: PathBuf,
+    owner: Owner,
+    settings: DocumentMut,
+    panel: String,
+}
+
+impl Automatic {
+    /// Finds the game server. Changes nothing yet.
+    pub fn find(&self, prompt: Option<&mut Prompt>) -> Result<GameServer> {
+        let panel = self.remote_panel.as_deref().context("--remote-panel")?;
+        let panel = remote::origin(panel).context("the address of the panel")?;
+        let directory = match &self.server {
+            Some(directory) => fs::canonicalize(directory)?,
+            None => choose(running()?, prompt)?,
+        };
+        let server = GameServer::open(directory, panel)?;
+        done(&format!(
+            "Found {GAME_NAME} in {}, port {}",
+            server.directory.display(),
+            server.port()
+        ));
+        Ok(server)
+    }
+}
+
+/// One step that the owner may want to know of.
+pub fn done(what: &str) {
+    println!("✓ {what}");
+}
+
+fn choose(mut found: Vec<PathBuf>, prompt: Option<&mut Prompt>) -> Result<PathBuf> {
+    match (found.len(), prompt) {
+        (0, _) => bail!(
+            "no {GAME_NAME} server is running on this machine. Start it and run this again, or \
+             name its directory with --server"
+        ),
+        (1, _) => {}
+        (_, Some(prompt)) => {
+            prompt.say("Several game servers are running. Which one do you want to connect?")?;
+            let names: Vec<_> = found
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return Ok(found.swap_remove(prompt.choose("Number", &names)?));
+        }
+        (_, None) => {
+            let names: Vec<_> = found
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            bail!(
+                "several game servers are running, so name one with --server:\n  {}",
+                names.join("\n  ")
+            );
+        }
+    }
+    Ok(found.remove(0))
+}
+
+/// The directories in which the game server runs now.
+fn running() -> Result<Vec<PathBuf>> {
+    ensure!(
+        cfg!(target_os = "linux"),
+        "this works only on Linux so far; run `crustline-setup install` without --auto"
+    );
+    let own_root = fs::read_link("/proc/self/root")?;
+    let mut found = Vec::new();
+    let mut is_in_container = false;
+    for entry in fs::read_dir("/proc")? {
+        let process = entry?.path();
+        // Those that have just ended, and everything that is not a process.
+        let Ok(program) = std::fs::read_link(process.join("exe")) else {
+            continue;
+        };
+        let name = program.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| name.starts_with(PROGRAM)) {
+            continue;
+        }
+        let is_here = std::fs::read_link(process.join("root")).is_ok_and(|root| root == own_root)
+            && std::fs::read_link(process.join("ns/mnt")).ok()
+                == std::fs::read_link("/proc/self/ns/mnt").ok();
+        let Ok(directory) = std::fs::read_link(process.join("cwd")) else {
+            continue;
+        };
+        // A service of the system may have a view of its own on the same files.
+        if is_here || directory.join(CERTIFICATE).exists() {
+            found.push(directory);
+        } else {
+            is_in_container = true;
+        }
+    }
+    found.sort();
+    found.dedup();
+    ensure!(
+        !found.is_empty() || !is_in_container,
+        "the game server runs in a container. Name the directory with its {SETTINGS} on this \
+         machine with --server"
+    );
+    Ok(found)
+}
+
+impl Owner {
+    #[cfg(unix)]
+    fn run(&self, script: &str, file: &Path, input: Option<&[u8]>) -> Result<Vec<u8>> {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .arg(file)
+            .uid(self.user)
+            .gid(self.group)
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("it is piped");
+        // A script that has failed reads nothing. Its status says more.
+        let _ = stdin.write_all(input.unwrap_or_default());
+        drop(stdin);
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(output.stdout)
+    }
+
+    #[cfg(windows)]
+    fn run(&self, _: &str, _: &Path, _: Option<&[u8]>) -> Result<Vec<u8>> {
+        bail!("this works only on Linux so far")
+    }
+
+    fn read(&self, file: &Path) -> Result<Vec<u8>> {
+        self.run("exec cat -- \"$1\"", file, None)
+            .with_context(|| format!("cannot read {}", file.display()))
+    }
+
+    /// An existing file keeps its rights, a new one is private.
+    fn write(&self, file: &Path, content: &[u8]) -> Result<()> {
+        self.run("umask 077 && exec cat > \"$1\"", file, Some(content))
+            .map(drop)
+            .with_context(|| format!("cannot write {}", file.display()))
+    }
+}
+
+impl GameServer {
+    fn open(directory: PathBuf, panel: String) -> Result<Self> {
+        #[cfg(unix)]
+        let owner = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(&directory)?;
+            Owner {
+                user: metadata.uid(),
+                group: metadata.gid(),
+            }
+        };
+        #[cfg(windows)]
+        let owner = Owner { user: 0, group: 0 };
+        let file = directory.join(SETTINGS);
+        let settings = if file.exists() {
+            let text = String::from_utf8(owner.read(&file)?);
+            let text = text.with_context(|| format!("{} is not text", file.display()))?;
+            let parsed = text.parse::<DocumentMut>();
+            parsed.with_context(|| format!("{} has a mistake", file.display()))?
+        } else {
+            DocumentMut::new()
+        };
+        ensure!(
+            directory.join(CERTIFICATE).exists(),
+            "there is no {CERTIFICATE} in {}. The server makes it at its first start, so start it \
+             once and run this again",
+            directory.display()
+        );
+        Ok(Self {
+            directory,
+            owner,
+            settings,
+            panel,
+        })
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.settings.get(key)?.as_str()
+    }
+
+    fn port(&self) -> u16 {
+        let port = |address: &str| address.rsplit(':').next()?.parse().ok();
+        self.text("bind").and_then(port).unwrap_or(PORT)
+    }
+
+    fn max_players(&self) -> u64 {
+        let number = self.settings.get("max_players").and_then(Item::as_integer);
+        let number = number.and_then(|number| u64::try_from(number).ok());
+        number.filter(|number| *number > 0).unwrap_or(MAX_PLAYERS)
+    }
+
+    /// By themselves at night. The game goes on during an update.
+    pub fn updates(&self) -> Option<UpdateSettings> {
+        Some(UpdateSettings {
+            with_players: WithPlayers::Allowed,
+            ..UpdateSettings::default()
+        })
+    }
+
+    /// Fills in what the owner has not said on the command line.
+    pub fn answer(&self, given: &Answers, home: &Home) -> Result<Answers> {
+        let name = self.text("name").map(str::trim);
+        let name = name.filter(|name| !name.is_empty());
+        let mut answers = given.clone();
+        answers.game = Some(GAME.into());
+        answers
+            .name
+            .get_or_insert_with(|| name.unwrap_or("FasterMP server").into());
+        answers.max_players.get_or_insert(self.max_players());
+        // The owner decides in the panel when the address becomes known.
+        answers.visibility.get_or_insert(VisibilityOption::Private);
+        if answers.address.is_none() && !home.settings().exists() {
+            answers.address = Some(HostPort {
+                host: self.public_address()?.to_string(),
+                port: self.port(),
+            });
+        }
+        if answers.phrase_from.is_none() && answers.phrase_to.is_none() {
+            answers.phrase_to = Some(phrase_file(home));
+        }
+        Ok(answers)
+    }
+
+    /// Machines of some providers know only an address of the inner network.
+    fn public_address(&self) -> Result<IpAddr> {
+        if let Some(own) = own_address().filter(|address| is_public(*address)) {
+            return Ok(own);
+        }
+        let seen = block_on(remote::seen_address(&self.panel));
+        let seen = seen.ok().flatten().filter(|address| is_public(*address));
+        seen.context(
+            "the public address of this machine is not known; add it with --address HOST:PORT",
+        )
+    }
+
+    /// Lets the node and the game server work together. The node must not run.
+    pub fn connect(&mut self, home: &Home, settings: &mut Settings) -> Result<()> {
+        let certificate = self.owner.read(&self.directory.join(CERTIFICATE))?;
+        let copy = home.settings().with_file_name(CERTIFICATE_COPY);
+        fs::write(copy, certificate)?;
+        settings.game_certificate = Some(CertificateSettings {
+            file: CERTIFICATE_COPY.into(),
+            name: CERTIFICATE_NAME.into(),
+            unknown: toml::Table::new(),
+        });
+        settings.door.get_or_insert_with(DoorSettings::default);
+        settings.remote_panel = Some(RemotePanelSettings {
+            address: self.panel.clone(),
+            unknown: toml::Table::new(),
+        });
+        settings.check()?;
+
+        let mut adapters = Adapters::load(&home.adapters())?;
+        let present = self.convar("crustline_token").and_then(Item::as_str);
+        let is_known = present.is_some_and(|token| adapters.find(token).is_some());
+        let token = if is_known {
+            None
+        } else {
+            adapters.remove(ADAPTER);
+            let rights = [Right::Status, Right::Auth, Right::Bans];
+            Some(adapters.add(ADAPTER, rights)?)
+        };
+        self.add_resource()?;
+        let node = settings.local_api.listen.to_string();
+        if self.change_settings(token.as_deref(), &node, settings.max_players)? {
+            let file = self.directory.join(SETTINGS);
+            if file.exists() && !self.directory.join(BACKUP).exists() {
+                let present = self.owner.read(&file)?;
+                self.owner.write(&self.directory.join(BACKUP), &present)?;
+            }
+            self.owner
+                .write(&file, self.settings.to_string().as_bytes())?;
+        }
+        // Last, so that a failure before leaves the earlier token in place.
+        adapters.save(&home.adapters())?;
+        settings.save(&home.settings())?;
+        done("Set up the sign-in and the bans");
+        Ok(())
+    }
+
+    fn convar(&self, name: &str) -> Option<&Item> {
+        self.settings.get("convars")?.get(name)
+    }
+
+    fn add_resource(&self) -> Result<()> {
+        let directory = self.directory.join("resources/crustline");
+        self.owner
+            .run("exec mkdir -p -- \"$1\"", &directory, None)
+            .with_context(|| format!("cannot create {}", directory.display()))?;
+        for (name, content) in RESOURCE {
+            self.owner
+                .write(&directory.join(name), content.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Returns whether there was something to change.
+    fn change_settings(
+        &mut self,
+        token: Option<&str>,
+        node: &str,
+        max_players: u64,
+    ) -> Result<bool> {
+        let before = self.settings.to_string();
+        let convars = table(self.settings.as_table_mut(), "convars", false)?;
+        if let Some(token) = token {
+            convars.insert("crustline_token", value(token));
+        }
+        convars.insert("crustline_node", value(format!("http://{node}")));
+        if !convars.contains_key("crustline_max_players") {
+            let number = i64::try_from(max_players).unwrap_or_default();
+            convars.insert("crustline_max_players", value(number));
+        }
+        let network = table(self.settings.as_table_mut(), "network", true)?;
+        let resources = table(network, "resources", false)?;
+        let mut addresses = toml_edit::Array::new();
+        addresses.push(node);
+        resources.insert("crustline", value(addresses));
+        Ok(self.settings.to_string() != before)
+    }
+
+    /// What the owner has to know at the end.
+    pub fn finish(&self, home: &Home, fixed: Option<&Path>, phrase: Option<&Path>) -> Result<()> {
+        if let Some(who) = self.text("who")
+            && who != "everyone"
+        {
+            println!(
+                "\nYour {SETTINGS} says who = {who:?}. If you send the card in the panel, everyone\n\
+                 can see the address of this server all the same."
+            );
+        }
+        if let Some(phrase) = phrase {
+            println!(
+                "\nThe key of your server, 24 words, is in\n  {}\n\
+                 Write them down and delete the file.",
+                phrase.display()
+            );
+        }
+        println!(
+            "\nRestart the game server once, when it suits you. Then bans hold for everybody."
+        );
+        let start = Instant::now();
+        loop {
+            match launch::remote_link(home, fixed) {
+                Ok(link) => {
+                    println!("\nOpen the panel, the link works once:\n  {link}");
+                    return Ok(());
+                }
+                Err(_) if start.elapsed() < PATIENCE => sleep(Duration::from_secs(1)),
+                Err(_) => {
+                    println!(
+                        "\nThe panel {} does not answer now. The server is ready all the same.\n\
+                         Get the link later with: sudo crustline-setup panel",
+                        self.panel
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// A name that no earlier server has used.
+fn phrase_file(home: &Home) -> PathBuf {
+    let first = home.path().join(PHRASE);
+    let others = (2..).map(|number| home.path().join(format!("recovery-phrase-{number}.txt")));
+    std::iter::once(first)
+        .chain(others)
+        .find(|file| !file.exists())
+        .expect("there are enough numbers")
+}
+
+fn table<'a>(parent: &'a mut Table, name: &str, is_implicit: bool) -> Result<&'a mut Table> {
+    let item = parent.entry(name).or_insert_with(|| {
+        let mut table = Table::new();
+        table.set_implicit(is_implicit);
+        Item::Table(table)
+    });
+    if let Item::Value(toml_edit::Value::InlineTable(_)) = item {
+        // Written in one line, such as `convars = { a = 1 }`.
+        let inline = std::mem::take(item);
+        *item = Item::Table(inline.into_table().expect("it is an inline table"));
+    }
+    item.as_table_mut()
+        .with_context(|| format!("{name:?} in {SETTINGS} is not a table"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TEXT: &str = "\
+# Our server
+name = \"Night City\" # shown in the list
+bind = \"0.0.0.0:31000\"
+max_players = 40
+
+[convars]
+greeting = \"hi\"
+";
+
+    fn server(text: &str) -> (tempfile::TempDir, GameServer) {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join(SETTINGS), text).unwrap();
+        fs::write(directory.path().join(CERTIFICATE), [0x30; 300]).unwrap();
+        let server = GameServer::open(directory.path().into(), "https://panel.example".into());
+        (directory, server.unwrap())
+    }
+
+    fn home() -> (tempfile::TempDir, Home, Settings) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::new(directory.path());
+        for directory in home.writable() {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let settings = "
+            name = \"Night City\"
+            game = \"app.fastermp\"
+            address = \"192.0.2.7:31000\"
+            max_players = 40
+            visibility = \"private\"";
+        fs::write(home.settings(), settings).unwrap();
+        let settings = Settings::load(&home.settings()).unwrap();
+        (directory, home, settings)
+    }
+
+    #[test]
+    fn the_answers_come_from_the_game_server() {
+        let (_directory, server) = server(TEXT);
+        let (_home, home, _) = home();
+        let answers = server.answer(&Answers::default(), &home).unwrap();
+        assert_eq!(answers.name.as_deref(), Some("Night City"));
+        assert_eq!(answers.max_players, Some(40));
+        assert_eq!(server.port(), 31000);
+        assert!(matches!(
+            answers.visibility,
+            Some(VisibilityOption::Private)
+        ));
+        let given = Answers {
+            name: Some("Other".into()),
+            ..Answers::default()
+        };
+        let answers = server.answer(&given, &home).unwrap();
+        assert_eq!(answers.name.as_deref(), Some("Other"));
+    }
+
+    #[test]
+    fn the_settings_of_the_game_keep_what_the_owner_wrote() {
+        let (directory, mut server) = server(TEXT);
+        let file = directory.path().join(SETTINGS);
+        fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let (_home, home, mut settings) = home();
+        server.connect(&home, &mut settings).unwrap();
+
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with(&TEXT[..TEXT.find("greeting").unwrap()]));
+        assert!(text.contains("greeting = \"hi\""));
+        assert!(text.contains("crustline_max_players = 40"));
+        assert!(text.contains("[network.resources]\ncrustline = [\"127.0.0.1:7444\"]"));
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let backup = fs::read_to_string(directory.path().join(BACKUP)).unwrap();
+        assert_eq!(backup, TEXT);
+        assert!(
+            directory
+                .path()
+                .join("resources/crustline/server.luau")
+                .exists()
+        );
+
+        let token = text.split("crustline_token = \"").nth(1).unwrap();
+        let token = &token[..64];
+        let adapters = Adapters::load(&home.adapters()).unwrap();
+        assert!(adapters.find(token).unwrap().rights.contains(&Right::Bans));
+        let saved = Settings::load(&home.settings()).unwrap();
+        assert_eq!(saved.remote_panel.unwrap().address, "https://panel.example");
+        assert!(saved.door.is_some());
+
+        // Once more changes nothing: the running game server knows this token.
+        let mut again = GameServer::open(directory.path().into(), "https://panel.example".into());
+        let again = again.as_mut().unwrap();
+        again.connect(&home, &mut settings).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
+    #[test]
+    fn tables_in_one_line_are_understood() {
+        let (directory, mut server) = server("network = { port = 1 }\nconvars = { a = \"b\" }\n");
+        let (_home, home, mut settings) = home();
+        server.connect(&home, &mut settings).unwrap();
+        let text = fs::read_to_string(directory.path().join(SETTINGS)).unwrap();
+        let read: toml::Table = text.parse().unwrap();
+        assert_eq!(read["convars"]["a"].as_str(), Some("b"));
+        assert_eq!(read["network"]["port"].as_integer(), Some(1));
+        assert!(read["network"]["resources"]["crustline"].is_array());
+    }
+
+    #[test]
+    fn a_server_that_never_ran_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let server = GameServer::open(directory.path().into(), String::new());
+        assert!(format!("{:#}", server.err().unwrap()).contains("start it once"));
+    }
+
+    #[test]
+    fn a_phrase_never_replaces_another() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::new(directory.path());
+        fs::write(directory.path().join(PHRASE), "").unwrap();
+        let file = phrase_file(&home);
+        assert_eq!(file.file_name().unwrap(), "recovery-phrase-2.txt");
+    }
+}

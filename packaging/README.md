@@ -75,7 +75,10 @@ uv run crust-release add-release $dirs --channel stable --version 1.0.0 \
 uv run --project release python packaging/tests/prepare.py work --image
 python3 packaging/tests/check_image.py work
 sudo python3 packaging/tests/check.py work
+sudo python3 packaging/tests/check_auto.py work SIXM_SERVER
 ```
+
+`check_auto.py` installs without questions beside a real FasterMP server. `adapters/watch/watch.py fastermp --only-download DIRECTORY` gets one.
 
 > [!CAUTION]
 > `check.py` installs a service and an account. Run it only on a machine that can be thrown away. [CI](../.github/workflows/installation.yml) does this on Linux and Windows.
