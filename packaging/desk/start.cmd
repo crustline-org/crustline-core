@@ -27,11 +27,11 @@ if errorlevel 1 (
 )
 
 echo Looking for crust-release
-rem This version can sign cards.
-call crust-release approve --help 2>nul | findstr /c:"--pictures" >nul
+rem This version can sign refused servers.
+call crust-release approve --help 2>nul | findstr /c:"refused" >nul
 if not errorlevel 1 goto signer
 echo Installing crust-release
-call uv tool install --reinstall "git+https://github.com/crustline-org/crustline-core@1748fd328cf7e608c2bb7862c24a3ac04da18bd0#subdirectory=release"
+call uv tool install --reinstall "git+https://github.com/crustline-org/crustline-core@8e06da7439125238133f1ef3044193c22c263cd6#subdirectory=release"
 if errorlevel 1 (
   echo crust-release could not be installed.
   exit /b 1
