@@ -229,6 +229,22 @@ impl Linked {
     }
 }
 
+impl Linked {
+    /// Changes the card and lets the node stop, as it does before it starts
+    /// again with new settings.
+    async fn change_card(mut self, change: impl FnOnce(&mut Value)) -> Settings {
+        let (_, mut card) = self.ask("GET", "/api/card", None).await;
+        change(&mut card);
+        self.send("PUT", "/api/card", Some(card));
+        self.changed.notified().await;
+        self.stop.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), self.answers.recv());
+        assert_eq!(answer.await.unwrap().unwrap()["status"], 204);
+        self.task.await.unwrap();
+        Settings::load(&self.home.settings()).unwrap()
+    }
+}
+
 /// The smallest picture that a list takes.
 fn png() -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
@@ -302,6 +318,35 @@ async fn a_new_card_restarts_the_node_and_is_answered() {
 }
 
 #[tokio::test]
+async fn a_card_can_belong_to_a_project() {
+    let leader = Linked::start().await;
+    let other = "ab".repeat(32);
+    let settings = leader
+        .change_card(|card| {
+            assert_eq!(card["project"], Value::Null);
+            card["project"] = json!({
+                "name": "Night",
+                "servers": [other],
+                "languages": ["en"],
+                "mode": "Drift",
+                "summary": "Three cities",
+                "picture": STANDARD.encode(png()),
+            });
+        })
+        .await;
+    let project = settings.project.unwrap();
+    assert_eq!(project.name.as_deref(), Some("Night"));
+    assert_eq!(project.servers, std::slice::from_ref(&other));
+    assert!(project.about.picture.is_some());
+
+    let member = Linked::start().await;
+    let settings = member
+        .change_card(|card| card["project"] = json!({ "id": other }))
+        .await;
+    assert_eq!(settings.project.unwrap().id, Some(other));
+}
+
+#[tokio::test]
 async fn mistakes_in_a_card_change_nothing() {
     let mut linked = Linked::start().await;
     let (_, card) = linked.ask("GET", "/api/card", None).await;
@@ -313,6 +358,7 @@ async fn mistakes_in_a_card_change_nothing() {
         ("languages", json!(["Russian"])),
         ("picture", json!(STANDARD.encode("not a picture"))),
         ("picture", json!("?")),
+        ("project", json!({ "id": "not a ServerID" })),
     ];
     for (field, value) in mistakes {
         let mut card = card.clone();

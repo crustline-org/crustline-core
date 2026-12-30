@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::config::{Config, MAX_PLAYERS, Refusal, parse_address, parse_name, revision};
-use crate::settings::{Settings, Visibility, read_picture};
+use crate::settings::{AboutSettings, ProjectSettings, Settings, Visibility, read_picture};
 
-/// A picture in Base64 and the texts.
-pub(super) const MAX_BODY: usize = Size::List.max_bytes() / 3 * 4 + 8192;
+/// Two pictures in Base64, the texts, and the servers of a project.
+pub(super) const MAX_BODY: usize = Size::List.max_bytes() / 3 * 8 + 32 * 1024;
 /// Beside the settings, without its ending.
 const PICTURE: &str = "panel-picture";
 
@@ -32,56 +32,153 @@ pub struct Card {
     asks_game: bool,
     address: String,
     max_players: u64,
+    #[serde(flatten)]
+    look: Look,
+    /// Of an owner with several servers.
+    #[serde(default)]
+    project: Option<Project>,
+    /// Whether the Hubs are told about the server. Its address is then known,
+    /// also after this has been turned off again.
+    is_public: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Look {
     languages: Vec<String>,
     mode: String,
     summary: String,
     /// A PNG or JPEG file in Base64, or empty for none.
     picture: String,
-    /// Whether the Hubs are told about the server. Its address is then known,
-    /// also after this has been turned off again.
-    is_public: bool,
+}
+
+/// One server leads the project and says everything about it. The others have
+/// only its `id`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Project {
+    Member {
+        id: String,
+    },
+    Leader {
+        name: String,
+        /// The ServerIDs of the others.
+        servers: Vec<String>,
+        #[serde(flatten)]
+        look: Look,
+    },
+}
+
+impl Look {
+    fn read(about: &AboutSettings, settings: &Path) -> Self {
+        let picture = about.picture.as_deref().and_then(|path| {
+            let read = read_picture(path, directory(settings).ok()?, Size::List);
+            // The node has told the owner in its log.
+            Some(STANDARD.encode(read.ok()?.bytes()))
+        });
+        Self {
+            languages: about.languages.clone(),
+            mode: about.mode.clone().unwrap_or_default(),
+            summary: about.summary.clone().unwrap_or_default(),
+            picture: picture.unwrap_or_default(),
+        }
+    }
+
+    /// Before the settings name it. Nothing uses the file until then.
+    fn save_picture(&self, settings: &Path) -> Result<Option<PathBuf>, Refusal> {
+        if self.picture.is_empty() {
+            return Ok(None);
+        }
+        let picture = read(&self.picture).map_err(Refusal::Invalid)?;
+        Ok(Some(save(&picture, settings)?))
+    }
+
+    fn apply(&self, about: &mut AboutSettings, picture: Option<PathBuf>) {
+        let text = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
+        about.languages = self.languages.clone();
+        about.mode = text(&self.mode);
+        about.summary = text(&self.summary);
+        about.picture = picture;
+    }
+}
+
+impl Project {
+    fn read(project: &ProjectSettings, settings: &Path) -> Self {
+        match &project.id {
+            Some(id) => Self::Member { id: id.clone() },
+            None => Self::Leader {
+                name: project.name.clone().unwrap_or_default(),
+                servers: project.servers.clone(),
+                look: Look::read(&project.about, settings),
+            },
+        }
+    }
+
+    /// Keeps what this version does not know.
+    fn to_settings(
+        &self,
+        present: Option<&ProjectSettings>,
+        picture: Option<PathBuf>,
+    ) -> ProjectSettings {
+        let mut settings = ProjectSettings::default();
+        if let Some(present) = present {
+            settings.about.unknown = present.about.unknown.clone();
+        }
+        match self {
+            Self::Member { id } => settings.id = Some(id.clone()),
+            Self::Leader {
+                name,
+                servers,
+                look,
+            } => {
+                settings.name = Some(name.trim().into());
+                settings.servers = servers.clone();
+                look.apply(&mut settings.about, picture);
+            }
+        }
+        settings
+    }
 }
 
 impl Card {
     pub fn read(config: &Config) -> Result<Self> {
         let file = config.home.settings();
         let settings = Settings::load(&file)?;
-        let about = &settings.about;
-        let picture = about.picture.as_deref().and_then(|path| {
-            let read = read_picture(path, directory(&file).ok()?, Size::List);
-            // The node has told the owner in its log.
-            Some(STANDARD.encode(read.ok()?.bytes()))
-        });
         Ok(Self {
             revision: revision(&settings)?,
             asks_game: settings.query.is_some(),
             address: settings.address.to_string(),
             max_players: settings.max_players,
-            languages: about.languages.clone(),
-            mode: about.mode.clone().unwrap_or_default(),
-            summary: about.summary.clone().unwrap_or_default(),
-            picture: picture.unwrap_or_default(),
+            look: Look::read(&settings.about, &file),
+            project: settings
+                .project
+                .as_ref()
+                .map(|project| Project::read(project, &file)),
             is_public: settings.visibility == Visibility::Public,
             name: settings.name.unwrap_or_default(),
         })
     }
 
     pub fn write(&self, config: &Config) -> Result<(), Refusal> {
-        let picture = match self.picture.as_str() {
-            "" => None,
-            text => Some(read(text).map_err(Refusal::Invalid)?),
+        let file = config.home.settings();
+        let picture = self.look.save_picture(&file)?;
+        let of_project = match &self.project {
+            Some(Project::Leader { look, .. }) => look.save_picture(&file)?,
+            _ => None,
         };
-        // Before the settings name it. Nothing uses the file until then.
-        let path = picture.map(|picture| save(&picture, &config.home.settings()));
-        let path = path.transpose()?;
-        config.change(&self.revision, |settings| self.apply(settings, path))?;
+        config.change(&self.revision, |settings| {
+            self.apply(settings, picture, of_project)
+        })?;
         // The card is saved. A file that stays behind does no harm.
-        tidy(&config.home.settings())
-            .unwrap_or_else(|error| eprintln!("old pictures stay: {error:#}"));
+        tidy(&file).unwrap_or_else(|error| eprintln!("old pictures stay: {error:#}"));
         Ok(())
     }
 
-    fn apply(&self, settings: &mut Settings, picture: Option<PathBuf>) -> Result<(), String> {
+    fn apply(
+        &self,
+        settings: &mut Settings,
+        picture: Option<PathBuf>,
+        of_project: Option<PathBuf>,
+    ) -> Result<(), String> {
         if settings.visibility == Visibility::Protected {
             return Err("The address of this server is hidden, so it is managed only here.".into());
         }
@@ -89,14 +186,13 @@ impl Card {
         if self.max_players > MAX_PLAYERS {
             return Err(format!("At most {MAX_PLAYERS} players are possible."));
         }
-        let text = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         settings.address = parse_address("The game address", &self.address)?;
         settings.name = name;
         settings.max_players = self.max_players;
-        settings.about.languages = self.languages.clone();
-        settings.about.mode = text(&self.mode);
-        settings.about.summary = text(&self.summary);
-        settings.about.picture = picture;
+        self.look.apply(&mut settings.about, picture);
+        let project = self.project.as_ref();
+        settings.project =
+            project.map(|project| project.to_settings(settings.project.as_ref(), of_project));
         settings.visibility = if self.is_public {
             Visibility::Public
         } else {
@@ -136,11 +232,17 @@ fn directory(settings: &Path) -> Result<&Path> {
 
 /// Removes the pictures of earlier cards.
 fn tidy(settings: &Path) -> Result<()> {
-    let present = Settings::load(settings)?.about.picture;
+    let present = Settings::load(settings)?;
+    let of_project = present.project.and_then(|project| project.about.picture);
+    let present = [present.about.picture, of_project];
     for entry in std::fs::read_dir(directory(settings)?)? {
         let name = entry?.file_name();
         let is_ours = name.to_str().is_some_and(|name| name.starts_with(PICTURE));
-        if is_ours && present.as_deref() != Some(Path::new(&name)) {
+        let is_used = present
+            .iter()
+            .flatten()
+            .any(|used| used == Path::new(&name));
+        if is_ours && !is_used {
             std::fs::remove_file(directory(settings)?.join(name))?;
         }
     }

@@ -781,6 +781,7 @@ dependencies = [
  "jiff",
  "semver",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",

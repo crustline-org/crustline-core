@@ -10,10 +10,24 @@ use anyhow::{Context, Result, ensure};
 use crustline_node::home::Home;
 use crustline_node::settings::Settings;
 
+use crate::service;
+
 /// Where the installation keeps this program.
 pub fn program_in(home: &Home) -> PathBuf {
     let name = format!("crustline-setup{}", std::env::consts::EXE_SUFFIX);
     home.path().join("boot").join(name)
+}
+
+/// A machine can have several nodes, each with a copy of this program. An
+/// installer that was just downloaded belongs to none yet.
+pub fn own_root() -> PathBuf {
+    let program = std::env::current_exe().and_then(std::fs::canonicalize);
+    let root = program.ok().and_then(|program| {
+        let root = program.parent()?.parent()?;
+        (program_in(&Home::new(root)) == program).then(|| root.to_owned())
+    });
+    root.filter(|root| root.join("trust").exists())
+        .unwrap_or_else(|| service::DEFAULT_ROOT.into())
 }
 
 fn program(home: &Home, fixed: Option<&Path>) -> Result<PathBuf> {

@@ -1,6 +1,6 @@
 //! A systemd service.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use crustline_node::home::Home;
@@ -9,19 +9,55 @@ use fs_err as fs;
 use super::{State, call};
 use crate::launch::program_in;
 
-const NAME: &str = "crustline";
-/// The account that the node runs under.
-const USER: &str = "crustline";
-const UNIT: &str = "/etc/systemd/system/crustline.service";
-/// Looks for updates, installs them, and watches how they do.
-const UPDATE: &str = "crustline-update.service";
-const UPDATE_UNIT: &str = "/etc/systemd/system/crustline-update.service";
-const TIMER: &str = "crustline-update.timer";
-const TIMER_UNIT: &str = "/etc/systemd/system/crustline-update.timer";
-const COMMAND: &str = "/usr/local/bin/crustline-setup";
+/// The names of what belongs to one node. A machine can have several, each in a
+/// directory of its own.
+struct Names {
+    /// Of the service and of the account that it runs under.
+    node: String,
+    /// Looks for updates, installs them, and watches how they do.
+    update: String,
+    timer: String,
+    command: String,
+}
+
+const UNITS: &str = "/etc/systemd/system";
+const FIRST: &str = "crustline";
+
+impl Names {
+    /// `/opt/crustline-2` is the second node. Every other directory has the first.
+    fn of(home: &Home) -> Self {
+        let directory = home.path().file_name().and_then(|name| name.to_str());
+        let number = directory
+            .and_then(|name| name.strip_prefix("crustline-"))
+            .filter(|number| number.parse::<u16>().is_ok_and(|number| number > 1));
+        let ending = number.map_or(String::new(), |number| format!("-{number}"));
+        let node = format!("{FIRST}{ending}");
+        Self {
+            update: format!("{node}-update.service"),
+            timer: format!("{node}-update.timer"),
+            command: format!("/usr/local/bin/crustline-setup{ending}"),
+            node,
+        }
+    }
+
+    fn unit(&self) -> PathBuf {
+        Path::new(UNITS).join(format!("{}.service", self.node))
+    }
+
+    fn update_unit(&self) -> PathBuf {
+        Path::new(UNITS).join(&self.update)
+    }
+
+    fn timer_unit(&self) -> PathBuf {
+        Path::new(UNITS).join(&self.timer)
+    }
+}
 
 pub const DEFAULT_ROOT: &str = "/opt/crustline";
-pub const LOG_HINT: &str = "journalctl -u crustline";
+/// Where the owner sees why a node does not work.
+pub fn log_hint(home: &Home) -> String {
+    format!("journalctl -u {}", Names::of(home).node)
+}
 
 /// Fails if a node cannot be installed here, before anything is changed.
 pub fn check_system(root: &Path) -> Result<()> {
@@ -42,7 +78,8 @@ pub fn check_system(root: &Path) -> Result<()> {
 }
 
 pub fn register(home: &Home) -> Result<()> {
-    if call("id", &["-u", USER]).is_err() {
+    let names = Names::of(home);
+    if call("id", &["-u", &names.node]).is_err() {
         let shell = ["/usr/sbin/nologin", "/sbin/nologin"];
         let shell = shell.into_iter().find(|path| Path::new(path).exists());
         let shell = shell.unwrap_or("/bin/false");
@@ -57,23 +94,23 @@ pub fn register(home: &Home) -> Result<()> {
                 home,
                 "--shell",
                 shell,
-                USER,
+                &names.node,
             ],
         )?;
     }
-    fs::write(UNIT, unit(home))?;
+    fs::write(names.unit(), unit(home, &names.node))?;
     call("systemctl", &["daemon-reload"])?;
-    call("systemctl", &["enable", NAME])?;
-    if Path::new(COMMAND).symlink_metadata().is_ok() {
-        fs::remove_file(COMMAND)?;
+    call("systemctl", &["enable", &names.node])?;
+    if Path::new(&names.command).symlink_metadata().is_ok() {
+        fs::remove_file(&names.command)?;
     } else {
         fs::create_dir_all("/usr/local/bin")?;
     }
-    fs::os::unix::fs::symlink(program_in(home), COMMAND)?;
+    fs::os::unix::fs::symlink(program_in(home), &names.command)?;
     Ok(())
 }
 
-fn unit(home: &Home) -> String {
+fn unit(home: &Home, user: &str) -> String {
     let writable = home.writable().map(|path| path.display().to_string());
     format!(
         "[Unit]\n\
@@ -84,7 +121,7 @@ fn unit(home: &Home) -> String {
          \n\
          [Service]\n\
          ExecStart={program} --root {root} run\n\
-         User={USER}\n\
+         User={user}\n\
          Restart=always\n\
          RestartSec=5\n\
          UMask=0077\n\
@@ -112,6 +149,7 @@ fn unit(home: &Home) -> String {
 
 /// Starts looking for updates, now and from then on.
 pub fn register_updates(home: &Home) -> Result<()> {
+    let names = Names::of(home);
     // Not a "oneshot" service, because old versions of systemd do not restart
     // those. An interrupted update has to go on even if the machine does.
     let unit = format!(
@@ -139,9 +177,9 @@ pub fn register_updates(home: &Home) -> Result<()> {
         program = program_in(home).display(),
         root = home.path().display(),
     );
-    fs::write(UPDATE_UNIT, unit)?;
+    fs::write(names.update_unit(), unit)?;
     fs::write(
-        TIMER_UNIT,
+        names.timer_unit(),
         "[Unit]\n\
          Description=Regular updates of the Crustline node\n\
          \n\
@@ -154,30 +192,33 @@ pub fn register_updates(home: &Home) -> Result<()> {
          WantedBy=timers.target\n",
     )?;
     call("systemctl", &["daemon-reload"])?;
-    call("systemctl", &["enable", "--now", TIMER]).map(drop)
+    call("systemctl", &["enable", "--now", &names.timer]).map(drop)
 }
 
 /// Looks for updates now, or goes on with one that is not finished.
-pub fn start_update() -> Result<()> {
-    call("systemctl", &["start", "--no-block", UPDATE]).map(drop)
+pub fn start_update(home: &Home) -> Result<()> {
+    let names = Names::of(home);
+    call("systemctl", &["start", "--no-block", &names.update]).map(drop)
 }
 
 /// Interrupts an update. It goes on with the next start.
-pub fn stop_update() -> Result<()> {
-    if Path::new(UPDATE_UNIT).exists() {
-        call("systemctl", &["stop", UPDATE])?;
+pub fn stop_update(home: &Home) -> Result<()> {
+    let names = Names::of(home);
+    if names.update_unit().exists() {
+        call("systemctl", &["stop", &names.update])?;
     }
     Ok(())
 }
 
-fn unregister_updates() -> Result<()> {
-    if Path::new(TIMER_UNIT).exists() {
-        call("systemctl", &["disable", "--now", TIMER])?;
-        fs::remove_file(TIMER_UNIT)?;
+fn unregister_updates(home: &Home) -> Result<()> {
+    let names = Names::of(home);
+    if names.timer_unit().exists() {
+        call("systemctl", &["disable", "--now", &names.timer])?;
+        fs::remove_file(names.timer_unit())?;
     }
-    stop_update()?;
-    if Path::new(UPDATE_UNIT).exists() {
-        fs::remove_file(UPDATE_UNIT)?;
+    stop_update(home)?;
+    if names.update_unit().exists() {
+        fs::remove_file(names.update_unit())?;
     }
     Ok(())
 }
@@ -185,6 +226,7 @@ fn unregister_updates() -> Result<()> {
 /// Gives the service its directories and nobody else access to them.
 pub fn secure(home: &Home) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
+    let user = Names::of(home).node;
     // Readable even if the shell of the administrator has a strict umask.
     for name in ["", "boot", "releases", "state", "trust"] {
         let directory = home.path().join(name);
@@ -195,26 +237,27 @@ pub fn secure(home: &Home) -> Result<()> {
         fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
         let directory = directory.to_str().context("the directory is not text")?;
         // Does not follow links, which the service could have planted.
-        call("chown", &["-hR", &format!("{USER}:{USER}"), directory])?;
+        call("chown", &["-hR", &format!("{user}:{user}"), directory])?;
     }
     Ok(())
 }
 
-pub fn start() -> Result<()> {
-    call("systemctl", &["start", NAME]).map(drop)
+pub fn start(home: &Home) -> Result<()> {
+    call("systemctl", &["start", &Names::of(home).node]).map(drop)
 }
 
-pub fn stop() -> Result<()> {
-    call("systemctl", &["stop", NAME]).map(drop)
+pub fn stop(home: &Home) -> Result<()> {
+    call("systemctl", &["stop", &Names::of(home).node]).map(drop)
 }
 
-pub fn state() -> Result<State> {
-    if !Path::new(UNIT).exists() {
+pub fn state(home: &Home) -> Result<State> {
+    let names = Names::of(home);
+    if !names.unit().exists() {
         return Ok(State::NotInstalled);
     }
     let state = call(
         "systemctl",
-        &["show", "--property=ActiveState", "--value", NAME],
+        &["show", "--property=ActiveState", "--value", &names.node],
     )?;
     Ok(match state.trim() {
         "active" => State::Running,
@@ -224,15 +267,16 @@ pub fn state() -> Result<State> {
 }
 
 /// Removes the service, but no files of the installation.
-pub fn unregister(_: &Home) -> Result<()> {
-    unregister_updates()?;
-    if state()? != State::NotInstalled {
-        call("systemctl", &["disable", "--now", NAME])?;
-        fs::remove_file(UNIT)?;
+pub fn unregister(home: &Home) -> Result<()> {
+    let names = Names::of(home);
+    unregister_updates(home)?;
+    if state(home)? != State::NotInstalled {
+        call("systemctl", &["disable", "--now", &names.node])?;
+        fs::remove_file(names.unit())?;
         call("systemctl", &["daemon-reload"])?;
     }
-    if Path::new(COMMAND).symlink_metadata().is_ok() {
-        fs::remove_file(COMMAND)?;
+    if Path::new(&names.command).symlink_metadata().is_ok() {
+        fs::remove_file(&names.command)?;
     }
     // The account stays: files that it owns may be left, and its number could
     // otherwise go to another account.
@@ -278,4 +322,22 @@ fn firewall(tcp: &[u16], udp: Option<u16>) -> Vec<Vec<String>> {
         return vec![open, command(&["firewall-cmd", "--reload"])];
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_node_has_names_of_its_own() {
+        let names = |path: &str| Names::of(&Home::new(path));
+        assert_eq!(names("/opt/crustline").node, "crustline");
+        // From before there could be several.
+        assert_eq!(names("/srv/node").node, "crustline");
+        assert_eq!(names("/opt/crustline-old").node, "crustline");
+        let second = names("/opt/crustline-2");
+        assert_eq!(second.node, "crustline-2");
+        assert_eq!(second.timer, "crustline-2-update.timer");
+        assert_eq!(second.command, "/usr/local/bin/crustline-setup-2");
+    }
 }

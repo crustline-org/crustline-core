@@ -1,11 +1,11 @@
-//! An installation without questions: it finds the game server on this machine,
-//! connects it and hands everything else over to a panel on another machine.
+//! An installation without questions: it finds the game servers on this machine,
+//! connects them and hands everything else over to a panel on another machine.
 //!
 //! The files of the game server belong to another account, which could have put
 //! links in their place. So they are read and written as that account, never as
 //! the administrator.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -23,10 +23,12 @@ use crustline_node::updates::{UpdateSettings, WithPlayers};
 use fs_err as fs;
 use toml_edit::{DocumentMut, Item, Table, value};
 
+use crate::guide::{Found, Guide, Restart, Step};
 use crate::launch;
 use crate::node::block_on;
 use crate::owner::{Answers, VisibilityOption, own_address};
 use crate::prompt::Prompt;
+use crate::restart;
 
 const GAME: &str = "app.fastermp";
 const GAME_NAME: &str = "FasterMP";
@@ -59,6 +61,9 @@ const RESOURCE: [(&str, &str); 3] = [
 const PHRASE: &str = "recovery-phrase.txt";
 /// For the first connection to the panel.
 const PATIENCE: Duration = Duration::from_secs(40);
+/// Until the owner has started the game server.
+const WAIT_FOR_GAME: Duration = Duration::from_secs(60 * 60);
+const MAX_NODES: u16 = 50;
 
 #[derive(Args, Default)]
 pub struct Automatic {
@@ -73,6 +78,10 @@ pub struct Automatic {
     /// Directory of the game server, if it is not running or there are several
     #[arg(long, value_name = "DIRECTORY", requires = "auto")]
     pub server: Option<PathBuf>,
+    /// Code of the page in the panel that shows how the installation goes and
+    /// asks the questions. Whoever has that page manages the server
+    #[arg(long, value_name = "CODE", requires = "remote_panel")]
+    pub code: Option<String>,
 }
 
 /// The account that owns the files of the game server.
@@ -88,25 +97,115 @@ pub struct GameServer {
     owner: Owner,
     settings: DocumentMut,
     panel: String,
+    /// The service of the system that runs it, if there is one.
+    pub service: Option<String>,
+    /// Whether it has to start again to know what [`GameServer::connect`] did.
+    pub needs_restart: bool,
+}
+
+/// A process of the game server.
+struct Running {
+    directory: PathBuf,
+    service: Option<String>,
 }
 
 impl Automatic {
-    /// Finds the game server. Changes nothing yet.
-    pub fn find(&self, prompt: Option<&mut Prompt>) -> Result<GameServer> {
+    fn panel(&self) -> Result<String> {
         let panel = self.remote_panel.as_deref().context("--remote-panel")?;
-        let panel = remote::origin(panel).context("the address of the panel")?;
-        let directory = match &self.server {
-            Some(directory) => fs::canonicalize(directory)?,
-            None => choose(running()?, prompt)?,
-        };
-        let server = GameServer::open(directory, panel)?;
-        done(&format!(
-            "Found {GAME_NAME} in {}, port {}",
-            server.directory.display(),
-            server.port()
-        ));
-        Ok(server)
+        remote::origin(panel).context("the address of the panel")
     }
+
+    /// The page that the owner has open, if the command has its code.
+    pub fn guide(&self) -> Result<Option<Guide>> {
+        let code = self.code.as_deref();
+        code.map(|code| Guide::new(self.panel()?, code)).transpose()
+    }
+
+    /// Finds the game servers to connect. Changes nothing yet.
+    pub fn find(
+        &self,
+        prompt: Option<&mut Prompt>,
+        guide: Option<&mut Guide>,
+    ) -> Result<Vec<GameServer>> {
+        let panel = self.panel()?;
+        let mut found = match &self.server {
+            Some(directory) => {
+                let directory = fs::canonicalize(directory)?;
+                let mut running = running().unwrap_or_default().into_iter();
+                let known = running.find(|server| server.directory == directory);
+                vec![known.unwrap_or(Running {
+                    directory,
+                    service: None,
+                })]
+            }
+            None => running()?,
+        };
+        let servers = match guide {
+            Some(guide) => {
+                if found.is_empty() {
+                    println!("No {GAME_NAME} server is running. Start it, this goes on by itself.");
+                    found = wait_for_game(guide)?;
+                }
+                let servers = open(found, &panel)?;
+                guide.servers = servers.iter().map(GameServer::found).collect();
+                match servers.len() {
+                    1 => servers,
+                    _ => {
+                        println!("Several game servers are running. Choose in the browser.");
+                        let chosen = guide.choose().context("nobody chose a game server")?;
+                        let servers: Vec<_> = pick(servers, &chosen);
+                        guide.servers = pick(std::mem::take(&mut guide.servers), &chosen);
+                        servers
+                    }
+                }
+            }
+            None => open(vec![choose(found, prompt)?], &panel)?,
+        };
+        for server in &servers {
+            done(&format!(
+                "Found {GAME_NAME} in {}, port {}",
+                server.directory.display(),
+                server.port()
+            ));
+        }
+        Ok(servers)
+    }
+}
+
+fn open(found: Vec<Running>, panel: &str) -> Result<Vec<GameServer>> {
+    let servers = found.into_iter().map(|running| {
+        let mut server = GameServer::open(running.directory, panel.into())?;
+        server.service = running.service;
+        Ok(server)
+    });
+    servers.collect()
+}
+
+fn pick<T>(list: Vec<T>, chosen: &[usize]) -> Vec<T> {
+    let list = list.into_iter().enumerate();
+    let list = list.filter(|(number, _)| chosen.contains(number));
+    list.map(|(_, item)| item).collect()
+}
+
+fn wait_for_game(guide: &mut Guide) -> Result<Vec<Running>> {
+    let start = Instant::now();
+    guide.tell(Step::NoGame);
+    while start.elapsed() < WAIT_FOR_GAME {
+        sleep(Duration::from_secs(2));
+        // Its certificate is there a moment after its first start.
+        let found = running()?;
+        if !found.is_empty()
+            && found
+                .iter()
+                .all(|it| it.directory.join(CERTIFICATE).exists())
+        {
+            return Ok(found);
+        }
+        if start.elapsed().as_secs() % 60 < 2 {
+            guide.tell(Step::NoGame);
+        }
+    }
+    bail!("the game server did not start. Start it and run this again")
 }
 
 /// One step that the owner may want to know of.
@@ -114,7 +213,7 @@ pub fn done(what: &str) {
     println!("✓ {what}");
 }
 
-fn choose(mut found: Vec<PathBuf>, prompt: Option<&mut Prompt>) -> Result<PathBuf> {
+fn choose(mut found: Vec<Running>, prompt: Option<&mut Prompt>) -> Result<Running> {
     match (found.len(), prompt) {
         (0, _) => bail!(
             "no {GAME_NAME} server is running on this machine. Start it and run this again, or \
@@ -125,14 +224,14 @@ fn choose(mut found: Vec<PathBuf>, prompt: Option<&mut Prompt>) -> Result<PathBu
             prompt.say("Several game servers are running. Which one do you want to connect?")?;
             let names: Vec<_> = found
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|server| server.directory.display().to_string())
                 .collect();
             return Ok(found.swap_remove(prompt.choose("Number", &names)?));
         }
         (_, None) => {
             let names: Vec<_> = found
                 .iter()
-                .map(|path| path.display().to_string())
+                .map(|server| server.directory.display().to_string())
                 .collect();
             bail!(
                 "several game servers are running, so name one with --server:\n  {}",
@@ -143,8 +242,8 @@ fn choose(mut found: Vec<PathBuf>, prompt: Option<&mut Prompt>) -> Result<PathBu
     Ok(found.remove(0))
 }
 
-/// The directories in which the game server runs now.
-fn running() -> Result<Vec<PathBuf>> {
+/// The game servers that run now.
+fn running() -> Result<Vec<Running>> {
     ensure!(
         cfg!(target_os = "linux"),
         "this works only on Linux so far; run `crustline-setup install` without --auto"
@@ -170,13 +269,16 @@ fn running() -> Result<Vec<PathBuf>> {
         };
         // A service of the system may have a view of its own on the same files.
         if is_here || directory.join(CERTIFICATE).exists() {
-            found.push(directory);
+            found.push(Running {
+                directory,
+                service: restart::service_of(&process),
+            });
         } else {
             is_in_container = true;
         }
     }
-    found.sort();
-    found.dedup();
+    found.sort_by(|a, b| a.directory.cmp(&b.directory));
+    found.dedup_by(|a, b| a.directory == b.directory);
     ensure!(
         !found.is_empty() || !is_in_container,
         "the game server runs in a container. Name the directory with its {SETTINGS} on this \
@@ -266,6 +368,8 @@ impl GameServer {
             owner,
             settings,
             panel,
+            service: None,
+            needs_restart: false,
         })
     }
 
@@ -289,6 +393,48 @@ impl GameServer {
         number.filter(|number| *number > 0).unwrap_or(MAX_PLAYERS)
     }
 
+    /// The name in the list of the game.
+    fn name(&self) -> String {
+        let name = self.listed("name").map(str::trim);
+        let name = name.filter(|name| !name.is_empty());
+        name.unwrap_or("FasterMP server").into()
+    }
+
+    fn found(&self) -> Found {
+        Found::new(
+            self.name(),
+            &self.directory,
+            self.port(),
+            self.max_players(),
+        )
+    }
+
+    /// The directory of its node: the one that it already has, or a free one
+    /// beside `first`.
+    pub fn home(&self, first: &Home) -> Result<Home> {
+        let homes = (1..=MAX_NODES).map(|number| match number {
+            1 => first.clone(),
+            _ => Home::new(first.path().with_file_name(format!("crustline-{number}"))),
+        });
+        let (taken, free): (Vec<_>, Vec<_>) = homes.partition(|home| home.settings().exists());
+        let node = self.convar("crustline_node").and_then(Item::as_str);
+        let mut on_same_port = None;
+        for home in taken {
+            let settings = Settings::load(&home.settings())?;
+            if settings.game != GAME {
+                continue;
+            }
+            if node == Some(&format!("http://{}", settings.local_api.listen)) {
+                return Ok(home);
+            }
+            if settings.address.port == self.port() {
+                on_same_port = Some(home);
+            }
+        }
+        let home = on_same_port.or_else(|| free.into_iter().next());
+        home.context("there are too many nodes on this machine")
+    }
+
     /// By themselves at night. The game goes on during an update.
     pub fn updates(&self) -> Option<UpdateSettings> {
         Some(UpdateSettings {
@@ -299,13 +445,9 @@ impl GameServer {
 
     /// Fills in what the owner has not said on the command line.
     pub fn answer(&self, given: &Answers, home: &Home) -> Result<Answers> {
-        let name = self.listed("name").map(str::trim);
-        let name = name.filter(|name| !name.is_empty());
         let mut answers = given.clone();
         answers.game = Some(GAME.into());
-        answers
-            .name
-            .get_or_insert_with(|| name.unwrap_or("FasterMP server").into());
+        answers.name.get_or_insert_with(|| self.name());
         answers.max_players.get_or_insert(self.max_players());
         // The owner decides in the panel when the address becomes known.
         answers.visibility.get_or_insert(VisibilityOption::Private);
@@ -365,6 +507,7 @@ impl GameServer {
             let rights = [Right::Status, Right::Auth, Right::Bans];
             Some(adapters.add(ADAPTER, rights)?)
         };
+        self.needs_restart = !self.directory.join("resources/crustline").exists();
         self.add_resource()?;
         let node = settings.local_api.listen.to_string();
         if self.change_settings(token.as_deref(), &node, settings.max_players)? {
@@ -375,6 +518,7 @@ impl GameServer {
             }
             self.owner
                 .write(&file, self.settings.to_string().as_bytes())?;
+            self.needs_restart = true;
         }
         // Last, so that a failure before leaves the earlier token in place.
         adapters.save(&home.adapters())?;
@@ -425,7 +569,7 @@ impl GameServer {
     }
 
     /// What the owner has to know at the end.
-    pub fn finish(&self, home: &Home, fixed: Option<&Path>, phrase: Option<&Path>) -> Result<()> {
+    pub fn tell(&self, phrase: Option<&Path>) {
         if let Some(who) = self.text("who")
             && who != "everyone"
         {
@@ -441,26 +585,100 @@ impl GameServer {
                 phrase.display()
             );
         }
-        println!(
-            "\nRestart the game server once, when it suits you. Then bans hold for everybody."
-        );
-        let start = Instant::now();
-        loop {
-            match launch::remote_link(home, fixed) {
-                Ok(link) => {
-                    println!("\nOpen the panel, the link works once:\n  {link}");
-                    return Ok(());
-                }
-                Err(_) if start.elapsed() < PATIENCE => sleep(Duration::from_secs(1)),
-                Err(_) => {
-                    println!(
-                        "\nThe panel {} does not answer now. The server is ready all the same.\n\
-                         Get the link later with: sudo crustline-setup panel",
-                        self.panel
-                    );
-                    return Ok(());
-                }
-            }
+    }
+}
+
+/// Waits until the node has reached the panel. `None` if the panel is away.
+pub fn wait_for_link(home: &Home) -> Option<String> {
+    let start = Instant::now();
+    loop {
+        match launch::remote_link(home, None) {
+            Ok(link) => return Some(link),
+            Err(_) if start.elapsed() < PATIENCE => sleep(Duration::from_secs(1)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The last step without a page.
+pub fn show_link(home: &Home) {
+    println!("\nRestart the game server once, when it suits you. Then bans hold for everybody.");
+    match wait_for_link(home) {
+        Some(link) => println!("\nOpen the panel, the link works once:\n  {link}"),
+        None => println!(
+            "\nThe panel does not answer now. The server is ready all the same.\n\
+             Get the link later with: sudo crustline-setup panel"
+        ),
+    }
+}
+
+/// The last step with a page.
+pub fn finish(servers: &[GameServer], guide: &mut Guide) -> Result<()> {
+    println!("\nGo on in the browser. Whoever has that page manages the server.");
+    if !servers.iter().any(|server| server.needs_restart) {
+        guide.tell(Step::Done);
+        return Ok(());
+    }
+    let services = servers.iter().filter(|server| server.needs_restart);
+    let services: Option<Vec<_>> = services.map(|server| server.service.clone()).collect();
+    let choice = match &services {
+        Some(_) => {
+            println!("It asks when to restart the game server.");
+            guide.restart()
+        }
+        None => Restart::Never,
+    };
+    let services = services.unwrap_or_default();
+    match choice {
+        Restart::Now => {
+            guide.tell(Step::Restarting);
+            restart::now(&services)?;
+            done("Restarted the game server");
+            guide.tell(Step::Done);
+        }
+        Restart::At(time) => {
+            restart::at(&services, time)?;
+            done("The game server restarts at the time you chose");
+            guide.restart_at = Some(time);
+            guide.tell(Step::Done);
+        }
+        Restart::Never => {
+            println!("Restart the game server when it suits you. Then bans hold for everybody.");
+            guide.tell(Step::RestartYourself);
+        }
+    }
+    Ok(())
+}
+
+/// Ports that neither another program nor another node uses. The second is for
+/// the game server on this machine.
+pub fn free_ports(settings: &mut Settings, home: &Home) {
+    let mut taken = Vec::new();
+    for entry in std::fs::read_dir(home.path().parent().unwrap_or(home.path()))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let other = Home::new(entry.path());
+        if other.path() != home.path()
+            && let Ok(other) = Settings::load(&other.settings())
+        {
+            taken.extend([other.listen.port(), other.local_api.listen.port()]);
+        }
+    }
+    let is_free = |address: SocketAddr| {
+        !taken.contains(&address.port())
+            && TcpListener::bind(address).is_ok()
+            && UdpSocket::bind(address).is_ok()
+    };
+    for number in 0..MAX_NODES {
+        let (mut outside, mut inside) = (settings.listen, settings.local_api.listen);
+        outside.set_port(outside.port() + 10 * number);
+        inside.set_port(inside.port() + 10 * number);
+        if is_free(outside) && is_free(inside) {
+            settings.listen = outside;
+            settings.local_api.listen = inside;
+            return;
         }
     }
 }
@@ -636,5 +854,40 @@ greeting = \"hi\"
         let file = phrase_file(&home);
         assert_eq!(file.file_name().unwrap(), "recovery-phrase-2.txt");
         assert_eq!(phrases(&home), [directory.path().join(PHRASE)]);
+    }
+
+    #[test]
+    fn every_game_server_gets_a_node_of_its_own() {
+        let machine = tempfile::tempdir().unwrap();
+        let first = Home::new(machine.path().join("crustline"));
+        let connect = |text: &str| {
+            let (directory, mut game) = server(text);
+            let home = game.home(&first).unwrap();
+            for directory in home.writable() {
+                fs::create_dir_all(directory).unwrap();
+            }
+            let text = format!(
+                "name = \"x\"\ngame = \"app.fastermp\"\naddress = \"192.0.2.7:{}\"\nvisibility = \"private\"",
+                game.port()
+            );
+            let mut settings: Settings = toml::from_str(&text).unwrap();
+            free_ports(&mut settings, &home);
+            game.connect(&home, &mut settings).unwrap();
+            assert!(game.needs_restart);
+            (directory, home, settings)
+        };
+        let (one, home, settings) = connect(TEXT);
+        let (_two, second, others) = connect("bind = \"0.0.0.0:31001\"");
+        assert_eq!(home.path(), first.path());
+        assert_eq!(second.path(), machine.path().join("crustline-2"));
+        assert_ne!(settings.listen.port(), others.listen.port());
+        assert_ne!(settings.local_api.listen, others.local_api.listen);
+
+        // Both are found again, also after the port of the game has changed.
+        let file = one.path().join(SETTINGS);
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, text.replace("31000", "31001")).unwrap();
+        let again = GameServer::open(one.path().into(), String::new()).unwrap();
+        assert_eq!(again.home(&first).unwrap().path(), first.path());
     }
 }

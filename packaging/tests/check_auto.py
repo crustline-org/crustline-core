@@ -21,10 +21,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from check import (
-    HUB_PORT, PHRASE, ROOT, check, install, publish, run, serve_files, server_id, setup,
-    start_hub, wait_for,
+    HUB_PORT,
+    PHRASE,
+    ROOT,
+    check,
+    install,
+    publish,
+    run,
+    serve_files,
+    server_id,
+    setup,
+    start_hub,
+    wait_for,
 )  # fmt: skip
 
+CODE = "K7M4-Q2XP"
 PANEL_PORT = 18090
 PANEL = f"http://localhost:{PANEL_PORT}"
 # Nobody connects to it, because the server stays private.
@@ -49,6 +60,9 @@ greeting = "hello"
 class Panel(BaseHTTPRequestHandler):
     address = None
     links = 0
+    # What the page in the browser hears from the installer, and says to it.
+    reports = []
+    choices = {}
     requests = queue.Queue()
     answers = queue.Queue()
 
@@ -66,6 +80,10 @@ class Panel(BaseHTTPRequestHandler):
                     reply = {"requests": [self.requests.get(timeout=2)]}
                 except queue.Empty:
                     reply = {"requests": []}
+            case "setup":
+                self.reports.append(body)
+                answer = self.choices.get(body["step"]) if body["question"] else None
+                reply = {"is_known": body["code"] == CODE, "answer": answer}
             case "link":
                 Panel.links += 1
                 reply = {"link": f"{PANEL}/#link-{self.links}"}
@@ -96,6 +114,86 @@ def ask(method, path, body=None):
         pass
     check(answer["status"] == 200, f"the panel can ask for {path}")
     return answer["body"]
+
+
+class Service:
+    """A game server that systemd runs, as its documentation recommends."""
+
+    def __init__(self, program, number):
+        self.name = f"sixm-check@{number}.service"
+        self.directory = Path(pwd.getpwnam(USER).pw_dir) / f"game-{number}"
+        self.directory.mkdir()
+        program = shutil.copy(program, self.directory / "sixm-server")
+        settings = self.directory / "server.toml"
+        text = SETTINGS.replace(str(GAME_PORT), str(GAME_PORT + number))
+        settings.write_text(text.replace("Night City", f"Night City {number}"))
+        account = pwd.getpwnam(USER)
+        for path in (self.directory, program, settings):
+            os.chown(path, account.pw_uid, account.pw_gid)
+        unit = Path("/etc/systemd/system") / self.name
+        unit.write_text(
+            f"[Service]\nUser={USER}\nWorkingDirectory={self.directory}\n"
+            f"ExecStart={program}\nStandardInput=null\n"
+        )
+        run("systemctl", "daemon-reload")
+
+    def start(self):
+        run("systemctl", "start", self.name)
+
+    def process(self):
+        return run("systemctl", "show", "--property=MainPID", "--value", self.name).strip()
+
+    def is_connected(self):
+        log = run("journalctl", "--no-pager", "--unit", self.name)
+        return "connected to the Crustline node" in log
+
+
+def check_guided(work, automatic, program):
+    """The page in the browser of the owner sees everything and answers."""
+    output = install(work, *automatic, "--code", "AAAA-AAAA", expect=1)
+    check("has expired" in output, "a wrong code changes nothing")
+    check(not ROOT.exists(), "not even a directory")
+
+    one, two = Service(program, 1), Service(program, 2)
+    guided = (*automatic, "--code", CODE.lower())
+    starter = threading.Timer(5, one.start)
+    starter.start()
+    Panel.choices = {"restart": "now"}
+    print(install(work, *guided))
+    steps = list(dict.fromkeys(report["step"] for report in Panel.reports[1:]))
+    print(steps)
+    expected = ["searching", "no_game", "installing", "restart", "restarting", "done"]
+    check(steps == expected, "the page sees every step, also that no game was running")
+    (server,) = Panel.reports[-1]["servers"]
+    check(server["name"] == "Night City 1" and server["max_players"] == 40, "and the server")
+    check(server["link"].startswith(f"{PANEL}/"), "and can make the visitor its owner")
+    wait_for(one.is_connected, "the game server was restarted and finds its node")
+
+    two.start()
+    wait_for((two.directory / "sixm-server.cert").exists, "a second game server runs")
+    before = one.process(), two.process()
+    Panel.reports.clear()
+    Panel.choices = {"choose": [0, 1], "restart": {"at": int(time.time() * 1000) + 45_000}}
+    first = server_id()
+    output = install(work, *guided)
+    print(output)
+    check(Panel.reports[-1]["restart_at"], "the page knows when it restarts")
+    names = [server["name"] for server in Panel.reports[-1]["servers"]]
+    check(names == ["Night City 1", "Night City 2"], "both are chosen")
+    check(server_id() == first, "the first one keeps its node")
+    second = ROOT.with_name("crustline-2")
+    status = run("/usr/local/bin/crustline-setup-2", "status")
+    print(status)
+    check("Service:    running" in status and first not in status, "the second has its own")
+    check(two.process() == before[1], "nothing restarts before the time")
+    wait_for(two.is_connected, "it restarts at the chosen time and finds its node", 70)
+    check(one.process() == before[0], "without the one that did not need it")
+    for root in (second, ROOT):
+        run(root / "boot/crustline-setup", "uninstall", "--delete-data")
+        (root / "recovery-phrase.txt").unlink()
+        root.rmdir()
+    for service in (one, two):
+        run("systemctl", "stop", service.name)
 
 
 class Game:
@@ -207,6 +305,8 @@ def main():
         phrase_file.unlink()
         ROOT.rmdir()
         check(not ROOT.exists(), "and nothing else is left")
+        game.stop()
+        check_guided(work, automatic, program)
     except BaseException:
         if game.log.exists():
             print(game.output()[-4000:])
@@ -214,7 +314,7 @@ def main():
     finally:
         hub.kill()
         if hasattr(game, "process"):
-            game.stop()
+            game.stop()  # once more does no harm
     print("All checks have passed.")
 
 
