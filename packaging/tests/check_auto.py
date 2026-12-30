@@ -228,6 +228,43 @@ def pretend_firewall(work):
     return calls
 
 
+# It refuses only the port of the node, so that the machine stays reachable.
+RULES = """
+table inet crustline_test {
+    chain input {
+        type filter hook input priority 0; policy accept;
+        tcp dport != 7443 accept
+        udp dport != 7443 accept
+        meta l4proto != { tcp, udp } accept
+        counter reject
+    }
+}
+"""
+
+
+def check_rules(work, automatic):
+    """A firewall without ufw or firewalld."""
+    unit = "crustline-firewall"
+
+    def added():
+        return run("nft", "list", "table", "inet", "crustline_test").count('comment "crustline"')
+
+    file = work / "rules.nft"
+    file.write_text(RULES)
+    run("nft", "-f", file)
+    output = install(work, *automatic)
+    check("Opened port 7443" in output, "the port is opened in rules for nft")
+    check(added() == 2, "with one rule for TCP and one for UDP")
+    run("systemctl", "is-enabled", unit)
+    run("systemctl", "stop", unit)
+    check(added() == 0, "they go with the service")
+    run("systemctl", "start", unit)
+    check(added() == 2, "and come back with it, as after a restart of the machine")
+    setup("open-ports")
+    check(added() == 2, "the command for it adds none twice")
+    run("nft", "delete", "table", "inet", "crustline_test")
+
+
 def main():
     work, program = (Path(argument).resolve() for argument in sys.argv[1:])
     check(not ROOT.exists(), "the machine has no node yet")
@@ -290,6 +327,7 @@ def main():
         print(ask("GET", "/api/overview"))
 
         first = server_id()
+        check_rules(work, automatic)
         calls = pretend_firewall(work)
         output = install(work, *automatic)
         allowed = calls.read_text().split("\n")
@@ -302,6 +340,8 @@ def main():
         check("http://127.0.0.1:" in setup("panel", "--local"), "the own panel is still there")
         output = setup("uninstall", "--delete-data")
         check(str(phrase_file) in output and phrase_file.exists(), "the phrase is never deleted")
+        unit = Path("/etc/systemd/system/crustline-firewall.service")
+        check(not unit.exists(), "the service for the firewall is gone")
         phrase_file.unlink()
         ROOT.rmdir()
         check(not ROOT.exists(), "and nothing else is left")

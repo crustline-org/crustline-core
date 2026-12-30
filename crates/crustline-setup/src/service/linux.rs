@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use crustline_node::home::Home;
 use fs_err as fs;
 
-use super::{State, call};
+use super::{State, call, firewall};
 use crate::launch::program_in;
 
 /// The names of what belongs to one node. A machine can have several, each in a
@@ -46,6 +46,15 @@ impl Names {
 
     fn update_unit(&self) -> PathBuf {
         Path::new(UNITS).join(&self.update)
+    }
+
+    fn firewall_unit(&self) -> PathBuf {
+        Path::new(UNITS).join(self.firewall())
+    }
+
+    /// Opens the ports where no other program looks after the firewall.
+    fn firewall(&self) -> String {
+        format!("{}-firewall.service", self.node)
     }
 
     fn timer_unit(&self) -> PathBuf {
@@ -270,6 +279,10 @@ pub fn state(home: &Home) -> Result<State> {
 pub fn unregister(home: &Home) -> Result<()> {
     let names = Names::of(home);
     unregister_updates(home)?;
+    if names.firewall_unit().exists() {
+        call("systemctl", &["disable", "--now", &names.firewall()])?;
+        fs::remove_file(names.firewall_unit())?;
+    }
     if state(home)? != State::NotInstalled {
         call("systemctl", &["disable", "--now", &names.node])?;
         fs::remove_file(names.unit())?;
@@ -289,8 +302,12 @@ pub fn remove_program(directory: &Path) -> Result<()> {
 }
 
 /// Says what the owner still has to do so that players can connect.
-pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
-    let commands = firewall(tcp, udp).into_iter();
+pub fn open_ports(home: &Home, tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
+    let commands = commands(tcp, udp);
+    if commands.is_empty() && firewall::is_closed() {
+        return Ok(Some(format!("sudo {} open-ports", Names::of(home).command)));
+    }
+    let commands = commands.into_iter();
     let commands: Vec<_> = commands
         .map(|command| format!("sudo {}", command.join(" ")))
         .collect();
@@ -298,8 +315,19 @@ pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
 }
 
 /// Opens the ports in the firewall of this machine. Returns whether it has one.
-pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<bool> {
-    let commands = firewall(tcp, udp);
+pub fn open_ports_now(home: &Home, tcp: &[u16], udp: Option<u16>) -> Result<bool> {
+    let commands = commands(tcp, udp);
+    if commands.is_empty() && firewall::is_closed() {
+        let names = Names::of(home);
+        let program = program_in(home).display().to_string();
+        let root = home.path().display().to_string();
+        let unit = firewall::unit(&names.node, &program, &root)?;
+        fs::write(names.firewall_unit(), unit)?;
+        call("systemctl", &["daemon-reload"])?;
+        call("systemctl", &["enable", &names.firewall()])?;
+        call("systemctl", &["restart", &names.firewall()])?;
+        return Ok(true);
+    }
     for command in &commands {
         let arguments: Vec<_> = command.iter().map(String::as_str).collect();
         call(arguments[0], &arguments[1..])?;
@@ -307,7 +335,16 @@ pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<bool> {
     Ok(!commands.is_empty())
 }
 
-fn firewall(tcp: &[u16], udp: Option<u16>) -> Vec<Vec<String>> {
+/// Adds or removes the rules of this node. Its service for that calls this.
+pub fn change_rules(home: &Home, tcp: &[u16], udp: Option<u16>) -> Result<()> {
+    let mark = Names::of(home).node;
+    if tcp.is_empty() && udp.is_none() {
+        return firewall::close(&mark);
+    }
+    firewall::open(&mark, tcp, udp)
+}
+
+fn commands(tcp: &[u16], udp: Option<u16>) -> Vec<Vec<String>> {
     let ports = tcp.iter().map(|port| format!("{port}/tcp"));
     let ports = ports.chain(udp.map(|port| format!("{port}/udp")));
     let command = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
