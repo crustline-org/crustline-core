@@ -1,5 +1,6 @@
 //! Installs a Crustline node as a service and looks after it.
 
+mod automatic;
 mod distribution;
 mod launch;
 mod node;
@@ -18,6 +19,7 @@ use crust_updater::RepoId;
 use crustline_node::home::Home;
 use semver::Version;
 
+use automatic::Automatic;
 use node::Installation;
 use owner::Answers;
 use prompt::Prompt;
@@ -50,7 +52,11 @@ enum Command {
     /// Show the state of the node and which Hubs list the server
     Status,
     /// Show a one-time link to the panel of the server
-    Panel,
+    Panel {
+        /// The one on this machine, although the settings name another one
+        #[arg(long)]
+        local: bool,
+    },
     /// Install the newest version
     Update {
         /// Only show whether there is one
@@ -111,6 +117,8 @@ struct InstallOptions {
     #[arg(long)]
     version: Option<Version>,
     #[command(flatten)]
+    automatic: Automatic,
+    #[command(flatten)]
     answers: Answers,
 }
 
@@ -150,12 +158,15 @@ fn run(options: Options) -> Result<()> {
             distribution,
             install.repo_id,
             install.version.as_ref(),
+            &install.automatic,
             &install.answers,
             prompt,
         ),
         Command::Configure(answers) => node.configure(distribution, &answers, prompt),
         Command::Status => node.status(),
-        Command::Panel => launch::show_panel_link(&node.home, node.fixed.as_deref()),
+        Command::Panel { local } => {
+            launch::show_panel_link(&node.home, node.fixed.as_deref(), local)
+        }
         Command::Update {
             check: true,
             reveal_address,

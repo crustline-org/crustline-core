@@ -14,6 +14,7 @@
 //! What is known about players and bans stays on this machine. If the panel is
 //! away, nothing changes here.
 
+use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -62,6 +63,9 @@ struct Nothing {}
 #[derive(Deserialize)]
 struct Beginning {
     nonce: String,
+    /// From where the panel sees this machine. Panels may leave it out.
+    #[serde(default)]
+    address: Option<IpAddr>,
 }
 
 #[derive(Serialize)]
@@ -129,20 +133,58 @@ pub fn origin(address: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// The address of this machine that a panel sees, if it says so.
+pub async fn seen_address(panel: &str) -> Result<Option<IpAddr>> {
+    let panel = origin(panel)?;
+    let client = client(&panel)?;
+    let answer: Beginning = post(&client, &panel, "begin", None, &Nothing {}).await?;
+    Ok(answer.address)
+}
+
+/// Where the panel is was decided by the owner, not by an answer.
+fn client(panel: &str) -> Result<Client> {
+    let client = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(PATIENCE);
+    // Only a panel on this machine, see [`origin`].
+    let client = if panel.starts_with("http://") {
+        client.no_proxy()
+    } else {
+        client
+    };
+    Ok(client.build()?)
+}
+
+async fn post<T: DeserializeOwned>(
+    client: &Client,
+    panel: &str,
+    path: &str,
+    session: Option<&str>,
+    body: &impl Serialize,
+) -> Result<T> {
+    let url = format!("{panel}{PATH}{path}");
+    let mut request = client.post(url).body(serde_json::to_vec(body)?);
+    request = request.header(header::CONTENT_TYPE, "application/json");
+    if let Some(session) = session {
+        request = request.bearer_auth(session);
+    }
+    let mut answer = request.send().await?;
+    let status = answer.status();
+    if !status.is_success() {
+        bail!("it answered {status}");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        ensure!(bytes.len() + chunk.len() <= MAX_MESSAGE, "it sent too much");
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).context("its answer is malformed")
+}
+
 impl Remote {
     pub fn new(address: &str, identity: &LocalIdentity) -> Result<Self> {
         let panel = origin(address).with_context(|| format!("the panel {address:?}"))?;
-        // Where the panel is was decided by the owner, not by an answer.
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(PATIENCE);
-        let client = if panel.starts_with("http://") {
-            client.no_proxy()
-        } else {
-            client
-        };
         Ok(Self {
-            panel,
             network: identity.network(),
             server: identity.id(),
             key: identity.key().clone(),
@@ -150,7 +192,8 @@ impl Remote {
                 .records()
                 .map(|record| hex::encode(record.wire()))
                 .into(),
-            client: client.build()?,
+            client: client(&panel)?,
+            panel,
             session: Mutex::default(),
         })
     }
@@ -255,7 +298,7 @@ impl Remote {
     }
 
     async fn open(&self) -> Result<String> {
-        let Beginning { nonce } = self.post("begin", None, &Nothing {}).await?;
+        let Beginning { nonce, .. } = self.post("begin", None, &Nothing {}).await?;
         let mut bytes = [0; 32];
         hex::decode_to_slice(&nonce, &mut bytes).context("the panel gave no random number")?;
         let opening = Opening {
@@ -281,23 +324,7 @@ impl Remote {
         session: Option<&str>,
         body: &impl Serialize,
     ) -> Result<T> {
-        let url = format!("{}{PATH}{path}", self.panel);
-        let mut request = self.client.post(url).body(serde_json::to_vec(body)?);
-        request = request.header(header::CONTENT_TYPE, "application/json");
-        if let Some(session) = session {
-            request = request.bearer_auth(session);
-        }
-        let mut answer = request.send().await?;
-        let status = answer.status();
-        if !status.is_success() {
-            bail!("it answered {status}");
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = answer.chunk().await? {
-            ensure!(bytes.len() + chunk.len() <= MAX_MESSAGE, "it sent too much");
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice(&bytes).context("its answer is malformed")
+        post(&self.client, &self.panel, path, session, body).await
     }
 }
 

@@ -222,6 +222,12 @@ def attempt(name, programs, place):
 
 
 def main():
+    if sys.argv[1:3] == ["fastermp", "--only-download"] and len(sys.argv) == 4:
+        # For other checks that need the real server.
+        place = Path(sys.argv[3])
+        place.mkdir()
+        print(*fastermp(place))
+        return
     if len(sys.argv) != 3 or sys.argv[1] not in NAMES:
         sys.exit(__doc__)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as place:

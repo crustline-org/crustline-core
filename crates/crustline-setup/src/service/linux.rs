@@ -246,19 +246,36 @@ pub fn remove_program(directory: &Path) -> Result<()> {
 
 /// Says what the owner still has to do so that players can connect.
 pub fn open_ports(tcp: &[u16], udp: Option<u16>) -> Result<Option<String>> {
+    let commands = firewall(tcp, udp).into_iter();
+    let commands: Vec<_> = commands
+        .map(|command| format!("sudo {}", command.join(" ")))
+        .collect();
+    Ok(Some(commands.join(" && ")).filter(|text| !text.is_empty()))
+}
+
+/// Opens the ports in the firewall of this machine. Returns whether it has one.
+pub fn open_ports_now(tcp: &[u16], udp: Option<u16>) -> Result<bool> {
+    let commands = firewall(tcp, udp);
+    for command in &commands {
+        let arguments: Vec<_> = command.iter().map(String::as_str).collect();
+        call(arguments[0], &arguments[1..])?;
+    }
+    Ok(!commands.is_empty())
+}
+
+fn firewall(tcp: &[u16], udp: Option<u16>) -> Vec<Vec<String>> {
     let ports = tcp.iter().map(|port| format!("{port}/tcp"));
-    let ports: Vec<_> = ports.chain(udp.map(|port| format!("{port}/udp"))).collect();
-    let commands = |each: &dyn Fn(&String) -> String| ports.iter().map(each).collect::<Vec<_>>();
+    let ports = ports.chain(udp.map(|port| format!("{port}/udp")));
+    let command = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
     if call("ufw", &["status"]).is_ok_and(|text| text.contains("Status: active")) {
-        let commands = commands(&|port| format!("sudo ufw allow {port}"));
-        return Ok(Some(commands.join(" && ")));
+        return ports
+            .map(|port| command(&["ufw", "allow", &port]))
+            .collect();
     }
     if call("firewall-cmd", &["--state"]).is_ok() {
-        let options = commands(&|port| format!("--add-port={port}"));
-        return Ok(Some(format!(
-            "sudo firewall-cmd --permanent {} && sudo firewall-cmd --reload",
-            options.join(" ")
-        )));
+        let mut open: Vec<_> = command(&["firewall-cmd", "--permanent"]);
+        open.extend(ports.map(|port| format!("--add-port={port}")));
+        return vec![open, command(&["firewall-cmd", "--reload"])];
     }
-    Ok(None)
+    Vec::new()
 }

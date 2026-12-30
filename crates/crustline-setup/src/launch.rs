@@ -8,6 +8,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use crustline_node::home::Home;
+use crustline_node::settings::Settings;
 
 /// Where the installation keeps this program.
 pub fn program_in(home: &Home) -> PathBuf {
@@ -23,8 +24,27 @@ fn program(home: &Home, fixed: Option<&Path>) -> Result<PathBuf> {
     Ok(active.context("no version of the node is installed")?.1)
 }
 
+/// Lets the running node get a link from the panel on another machine.
+pub fn remote_link(home: &Home, fixed: Option<&Path>) -> Result<String> {
+    let mut command = Command::new(program(home, fixed)?);
+    let output = command
+        .args(["panel", "--remote", "--home"])
+        .arg(home.path())
+        .output()?;
+    let error = String::from_utf8_lossy(&output.stderr);
+    ensure!(output.status.success(), "{}", error.trim());
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
 /// Lets the running node make a link to its panel, and shows it.
-pub fn show_panel_link(home: &Home, fixed: Option<&Path>) -> Result<()> {
+pub fn show_panel_link(home: &Home, fixed: Option<&Path>, is_local: bool) -> Result<()> {
+    let settings = Settings::load(&home.settings())?;
+    if settings.remote_panel.is_some() && !is_local {
+        let link = remote_link(home, fixed);
+        let link = link.context("there is no link to the panel now; try again in a minute")?;
+        println!("Open the panel, the link works once:\n  {link}");
+        return Ok(());
+    }
     let mut command = Command::new(program(home, fixed)?);
     let status = command
         .args(["panel", "--home"])

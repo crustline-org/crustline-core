@@ -89,7 +89,7 @@ pub struct Answers {
     pub phrase_to: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum VisibilityOption {
     Public,
     Private,
@@ -363,7 +363,7 @@ fn ask_name(address: &HostPort, encoding: &'static Encoding) -> Result<String> {
 
 /// The address of this machine for connections to the internet. Nothing is
 /// sent.
-fn own_address() -> Option<IpAddr> {
+pub fn own_address() -> Option<IpAddr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     // An address for documentation, which only selects the network interface.
     socket.connect("192.0.2.1:9").ok()?;

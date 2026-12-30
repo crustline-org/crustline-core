@@ -28,6 +28,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "time"] }
 toml = "1"
+toml_edit = "0.25"
 url = { version = "2", features = ["serde"] }
 
 [target.'cfg(windows)'.dependencies]

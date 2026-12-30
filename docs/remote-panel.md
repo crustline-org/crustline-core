@@ -32,7 +32,7 @@ Provisional. The node makes all connections, so no port has to be open for the p
 
 | Request | The node sends | The panel answers |
 |---|---|---|
-| `begin` | `{}` | `nonce`: 32 random bytes in hexadecimal |
+| `begin` | `{}` | `nonce`: 32 random bytes in hexadecimal. Perhaps `address`: from where the panel sees this machine, for the installer |
 | `open` | `nonce`, `network`, `records` (the inception and the delegation, in hexadecimal), `signature`, `version` | `session` |
 | `poll` | `answers` to earlier requests | `requests`, at the latest after 30 seconds, also if there are none |
 | `leave` | `answers` | `{}`. The node stops or starts again |

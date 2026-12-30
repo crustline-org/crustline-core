@@ -43,6 +43,26 @@ sh install.sh
 
 The installer shows the RepoID and asks you to compare it. It then downloads the newest signed version, asks about your server and [when to update it](#updates), shows the recovery phrase, and starts the node. If your game is SA-MP or open.mp, start the game server first: the installer takes the name and the number of players from it. At the end, it tells you which Hubs list your server.
 
+### Without questions
+
+For FasterMP, the installer can do all of it alone. Start the game server first.
+
+```sh
+curl -fsSL https://github.com/crustline-org/crustline-core/releases/latest/download/install.sh |
+    sh -s -- install --auto --remote-panel https://panel.example \
+    --repo-id e109ad2c1dea4df4142750d69423249c35cca875e29f6d9a7e8d9af9932107e4
+```
+
+It finds the running game server, takes the name, the port and the number of players from its `server.toml`, connects both, opens the port of the node in `ufw` or `firewalld`, and prints a link to a [panel on another machine](remote-panel.md). Whoever runs that panel can ban players on your server, so name only one you trust. The server is in no list until you decide so in the panel, and updates are installed by themselves at night.
+
+- Restart the game server once afterwards. The installer does not do it, because people may be playing.
+- The earlier `server.toml` stays beside the new one as `server.toml.before-crustline`.
+- The recovery phrase is in a file that the installer names. Write it down and delete the file. Removing the node does not delete it.
+- If there are several game servers, or none is running, add `--server DIRECTORY`. If the machine is behind a router and the panel cannot tell its address, add `--address HOST:PORT`.
+- Running it again changes nothing that is already in order.
+
+`sudo crustline-setup panel` prints a new link. With `--local`, it is the panel on the machine itself.
+
 ## Windows
 
 Download [`crustline-setup-windows-x86_64.exe`](https://github.com/crustline-org/crustline-core/releases/latest/download/crustline-setup-windows-x86_64.exe), run it and allow it to make changes. Windows warns about an unknown publisher, because the file has no signature of Windows yet. It asks the same questions, creates the service *Crustline node*, and opens the port in the Windows firewall.
