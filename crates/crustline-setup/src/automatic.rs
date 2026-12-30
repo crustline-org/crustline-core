@@ -5,7 +5,7 @@
 //! links in their place. So they are read and written as that account, never as
 //! the administrator.
 
-use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -431,8 +431,24 @@ impl GameServer {
                 on_same_port = Some(home);
             }
         }
-        let home = on_same_port.or_else(|| free.into_iter().next());
-        home.context("there are too many nodes on this machine")
+        if let Some(home) = on_same_port {
+            return Ok(home);
+        }
+        // A second node would take the game server away from the first one, and
+        // with it the identity that players and the Hubs know.
+        if let Some(node) = node
+            && is_answered(node)
+        {
+            bail!(
+                "{} already uses the node at {node}, which is not in {}. Nothing was changed. \
+                 Name the directory of that node in CRUSTLINE_ROOT, or remove crustline_node \
+                 from {SETTINGS} to give the server a new identity",
+                self.directory.display(),
+                first.path().display()
+            );
+        }
+        let home = free.into_iter().find(is_free);
+        home.context("there is no free directory for the node on this machine")
     }
 
     /// By themselves at night. The game goes on during an update.
@@ -512,9 +528,9 @@ impl GameServer {
         let node = settings.local_api.listen.to_string();
         if self.change_settings(token.as_deref(), &node, settings.max_players)? {
             let file = self.directory.join(SETTINGS);
-            if file.exists() && !self.directory.join(BACKUP).exists() {
+            if file.exists() {
                 let present = self.owner.read(&file)?;
-                self.owner.write(&self.directory.join(BACKUP), &present)?;
+                self.owner.write(&self.backup(), &present)?;
             }
             self.owner
                 .write(&file, self.settings.to_string().as_bytes())?;
@@ -525,6 +541,14 @@ impl GameServer {
         settings.save(&home.settings())?;
         done("Set up the sign-in and the bans");
         Ok(())
+    }
+
+    /// A name that no earlier copy of the settings has.
+    fn backup(&self) -> PathBuf {
+        let others = (2..).map(|number| format!("{BACKUP}-{number}"));
+        let mut names = std::iter::once(BACKUP.to_owned()).chain(others);
+        let free = names.find(|name| !self.directory.join(name).exists());
+        self.directory.join(free.expect("there are enough numbers"))
     }
 
     fn convar(&self, name: &str) -> Option<&Item> {
@@ -585,6 +609,28 @@ impl GameServer {
                 phrase.display()
             );
         }
+    }
+}
+
+/// Whether a program listens at this address of a node.
+fn is_answered(node: &str) -> bool {
+    let address = node.strip_prefix("http://").unwrap_or(node);
+    let address = address.trim_end_matches('/').parse::<SocketAddr>();
+    address.is_ok_and(|it| TcpStream::connect_timeout(&it, Duration::from_secs(2)).is_ok())
+}
+
+/// Whether a node can go here: nothing is there, or only what an earlier
+/// installation has left. Something else may have the same name.
+fn is_free(home: &Home) -> bool {
+    if home.trusted_root().exists() {
+        return true;
+    }
+    match std::fs::read_dir(home.path()) {
+        Ok(mut entries) => entries.all(|entry| {
+            let name = entry.map(|entry| entry.file_name());
+            name.is_ok_and(|name| name.to_string_lossy().starts_with("recovery-phrase"))
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
@@ -889,5 +935,49 @@ greeting = \"hi\"
         fs::write(&file, text.replace("31000", "31001")).unwrap();
         let again = GameServer::open(one.path().into(), String::new()).unwrap();
         assert_eq!(again.home(&first).unwrap().path(), first.path());
+    }
+
+    #[test]
+    fn a_directory_of_something_else_is_left_alone() {
+        let machine = tempfile::tempdir().unwrap();
+        let first = Home::new(machine.path().join("crustline"));
+        let second = machine.path().join("crustline-2");
+        let (_directory, game) = server(TEXT);
+        fs::create_dir(first.path()).unwrap();
+        assert_eq!(game.home(&first).unwrap().path(), first.path());
+        fs::write(first.path().join("recovery-phrase.txt"), "").unwrap();
+        assert_eq!(game.home(&first).unwrap().path(), first.path());
+        fs::write(first.path().join("crustline-hub"), "").unwrap();
+        assert_eq!(game.home(&first).unwrap().path(), second);
+        // An installation that broke off goes on where it was.
+        fs::create_dir_all(first.trusted_root().parent().unwrap()).unwrap();
+        fs::write(first.trusted_root(), "").unwrap();
+        assert_eq!(game.home(&first).unwrap().path(), first.path());
+    }
+
+    #[test]
+    fn a_node_elsewhere_keeps_its_game_server() {
+        let machine = tempfile::tempdir().unwrap();
+        let first = Home::new(machine.path().join("crustline"));
+        let node = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = node.local_addr().unwrap();
+        let text = format!("[convars]\ncrustline_node = \"http://{address}\"\n");
+        let (_directory, game) = server(&text);
+        let error = game.home(&first).unwrap_err().to_string();
+        assert!(error.contains("CRUSTLINE_ROOT"), "{error}");
+        // Once it is gone, nothing speaks against a new one.
+        drop(node);
+        assert_eq!(game.home(&first).unwrap().path(), first.path());
+    }
+
+    #[test]
+    fn every_change_keeps_the_settings_before_it() {
+        let (directory, mut server) = server(TEXT);
+        let (_home, home, mut settings) = home();
+        fs::write(directory.path().join(BACKUP), "older").unwrap();
+        server.connect(&home, &mut settings).unwrap();
+        let read = |name: &str| fs::read_to_string(directory.path().join(name)).unwrap();
+        assert_eq!(read(BACKUP), "older");
+        assert_eq!(read("server.toml.before-crustline-2"), TEXT);
     }
 }
