@@ -91,9 +91,19 @@ crustline-hub pictures --database hub.db allow <SHA-256 of the picture or Server
 
 `block` hides one picture, or all pictures of a server, at once. The file is deleted within a minute and not taken again. The server stays in the list. Other Hubs are not told, because each operator decides alone.
 
+## The list of approved servers
+
+The owner of a launcher [signs a list](../../release/README.md#approved-servers) of the servers and pictures that players may see. A Hub carries it if its operator names the public key of the owner:
+
+```sh
+crustline-hub --approved-key <P-256 key as SEC1, 66 hexadecimal digits>
+```
+
+The option can be repeated. Anybody may bring a list, but only one that such a key has signed and that is newer than the present one is kept. Hubs with the option also get it from their neighbours. The pictures that it names stay whether a server names them or not, unless the operator has blocked them. A list has at most 256 KiB.
+
 ## Interface
 
-All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of pictures and signed updates.
+All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of pictures, signed updates and the approved list.
 
 | Request | Purpose |
 |---|---|
@@ -108,6 +118,8 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `POST /crustline/v1/pictures/wanted` | Which of up to 64 pictures, given by their hashes, the Hub lacks and would keep |
 | `POST /crustline/v1/pictures` | Give the Hub a picture, as a byte string |
 | `GET /crustline/v1/pictures/{hash}` | A picture, as the file itself |
+| `GET /crustline/v1/approved` | [The list of approved servers](#the-list-of-approved-servers), as the file itself |
+| `POST /crustline/v1/approved` | Give the Hub a newer list, as a byte string |
 | `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |
 | `GET /crustline/v1/sync/log?since=&games=` | Changes after a position |
 | `GET /crustline/v1/sync/heads?after=&games=` | Headers of everything |

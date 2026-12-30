@@ -598,6 +598,7 @@ dependencies = [
  "base64",
  "clap",
  "crust-mirror",
+ "crustline-approved",
  "crustline-client",
  "crustline-core",
  "crustline-hub",

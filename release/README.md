@@ -198,7 +198,7 @@ A server can change its texts and pictures at any time. To show only pictures th
 
 Without `open`, a server or a game that is not named is not shown, and a server without `cards` shows whatever it says.
 
-The list has only the SHA-256 of a picture. Launchers look for the file, which has the hash as its name, first in the folders of `--pictures https://…/`, then on the Hubs, then in `pictures/` beside the list. The [desk](../crates/crustline-desk/README.md) does all this.
+The list has only the SHA-256 of a picture. Launchers look for the file, which has the hash as its name, first in the folders of `--pictures https://…/`, then on the Hubs, then in `pictures/` beside the list. A Hub can [carry the list](../crates/crustline-hub/README.md#the-list-of-approved-servers), too, up to 256 KiB. The [desk](../crates/crustline-desk/README.md) does all this.
 
 ## Release descriptions
 

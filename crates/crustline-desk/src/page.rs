@@ -27,7 +27,7 @@ use crate::book::{Action, Book, Decision, List, Note, Status};
 use crate::content::{Content, Edit, Key};
 use crate::daily;
 use crate::look::{Look, Seen};
-use crate::publish::{Published, Publisher};
+use crate::publish::{PlaceState, Published, Publisher};
 use crate::release::{self, Releases};
 
 /// Two pictures in Base64.
@@ -81,7 +81,14 @@ impl Desk {
     }
 
     pub async fn refresh(&self) {
-        let result = self.look.servers().await;
+        let update = async {
+            if let Some(publisher) = &self.publisher
+                && let Err(error) = publisher.update().await
+            {
+                eprintln!("{error:#}");
+            }
+        };
+        let (result, ()) = tokio::join!(self.look.servers(), update);
         let mut seen = self.seen.lock().await;
         match result {
             Ok(servers) => {
@@ -287,6 +294,8 @@ struct Overview {
     /// What the decisions amount to.
     list: List,
     published: Option<Published>,
+    /// Where players look for it.
+    places: Vec<PlaceState>,
     can_publish: bool,
     can_release: bool,
     journal: Vec<Note>,
@@ -331,7 +340,10 @@ async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failu
     let seen = desk.seen.lock().await;
     let book = desk.book.lock().await;
     let publisher = desk.publisher.as_ref();
-    let published = publisher.map(Publisher::published).transpose()?.flatten();
+    let (published, places) = match publisher {
+        Some(publisher) => (publisher.published().await?, publisher.places().await),
+        None => (None, Vec::new()),
+    };
     let list = book.list(published.as_ref().map(|published| &published.list));
     let find = |key: &Key| seen.servers.iter().find(|seen| seen.key == *key);
     // Those with a decision first, in the order of the launcher.
@@ -350,6 +362,7 @@ async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failu
         problem: seen.problem.clone(),
         list,
         published,
+        places,
         can_publish: publisher.is_some(),
         can_release: desk.releases.is_some(),
         journal: book.journal(NOTES)?,
@@ -543,7 +556,7 @@ async fn publish(
                 return Err(Failure::Refused("outdated"));
             }
             for hash in wanted.list.pictures() {
-                // Those of a server without a decision here are in the clone.
+                // Those of a server without a decision here are with the published list.
                 let picture = book.picture(hash).or_else(|| publisher.picture(hash));
                 let picture = picture.ok_or(Failure::Refused("lost-picture"))?;
                 pictures.insert(hash.clone(), picture);

@@ -303,7 +303,7 @@ function changeList(change) {
 async function publish() {
   const body = [
     changeList(changes()),
-    h('p', { class: 'muted' }, t('Windows asks for the PIN of the key. After that the list goes to GitHub, and players get it within a few minutes.')),
+    h('p', { class: 'muted' }, t('Windows asks for the PIN of the key. After that the list goes to Bunny and to the Hubs, and players get it within a few minutes. Any one of these places is enough for them.')),
   ].filter(Boolean);
   const { list, published } = state;
   if (await confirm(t('Publish the list?'), body, t('Sign and publish'))) {
@@ -571,7 +571,8 @@ function draw() {
   byId('notices').replaceChildren(
     ...[
       state.problem && h('p', { class: 'notice-line problem' }, t('The Hubs did not answer: {0}', state.problem)),
-      !state.can_publish && h('p', { class: 'notice-line' }, t('Without --launcher the desk only collects decisions and publishes nothing.')),
+      ...state.places.filter((place) => place.problem).map((place) => h('p', { class: 'notice-line' }, t('{0} does not have the latest published list: {1}. The desk tries again when you ask the Hubs.', place.name, place.problem))),
+      !state.can_publish && h('p', { class: 'notice-line' }, t('Without --approved-key the desk only collects decisions and publishes nothing.')),
     ].filter(Boolean),
   );
   const change = changes();

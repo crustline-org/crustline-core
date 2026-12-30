@@ -9,17 +9,23 @@
 
 Players see a new server at once, with its own texts, but without pictures and below the servers that you have checked. They see a picture of a server, its project or its join screen only after you have approved it. If a server changes a picture, the approved one stays until you decide. *Edit* puts texts and pictures of your own in place of those of a server or its project. They stay when the server changes its own.
 
-*Sign and publish* gives the list to [`crust-release approve`](../../release/README.md), which signs it, and pushes it to the repository of the launcher, with the pictures in `brand/pictures`. Pictures that the list no longer names are removed there, but stay in the history of Git. If any step fails, the clone is as it was before.
+*Sign and publish* gives the list to [`crust-release approve`](../../release/README.md), which signs it. Then it goes to all places in which players look: a storage zone of Bunny, from which a CDN takes it, and the Hubs. Any one of them is enough for players, because the signature and the version are what counts. Without a signature, nothing changes. The page names each place that did not get the list, and the desk tries again whenever it asks the Hubs. Pictures that the list no longer names are removed from all places, and there is no public history.
 
 ```powershell
-git clone https://github.com/crustline-org/opentrack-launcher C:\opentrack-desk\launcher
-crustline-desk --data C:\opentrack-desk\data --launcher C:\opentrack-desk\launcher `
-  --network 6372757374706f63 --hub 'https://192.0.2.1:8443#<HubID>'
+crustline-desk --data C:\opentrack-desk\data --network 6372757374706f63 `
+  --hub 'https://192.0.2.1:8443#<HubID>' --approved-key <public key> `
+  --storage https://storage.bunnycdn.com/<zone>/ --storage-password C:\opentrack-desk\data\bunny-password.txt `
+  --pictures https://<zone of the CDN>.b-cdn.net/pictures/
 ```
 
-Use a clone that is only for the desk. `--pictures https://…/` names a CDN that takes the pictures from the repository, and launchers ask there first. Without it, or if it fails, they ask the Hubs and then GitHub. Without `--launcher`, the desk collects decisions and publishes nothing. `--signer` names `crust-release` if it is not in the `PATH`. `--help` lists all options.
+- `--approved-key` is a key whose signatures launchers accept. Without it, the desk collects decisions and publishes nothing. The Hubs need [the same option](../crustline-hub/README.md#the-list-of-approved-servers).
+- `--storage-password` names a file with the password of the zone. It opens only this zone, and even with it nobody can change the list, only take it away.
+- `--first` is a signed list to begin with, if there is no newer one anywhere.
+- `--signer` names `crust-release` if it is not in the `PATH`. `--help` lists all options.
 
-The workflow [`desk.yml`](../../.github/workflows/desk.yml) builds an archive for Windows with this program and [`start.cmd`](../../packaging/desk/start.cmd), which has all these options for the first public network. It also starts the desk from there on Windows.
+The CDN must not keep `approved.json` for long, so give that file a cache time of about a minute.
+
+The workflow [`desk.yml`](../../.github/workflows/desk.yml) builds an archive for Windows with this program and [`start.cmd`](../../packaging/desk/start.cmd), which has all these options for the first public network, and with the first list. It also starts the desk from there on Windows.
 
 ## Releases of the node
 
@@ -48,4 +54,4 @@ The first repository, a change of keys, a renewal of the yearly signatures, prio
 - **Hubs still store pictures of servers that are not approved.** Block them on each Hub with [`crustline-hub pictures`](../crustline-hub/README.md#pictures).
 - **A server is removed for all its games.**
 
-`decisions.json` and `journal.jsonl` in the directory of `--data` are worth a backup. They have no secrets.
+`decisions.json` and `journal.jsonl` in the directory of `--data` are worth a backup. They have no secrets, but the file with the password of the storage does.
