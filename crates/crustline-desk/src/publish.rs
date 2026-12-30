@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::book::Listed;
+use crate::book::List;
 
 /// In the repository of the launcher.
 const FILE: &str = "brand/approved.json";
@@ -44,7 +44,8 @@ type Before = Vec<(PathBuf, Option<Vec<u8>>)>;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Published {
     pub version: u64,
-    pub servers: Vec<Listed>,
+    #[serde(flatten)]
+    pub list: List,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +76,11 @@ impl Publisher {
             .with_context(|| format!("{} is not a signed list", path.display()))
     }
 
+    /// One that players have already. `hash` has 64 hexadecimal digits.
+    pub fn picture(&self, hash: &str) -> Option<Vec<u8>> {
+        fs::read(self.clone.join(PICTURES).join(hash)).ok()
+    }
+
     /// Brings the clone up to date.
     pub async fn update(&self) -> Result<()> {
         let branch = self.git(["symbolic-ref", "--short", "HEAD"]).await?;
@@ -93,7 +99,7 @@ impl Publisher {
     /// anything fails, the clone is as it was before.
     pub async fn publish(
         &self,
-        list: &[Listed],
+        list: &List,
         pictures: &BTreeMap<String, Vec<u8>>,
         seen: &Option<Published>,
     ) -> Result<()> {
@@ -144,7 +150,7 @@ impl Publisher {
 
     async fn sign_and_push(
         &self,
-        list: &[Listed],
+        list: &List,
         pictures: &BTreeMap<String, Vec<u8>>,
         before: &Before,
     ) -> Result<()> {
@@ -162,7 +168,7 @@ impl Publisher {
         signer.env("PYTHONIOENCODING", "utf-8");
         run(signer).await?;
         let result = self.published()?.context("nothing was signed")?;
-        ensure!(result.servers == list, "another list was signed");
+        ensure!(result.list == *list, "another list was signed");
         fs::create_dir_all(self.clone.join(PICTURES)).context("cannot write the pictures")?;
         for (file, _) in &before[1..] {
             let name = file.file_name().unwrap_or_default().to_string_lossy();

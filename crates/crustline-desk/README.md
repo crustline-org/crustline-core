@@ -1,13 +1,13 @@
 # Crustline desk
 
-`crustline-desk` helps the owner of a launcher decide which servers it shows. It runs on the owner's own computer and opens a page in the browser. The page is served only within this machine.
+`crustline-desk` helps the owner of a launcher decide which pictures and servers it shows. It runs on the owner's own computer and opens a page in the browser. The page is served only within this machine.
 
-- **To check** has new servers, and approved ones that say something else now, with both versions side by side: name, summary, mode, languages, pictures, join screen and project.
-- **In the list** has the approved servers in the order in which players see them. *Edit* puts a summary and a picture of your own in place of those of a server. They stay when the server changes its own.
-- **Refused** has the rejected and the blocked servers. A rejected server comes back for a new decision when it changes. A blocked one does not.
+- **To check** has the servers with pictures that nobody has looked at, each picture beside what players see now, and all that the server says.
+- **All servers** has the checked servers in the order in which players see them, and then the new ones.
+- **Removed servers** never appear, whatever they say later. You can bring them back.
 - **Journal** has all decisions.
 
-Players see what you have approved, with your edits, and not what a server says later. If it changes, either approve the new version or keep the approved one. Only players and addresses always come from the server.
+Players see a new server at once, with its own texts, but without pictures and below the servers that you have checked. They see a picture of a server, its project or its join screen only after you have approved it. If a server changes a picture, the approved one stays until you decide. *Edit* puts texts and pictures of your own in place of those of a server or its project. They stay when the server changes its own.
 
 *Sign and publish* gives the list to [`crust-release approve`](../../release/README.md), which signs it, and pushes it to the repository of the launcher, with the pictures in `brand/pictures`. Pictures that the list no longer names are removed there, but stay in the history of Git. If any step fails, the clone is as it was before.
 
@@ -35,16 +35,17 @@ The first repository, a change of keys, a renewal of the yearly signatures, prio
 
 ## What it protects from
 
-- **A change after the approval.** An approval counts for exactly what was on the page. If a server changes, it needs a new one. The approved pictures are kept here, because Hubs forget them.
+- **A change after the approval.** An approval counts for exactly the pictures that were on the page. If a server changes one, it needs a new one. The approved pictures are kept here, because Hubs forget them.
 - **A stolen browser session or a website.** The link works once, and requests from other pages are refused. The desk never sees a key: the TPM signs, and Windows asks for the PIN.
 - **A changed draft.** Anyone who can write to the repository can replace a file in a draft release. The log of the build cannot be changed, and the desk signs only what is in it. It does not protect from someone who can change the source or the workflow before the build.
-- **Confusing names.** Invisible characters are made visible, and there is a warning if an approved server has the same name.
+- **Confusing names.** Invisible characters are made visible, and a new server with the name of a checked one is not shown until you let it in. Similar letters from another alphabet can still deceive, so look at new servers from time to time.
 
 ## What it does not do yet
 
-- **Older launchers do not know the cards.** Those from before December 29, 2026, version 0.1.0 among them, show whatever the server says.
-- **Only the summary and the picture of a server can be edited.** Its name, its join screen and the tile of its project can only be approved or refused.
+- **It does not check texts.** Players see the texts of a new server before you do. Remove the server or edit it if they are bad.
+- **A removed server can come back with a new identity.** It is then a new server.
+- **Older launchers show only the checked servers, with whatever they say.** Those are the ones from before December 31, 2026, version 0.1.0 among them.
 - **Hubs still store pictures of servers that are not approved.** Block them on each Hub with [`crustline-hub pictures`](../crustline-hub/README.md#pictures).
-- **Older launchers do not read for which game a server is approved.** So a server that is blocked for one game is left out completely.
+- **A server is removed for all its games.**
 
 `decisions.json` and `journal.jsonl` in the directory of `--data` are worth a backup. They have no secrets.

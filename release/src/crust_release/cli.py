@@ -160,9 +160,9 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _approve(args: argparse.Namespace) -> None:
-    servers = approve.read_servers(args.servers)
-    text, known = approve.next_list(servers, args.pictures, args.network, args.out, _now())
-    print(approve.describe(servers, known))
+    content = approve.read_content(args.servers)
+    text, known = approve.next_list(content, args.pictures, args.network, args.out, _now())
+    print(approve.describe(content, known))
     if not args.yes and not _confirmed("Sign this list? [y/N] "):
         raise ReleaseError("not signed")
     signed = approve.sign(text, load_signer(args.key))
@@ -343,7 +343,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "servers",
         type=Path,
-        help="text file with a ServerID and a name in each line, or a JSON file with cards",
+        help="text file with a ServerID and a name in each line, or a JSON file, which can also "
+        "have cards and refused servers",
     )
     sub.add_argument("--network", required=True, help="16 hexadecimal digits")
     sub.add_argument(

@@ -3,8 +3,9 @@
 The owner writes one server in each line, the first one on top: its ServerID, then a
 name for the people who read the file. Empty lines and those with `#` do not count.
 
-Or it is a JSON file, as the desk writes it. Then each server can have cards: what players
-see of it in each game, in place of what the server says itself.
+Or it is a JSON file, as the desk writes it. Then each server can have cards with the pictures
+that players may see of it in each game, and with texts in place of its own. An open list also
+lets new servers in, without pictures and below the others, unless they are refused.
 """
 
 import json
@@ -28,6 +29,8 @@ _NETWORK = re.compile(r"[0-9a-f]{16}")
 _MAX_FILE = 1024 * 1024
 
 Server = dict[str, Any]
+# What is signed, but for the network, the version and the folders with the pictures.
+Content = dict[str, Any]
 Check = Callable[[Any], bool]
 
 
@@ -61,41 +64,58 @@ def _fields(required: dict[str, Check], optional: dict[str, Check]) -> Check:
     return check
 
 
-_ABOUT = {"mode": _maybe(_text), "summary": _maybe(_text), "picture": _maybe(_hash)}
-_SCREEN = _fields({}, {"title": _maybe(_text), "texts": _list(_text), "picture": _maybe(_hash)})
-_PROJECT = _fields({"id": _hash, "name": _text}, _ABOUT)
+_TEXTS = {"name": _maybe(_text), "mode": _maybe(_text), "summary": _maybe(_text)}
+_PICTURE = {"picture": _maybe(_hash)}
 _CARD = _fields(
-    {"game": _text, "name": _text},
-    _ABOUT | {"languages": _list(_text), "screen": _maybe(_SCREEN), "project": _maybe(_PROJECT)},
+    {"game": _text},
+    _TEXTS
+    | _PICTURE
+    | {
+        "screen": _maybe(_fields({}, _PICTURE)),
+        "project": _maybe(_fields({"id": _hash}, _TEXTS | _PICTURE)),
+        # Which pictures are not those of the server, for the page of its owner.
+        "edited": _list(_text),
+    },
+)
+_CONTENT = _fields(
+    {"servers": lambda value: isinstance(value, list)},
+    {
+        "open": lambda value: isinstance(value, bool),
+        "refused": _list(_hash),
+        # Pictures that will not be shown, for the page of their owner.
+        "rejected": _list(_hash),
+    },
 )
 
 
-def read_servers(path: Path) -> list[Server]:
-    return _read_cards(path) if path.suffix == ".json" else _read_lines(path)
+def read_content(path: Path) -> Content:
+    return _read_json(path) if path.suffix == ".json" else {"servers": _read_lines(path)}
 
 
-def _read_cards(path: Path) -> list[Server]:
-    """A launcher hides a server if it cannot read its card, so mistakes must not get there."""
+def _read_json(path: Path) -> Content:
+    """A launcher skips a card that it cannot read, so mistakes must not get there."""
     try:
-        servers = json.loads(path.read_bytes())
+        content = json.loads(path.read_bytes())
     except (OSError, ValueError) as error:
         raise ReleaseError(f"cannot read {path}: {error}") from error
-    if not isinstance(servers, list):
-        raise ReleaseError(f"{path} has no list of servers")
-    known = set()
-    for number, server in enumerate(servers, 1):
+    if isinstance(content, list):
+        content = {"servers": content}
+    if not _CONTENT(content):
+        raise ReleaseError(f"{path}: a field is missing, unknown or malformed")
+    known = set(content.get("refused", []))
+    for number, server in enumerate(content["servers"], 1):
         where = f"{path}, server {number}"
         if not _fields({"id": _hash, "name": _text}, {"cards": _list(_CARD)})(server):
             raise ReleaseError(f"{where}: a field is missing, unknown or malformed")
         if not server["name"].strip() or not server["name"].isprintable():
             raise ReleaseError(f"{where}: the name cannot be shown")
         if server["id"] in known:
-            raise ReleaseError(f"{where}: this server is in the list already")
+            raise ReleaseError(f"{where}: this server is in the list already, or refused")
         known.add(server["id"])
         games = [card["game"] for card in server.get("cards", [])]
         if len(games) != len(set(games)):
             raise ReleaseError(f"{where}: a game has two cards")
-    return servers
+    return content
 
 
 def _read_lines(path: Path) -> list[Server]:
@@ -120,9 +140,9 @@ def _read_lines(path: Path) -> list[Server]:
 
 
 def next_list(
-    servers: list[Server], pictures: list[str], network: str, previous: Path, now: datetime
-) -> tuple[str, list[Server]]:
-    """The text to sign, and the servers of the list before.
+    wanted: Content, pictures: list[str], network: str, previous: Path, now: datetime
+) -> tuple[str, Content]:
+    """The text to sign, and the list before.
 
     Launchers take only a higher version. It is the time, so that it still rises when
     the list before is lost.
@@ -132,22 +152,24 @@ def next_list(
     for folder in pictures:
         if not folder.startswith("https://") or not folder.endswith("/"):
             raise ReleaseError(f"{folder}: a folder with pictures is https://…/")
-    version, known = int(now.timestamp()), []
+    version = int(now.timestamp())
+    known: Content = {"servers": []}
     if previous.exists():
         try:
             before = json.loads(json.loads(previous.read_bytes())["signed"])
             version = max(version, before["version"] + 1)
-            known = before["servers"]
+            known = {"servers": before["servers"], "refused": before.get("refused", [])}
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise ReleaseError(f"{previous} is not a signed list: {error}") from error
     content: dict[str, Any] = {"network": network, "version": version}
     if pictures:
         content["pictures"] = pictures
-    content["servers"] = servers
+    content |= wanted
     return json.dumps(content, ensure_ascii=False, separators=(",", ":")), known
 
 
-def describe(servers: list[Server], known: list[Server]) -> str:
+def describe(content: Content, previous: Content) -> str:
+    servers, known = content["servers"], previous["servers"]
     before = {server["id"]: server for server in known}
 
     def news(server: Server) -> str:
@@ -162,7 +184,13 @@ def describe(servers: list[Server], known: list[Server]) -> str:
         for place, server in enumerate(servers, 1)
     ]
     gone = [f"  -  {s['name']}  {s['id'][:16]}  (removed)" for s in known if s["id"] not in now]
-    return "\n".join([*lines, *gone]) or "No servers: launchers will show an empty list."
+    refused, old = set(content.get("refused", [])), set(previous.get("refused", []))
+    lines += gone
+    lines += [f"  !  {server[:16]}  (refused now)" for server in sorted(refused - old)]
+    lines += [f"  !  {server[:16]}  (no longer refused)" for server in sorted(old - refused)]
+    if content.get("open"):
+        lines.append("Launchers also show new servers, below these and without pictures.")
+    return "\n".join(lines) or "No servers: launchers will show an empty list."
 
 
 def sign(text: str, signer: Signer) -> bytes:

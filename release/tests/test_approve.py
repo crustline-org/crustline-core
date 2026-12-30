@@ -66,11 +66,11 @@ def test_refuses_a_key_that_launchers_do_not_know(team, approve):
 CARD = {
     "game": "org.example.game",
     "name": "Зелёный остров",
-    "summary": None,
-    "languages": ["ru"],
+    "summary": "",
     "picture": "c" * 64,
-    "screen": {"title": "Hello", "texts": ["One"], "picture": None},
-    "project": {"id": B, "name": "Islands"},
+    "screen": {"picture": None},
+    "project": {"id": B, "name": "Islands", "picture": "d" * 64},
+    "edited": ["picture"],
 }
 
 
@@ -98,11 +98,11 @@ def test_signs_what_players_see(team, approve_cards):
 @pytest.mark.parametrize(
     "card",
     [
-        {"game": "g"},
+        {"name": "without a game"},
         CARD | {"picture": "abc"},
         CARD | {"summary": "x" * 257},
         CARD | {"unknown": 1},
-        CARD | {"screen": {"texts": "no list"}},
+        CARD | {"screen": {"texts": ["not for us"]}},
         CARD | {"project": {"name": "without an ID"}},
     ],
 )
@@ -116,3 +116,14 @@ def test_refuses_two_cards_for_a_game_and_a_server_that_is_there_twice(team, app
     assert "two cards" in team.fails(*approve_cards([server]))
     server = {"id": A, "name": "One"}
     assert "already" in team.fails(*approve_cards([server, server]))
+
+
+def test_an_open_list_says_who_is_refused(team, approve_cards):
+    servers = [{"id": A, "name": "One", "cards": [CARD]}]
+    content = {"open": True, "refused": [B], "rejected": ["e" * 64], "servers": servers}
+    out = team.ok(*approve_cards(content))
+    assert "(refused now)" in out and "new servers" in out
+    assert content.items() <= signed(team).items()
+    assert "no longer refused" in team.ok(*approve_cards(content | {"refused": []}))
+    assert "refused" in team.fails(*approve_cards(content | {"refused": [A]}))
+    assert "malformed" in team.fails(*approve_cards(content | {"open": "yes"}))

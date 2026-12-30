@@ -185,6 +185,10 @@ async fn only_what_was_looked_at_is_approved() {
     let old = view["rows"][0].clone();
     assert_eq!(old["status"], "new");
     assert_eq!(old["key"]["id"], hex::encode(id.0));
+    // Players see it already, but not its picture.
+    assert_eq!(old["shown"]["name"], "Quiet Shore");
+    assert_eq!(old["shown"]["picture"], Value::Null);
+    assert_eq!(view["list"]["open"], true);
 
     // It changes while the owner still looks at the old page.
     announce(&hub, 1, "Rude Name", &picture(2)).await;
@@ -194,7 +198,7 @@ async fn only_what_was_looked_at_is_approved() {
     let row = page.get().await["rows"][0].clone();
     let view = page.decide(&row, "approve").await.unwrap();
     assert_eq!(view["rows"][0]["status"], "approved");
-    assert_eq!(view["list"][0]["name"], "Rude Name");
+    assert_eq!(view["list"]["servers"][0]["name"], "Rude Name");
 
     announce(&hub, 1, "Rude Name", &picture(3)).await;
     let view = page.get().await;
@@ -216,7 +220,23 @@ async fn only_what_was_looked_at_is_approved() {
     assert_eq!(kept.bytes().await.unwrap(), picture(2).bytes());
 
     let view = page.decide(&view["rows"][0], "reject").await.unwrap();
-    assert_eq!(view["list"], json!([]));
+    assert_eq!(view["list"]["servers"], json!([]));
+    assert_eq!(view["rows"][0]["shown"]["picture"], Value::Null);
+
+    // Another server cannot take the name of one in the list.
+    page.decide(&view["rows"][0], "approve").await.unwrap();
+    let twin = announce(&hub, 2, "rude NAME", &picture(4)).await;
+    let view = page.get().await;
+    let twin = hex::encode(twin.0);
+    let rows = view["rows"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["key"]["id"] == twin.as_str());
+    let row = row.unwrap();
+    assert_eq!(
+        (&row["is_held"], &row["shown"]),
+        (&json!(true), &Value::Null)
+    );
+    let view = page.decide(row, "block").await.unwrap();
+    assert_eq!(view["list"]["refused"], json!([twin]));
 }
 
 #[tokio::test]
@@ -243,10 +263,10 @@ fn signer(directory: &Path) -> PathBuf {
 import json, pathlib, sys
 if pathlib.Path(__file__).with_name("refuse").exists():
     sys.exit("error: the PIN is wrong")
-servers = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+content = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
 out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
 version = json.loads(json.loads(out.read_text())["signed"])["version"] + 1 if out.exists() else 1
-out.write_text(json.dumps({"signed": json.dumps({"network": "", "version": version, "pictures": [sys.argv[sys.argv.index("--pictures") + 1]], "servers": servers}), "signature": ""}))
+out.write_text(json.dumps({"signed": json.dumps({"network": "", "version": version, "pictures": [sys.argv[sys.argv.index("--pictures") + 1]], **content}), "signature": ""}))
 "#;
     std::fs::write(directory.join("signer.py"), script).unwrap();
     if cfg!(windows) {
@@ -312,13 +332,10 @@ async fn a_list_is_published_completely_or_not_at_all() {
     };
     hand_signed(&[&away, &hex::encode(two.0)]);
     let view = page.get().await;
-    assert_eq!(view["undecided"].as_array().unwrap().len(), 2);
-    let publication = json!({ "list": view["list"], "published": view["published"] });
-    let refusal = page.post("publish", publication).await.unwrap_err();
-    assert_eq!(refusal, "undecided");
-    hand_signed(&[&hex::encode(two.0)]);
+    assert_eq!(view["list"]["servers"][0]["name"], "Old");
+    assert_eq!(view["list"]["servers"].as_array().unwrap().len(), 2);
 
-    for row in page.get().await["rows"].as_array().unwrap() {
+    for row in view["rows"].as_array().unwrap() {
         page.decide(row, "approve").await.unwrap();
     }
     // The owner puts a picture of their own in place of that of the first server.
@@ -331,13 +348,12 @@ async fn a_list_is_published_completely_or_not_at_all() {
     };
     let own = picture(9);
     let refusal = page.post("edits", edit("Two\nlines", own.bytes())).await;
-    assert_eq!(refusal.unwrap_err(), "bad-summary");
+    assert_eq!(refusal.unwrap_err(), "bad-text");
     let refusal = page.post("edits", edit("Ours", b"<svg>")).await;
     assert_eq!(refusal.unwrap_err(), "bad-picture");
     let view = page.post("edits", edit("Ours", own.bytes())).await.unwrap();
     assert_eq!(view["rows"][0]["status"], "approved");
     let view = page.get().await;
-    assert_eq!(view["undecided"], json!([]));
     let publication = json!({ "list": view["list"], "published": view["published"] });
 
     // Without a signature, nothing changes anywhere.
@@ -361,8 +377,11 @@ async fn a_list_is_published_completely_or_not_at_all() {
     assert_eq!(git(&clone, &["status", "--porcelain"]), "");
 
     let view = page.post("publish", publication.clone()).await.unwrap();
-    assert_eq!(view["published"]["servers"], view["list"]);
-    assert_eq!(view["list"].as_array().unwrap().len(), 2);
+    for part in ["open", "refused", "rejected", "servers"] {
+        assert_eq!(view["published"][part], view["list"][part]);
+    }
+    let servers = view["list"]["servers"].as_array().unwrap();
+    assert_eq!((servers.len(), &servers[2]["name"]), (3, &json!("Old")));
     let shown = git(&origin, &["show", "--name-only", "--format=", "main"]);
     let edited = view["rows"][0]["shown"]["picture"].as_str().unwrap();
     assert_eq!(edited, hex::encode(own.hash().0));
