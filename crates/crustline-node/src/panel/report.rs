@@ -500,16 +500,20 @@ pub struct PlayerView {
     nickname: Option<String>,
     first_seen: u64,
     last_seen: u64,
+    /// Came in through the door and is still there. Nobody can say it of those
+    /// who came another way.
+    is_inside: bool,
     ban: Option<BanView>,
 }
 
 impl PlayerView {
-    pub fn new(account: &Account, ban: Option<&Ban>, now: u64) -> Self {
+    pub fn new(account: &Account, ban: Option<&Ban>, is_inside: bool, now: u64) -> Self {
         Self {
             player: hex::encode(account.player),
             nickname: account.nickname.clone(),
             first_seen: account.first_seen,
             last_seen: account.last_seen,
+            is_inside,
             ban: ban.map(|ban| BanView::new(ban, now)),
         }
     }

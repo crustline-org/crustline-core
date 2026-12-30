@@ -7,6 +7,7 @@
 //! - [`local_api`] is for the game server and its adapters.
 //! - [`panel`] shows the owner how the server is doing.
 //! - [`protected`] keeps the address of the server secret.
+//! - [`remote`] connects it to a panel on another machine.
 //! - [`settings`] is the file that the owner edits.
 //! - [`home`] says where an installed node keeps its files.
 //! - [`query`] asks the game for its name and players.
@@ -27,6 +28,7 @@ pub mod panel;
 pub mod protected;
 pub mod publisher;
 pub mod query;
+pub mod remote;
 pub mod settings;
 pub mod status;
 pub mod tokens;

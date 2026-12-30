@@ -24,7 +24,7 @@ const MAX_GAME: usize = 64;
 const MAX_HUBS: usize = 16;
 /// Each of them has two addresses in the announcement.
 const MAX_RELAYS: usize = 4;
-const MAX_PLAYERS: u64 = 100_000;
+pub(super) const MAX_PLAYERS: u64 = 100_000;
 
 /// The settings of an installed node.
 pub struct Config {
@@ -135,15 +135,7 @@ impl Form {
                     .unwrap_or_default(),
             }),
         };
-        let name = self.name.trim();
-        if name.is_empty() && query.is_none() {
-            return Err("The server needs a name, unless the game is asked for it.".into());
-        }
-        if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
-            return Err(format!(
-                "The name must be one line of at most {MAX_NAME} characters."
-            ));
-        }
+        let name = parse_name(&self.name, query.is_some())?;
         let game = self.game.trim();
         let is_game = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
         if game.is_empty() || game.len() > MAX_GAME || !game.chars().all(is_game) {
@@ -162,7 +154,7 @@ impl Form {
             text => Some(parse_address("The sign-in address", text)?),
         };
         settings.hubs = parse_hubs(&self.hubs)?;
-        settings.name = (!name.is_empty()).then(|| name.into());
+        settings.name = name;
         settings.query = query;
         settings.game = game.into();
         settings.address = address;
@@ -176,7 +168,21 @@ impl Form {
     }
 }
 
-fn parse_address(title: &str, text: &str) -> Result<HostPort, String> {
+/// `None` if the game gives the name.
+pub(super) fn parse_name(text: &str, asks_game: bool) -> Result<Option<String>, String> {
+    let name = text.trim();
+    if name.is_empty() && !asks_game {
+        return Err("The server needs a name, unless the game is asked for it.".into());
+    }
+    if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+        return Err(format!(
+            "The name must be one line of at most {MAX_NAME} characters."
+        ));
+    }
+    Ok((!name.is_empty()).then(|| name.into()))
+}
+
+pub(super) fn parse_address(title: &str, text: &str) -> Result<HostPort, String> {
     let address: Option<HostPort> = text.trim().parse().ok();
     address
         .filter(|address| is_host(&address.host))

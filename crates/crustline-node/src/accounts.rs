@@ -418,6 +418,17 @@ impl Accounts {
         Ok(accounts.collect::<Result<_, _>>()?)
     }
 
+    /// How this player was called last.
+    pub fn nickname(&self, player: &[u8; 32]) -> Result<Option<String>> {
+        let mut query = self
+            .0
+            .prepare_cached("SELECT nickname FROM accounts WHERE player = ?1")?;
+        Ok(query
+            .query_row([player], |row| row.get(0))
+            .optional()?
+            .flatten())
+    }
+
     /// All bans, also those that have ended, the latest first.
     pub fn bans(&self, limit: usize, offset: usize) -> Result<Vec<Ban>> {
         let mut query = self

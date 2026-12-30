@@ -29,6 +29,9 @@
 //! enabled = true
 //! listen = "127.0.0.1:0"
 //!
+//! [remote_panel]
+//! address = "https://panel.example"
+//!
 //! [local_api]
 //! listen = "127.0.0.1:7444"
 //! ```
@@ -140,6 +143,9 @@ pub struct Settings {
     pub hub: HubSettings,
     #[serde(default)]
     pub panel: PanelSettings,
+    /// A panel on another machine that may manage this server too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_panel: Option<RemotePanelSettings>,
     #[serde(default)]
     pub local_api: LocalApiSettings,
     #[serde(default, skip_serializing_if = "DeviceSettings::is_default")]
@@ -163,6 +169,17 @@ pub enum Visibility {
     Private,
     /// The Hubs are told only the addresses of relays.
     Protected,
+}
+
+/// Whoever runs that panel can ban players and change the card of the server,
+/// so there is no default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemotePanelSettings {
+    /// Such as `https://panel.example`.
+    pub address: String,
+    /// What this version does not know, see [`Settings`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
 }
 
 /// For servers that answer the SA-MP query protocol.
@@ -653,9 +670,16 @@ impl Settings {
             "the device check needs `roots` in [devices]: without the root certificates of chip \
              manufacturers, no computer could pass it"
         );
+        if let Some(remote) = &self.remote_panel {
+            crate::remote::origin(&remote.address).context("the address in [remote_panel]")?;
+        }
         if self.visibility != Visibility::Protected {
             return Ok(());
         }
+        ensure!(
+            self.remote_panel.is_none(),
+            "a protected server cannot have a [remote_panel], because that would see its address"
+        );
         ensure!(
             self.door.is_none(),
             "a protected server cannot have a [door], because relays do not lead to it"
@@ -725,6 +749,10 @@ impl Settings {
             ),
             ("hub", Some(&self.hub.unknown)),
             ("panel", Some(&self.panel.unknown)),
+            (
+                "remote_panel",
+                self.remote_panel.as_ref().map(|panel| &panel.unknown),
+            ),
             ("local_api", Some(&self.local_api.unknown)),
             ("update", self.update.as_ref().map(|update| &update.unknown)),
         ];

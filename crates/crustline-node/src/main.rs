@@ -35,6 +35,7 @@ use crustline_node::panel::report::Server;
 use crustline_node::protected::{Protected, find_game};
 use crustline_node::publisher::{Destinations, Details, HubSearch, Schedule, run};
 use crustline_node::query::{Query, Timing};
+use crustline_node::remote::Remote;
 use crustline_node::settings::{
     AboutSettings, DeviceCheckKind, DeviceSettings, DoorSettings, HostPort, HubSettings,
     LocalApiSettings, Membership, PUBLISH_TO, PanelSettings, QuerySettings, Settings, Visibility,
@@ -76,6 +77,9 @@ enum Command {
         /// Directory of an installed node.
         #[arg(long, value_name = "DIRECTORY")]
         home: Option<PathBuf>,
+        /// To the panel on another machine that the settings name
+        #[arg(long)]
+        remote: bool,
     },
     /// Let a game server or a program beside it use the local API.
     Adapter {
@@ -274,9 +278,14 @@ async fn main() -> Result<()> {
             println!("{}", hex::encode(identity.id().0));
             Ok(())
         }
-        Command::Panel { home } => {
+        Command::Panel { home, remote } => {
             let identity = home.map_or(options.identity, |home| Home::new(home).server_identity());
-            let link = access::request_link(&access::file_beside(&identity)).await?;
+            let file = access::file_beside(&identity);
+            if remote {
+                println!("{}", access::request_remote_link(&file).await?);
+                return Ok(());
+            }
+            let link = access::request_link(&file).await?;
             println!("{link}\n");
             println!("Open it in a browser on this machine. It works once, within 5 minutes.");
             Ok(())
@@ -426,6 +435,7 @@ impl Node {
                 hub: HubSettings::default(),
                 panel: PanelSettings::default(),
                 update: None,
+                remote_panel: None,
                 local_api: LocalApiSettings {
                     listen: options.local_api,
                     unknown: toml::Table::new(),
@@ -643,7 +653,11 @@ impl Node {
         });
         let (stopping_panel, panel_stopped) = watch::channel(());
         let mut panel_address = None;
-        let panel = if settings.panel.enabled {
+        let remote = match &settings.remote_panel {
+            Some(remote) => Some(Arc::new(Remote::new(&remote.address, &identity)?)),
+            None => None,
+        };
+        let owner_panel = {
             let server = Server {
                 id: identity.id(),
                 announcement: announcement.clone(),
@@ -656,13 +670,24 @@ impl Node {
             if let Some(home) = self.home {
                 panel = panel.with_config(Config { home, changed });
             }
+            if let Some(remote) = &remote {
+                panel = panel.with_remote(remote.clone());
+            }
+            Arc::new(panel)
+        };
+        let remote = remote.map(|remote| {
+            let (panel, stop) = (owner_panel.clone(), closed(stopped.clone()));
+            tokio::spawn(async move { remote.run(panel, stop).await })
+        });
+        let panel = if settings.panel.enabled {
+            let panel = owner_panel;
             match listen_for_panel(&panel, settings.panel.listen).await {
                 Ok(listener) => {
                     panel_address = Some(listener.local_addr()?);
                     let file = access::file_beside(&self.identity);
                     let stop = closed(panel_stopped);
                     Some(tokio::spawn(async move {
-                        Arc::new(panel).serve(listener, &file, stop).await
+                        panel.serve(listener, &file, stop).await
                     }))
                 }
                 // The server stays online without its panel.
@@ -713,6 +738,10 @@ impl Node {
             .is_err()
         {
             local_api.abort();
+        }
+        if let Some(remote) = remote {
+            // Ends by itself, soon after the rest was told to stop.
+            remote.await?;
         }
         // Players may finish what they have begun.
         players.await?;

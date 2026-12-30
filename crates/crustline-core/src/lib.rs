@@ -22,6 +22,7 @@ pub mod picture;
 pub mod profile;
 pub mod project;
 pub mod record;
+pub mod remote_panel;
 pub mod signature;
 pub mod tunnel;
 pub mod verifier;

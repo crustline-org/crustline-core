@@ -4,16 +4,19 @@
 //! link that `crustd panel` prints. It never shows or accepts secret keys.
 //!
 //! - [`access`] decides who is the owner.
+//! - [`card`] changes what players see of the server.
 //! - [`config`] changes the settings.
 //! - [`report`] describes the state of the node.
 //! - [`updates`] shows new versions and when they are installed.
 
 pub mod access;
 mod assets;
+pub mod card;
 pub mod config;
 pub mod report;
 pub mod updates;
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,7 +35,9 @@ use tokio::net::TcpListener;
 use crate::accounts::Accounts;
 use crate::endpoint::Endpoint;
 use crate::hub_state::HubBoard;
+use crate::remote::Remote;
 use access::{Access, AccessFile};
+use card::Card;
 use config::{Config, Form, Refusal};
 use crustline_net::loopback::{bearer, local_host};
 use report::{BanView, Overview, PlayerView, Server};
@@ -53,6 +58,7 @@ pub struct Panel {
     endpoint: Arc<Endpoint>,
     access: Arc<Access>,
     config: Option<Config>,
+    remote: Option<Arc<Remote>>,
     clock: Clock,
     started: u64,
 }
@@ -71,6 +77,7 @@ impl Panel {
             endpoint,
             access,
             config: None,
+            remote: None,
             started: clock(),
             clock: Box::new(clock),
         }
@@ -82,6 +89,33 @@ impl Panel {
             config: Some(config),
             ..self
         }
+    }
+
+    /// Lets the owner ask for a link to the panel on another machine.
+    pub fn with_remote(self, remote: Arc<Remote>) -> Self {
+        Self {
+            remote: Some(remote),
+            ..self
+        }
+    }
+
+    /// What a panel on another machine may ask for. Its requests come over the
+    /// link that the node has opened, so there is no session here. The
+    /// settings are not among it: they could make the node contact any address.
+    pub fn remote_router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route("/api/overview", get(overview))
+            .route("/api/players", get(players))
+            .route("/api/bans", get(bans).post(ban))
+            .route("/api/bans/{player}", delete(lift_ban))
+            .route("/api/updates", get(updates).put(choose_updates))
+            .layer(DefaultBodyLimit::max(MAX_BODY))
+            .merge(
+                Router::new()
+                    .route("/api/card", get(show_card).put(change_card))
+                    .layer(DefaultBodyLimit::max(card::MAX_BODY)),
+            )
+            .with_state(self)
     }
 
     /// A new one-time link for the owner.
@@ -124,6 +158,7 @@ impl Panel {
             .route_layer(from_fn_with_state(self.clone(), require_session));
         Router::new()
             .route("/api/code", post(new_code))
+            .route("/api/remote-link", post(remote_link))
             .route("/api/session", post(sign_in))
             .merge(owner_only)
             .merge(assets::router())
@@ -281,6 +316,23 @@ async fn new_code(
         .map_err(Failure::Internal)
 }
 
+/// For `crustd panel --remote`.
+async fn remote_link(
+    State(panel): State<Arc<Panel>>,
+    headers: HeaderMap,
+) -> Result<Json<access::Link>, Failure> {
+    let secret = bearer(&headers).ok_or(Failure::SignedOut)?;
+    if !panel.access.is_secret(secret) {
+        return Err(Failure::SignedOut);
+    }
+    let remote = panel.remote.as_ref();
+    let remote = remote.ok_or(Failure::Unknown(
+        "there is no [remote_panel] in the settings",
+    ))?;
+    let link = remote.link().await.map_err(Failure::Internal)?;
+    Ok(Json(access::Link { link }))
+}
+
 #[derive(Serialize)]
 struct Session {
     session: String,
@@ -359,6 +411,9 @@ async fn players(
     State(panel): State<Arc<Panel>>,
     Query(listing): Query<Listing>,
 ) -> Result<Json<Page<PlayerView>>, Failure> {
+    let visitors = panel.endpoint.door().map(|door| door.visitors());
+    let visitors = visitors.into_iter().flatten();
+    let inside: BTreeSet<_> = visitors.map(|visitor| visitor.player).collect();
     let query = move |accounts: &mut Accounts, now| {
         let offset = listing.page.saturating_mul(PAGE);
         let mut found = Vec::new();
@@ -367,19 +422,35 @@ async fn players(
             found.push((account, ban));
         }
         Ok(page(found, |(account, ban)| {
-            PlayerView::new(&account, ban.as_ref(), now)
+            let is_inside = inside.contains(&account.player);
+            PlayerView::new(&account, ban.as_ref(), is_inside, now)
         }))
     };
     panel.with_accounts(query).await.map(Json)
 }
 
+#[derive(Serialize)]
+struct NamedBan {
+    nickname: Option<String>,
+    #[serde(flatten)]
+    ban: BanView,
+}
+
 async fn bans(
     State(panel): State<Arc<Panel>>,
     Query(listing): Query<Listing>,
-) -> Result<Json<Page<BanView>>, Failure> {
+) -> Result<Json<Page<NamedBan>>, Failure> {
     let query = move |accounts: &mut Accounts, now| {
         let found = accounts.bans(PAGE + 1, listing.page.saturating_mul(PAGE))?;
-        Ok(page(found, |ban| BanView::new(&ban, now)))
+        let mut named = Vec::new();
+        for ban in found {
+            let nickname = accounts.nickname(&ban.player)?;
+            named.push((ban, nickname));
+        }
+        Ok(page(named, |(ban, nickname)| NamedBan {
+            nickname,
+            ban: BanView::new(&ban, now),
+        }))
     };
     panel.with_accounts(query).await.map(Json)
 }
@@ -452,6 +523,25 @@ async fn change_settings(
     let Json(form) = body?;
     let change = move |config: &Config| {
         config.write(&form)?;
+        config.changed.notify_one();
+        Ok(StatusCode::NO_CONTENT)
+    };
+    panel.with_settings(change).await
+}
+
+async fn show_card(State(panel): State<Arc<Panel>>) -> Result<Json<Card>, Failure> {
+    let read = |config: &Config| Ok(Card::read(config)?);
+    panel.with_settings(read).await.map(Json)
+}
+
+/// Answers first and restarts the node afterwards.
+async fn change_card(
+    State(panel): State<Arc<Panel>>,
+    body: Result<Json<Card>, JsonRejection>,
+) -> Result<StatusCode, Failure> {
+    let Json(card) = body?;
+    let change = move |config: &Config| {
+        card.write(config)?;
         config.changed.notify_one();
         Ok(StatusCode::NO_CONTENT)
     };
