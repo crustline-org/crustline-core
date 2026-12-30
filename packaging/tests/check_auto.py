@@ -233,6 +233,7 @@ RULES = """
 table inet crustline_test {
     chain input {
         type filter hook input priority 0; policy accept;
+        iifname "lo" accept
         tcp dport != 7443 accept
         udp dport != 7443 accept
         meta l4proto != { tcp, udp } accept
