@@ -1,0 +1,20 @@
+[package]
+name = "crustline-approved"
+description = "The signed list of servers that the owner of a launcher has approved"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+crustline-core = { path = "../crustline-core" }
+hex = "0.4.3"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

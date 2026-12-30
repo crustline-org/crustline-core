@@ -84,6 +84,18 @@ pub async fn pull(hub: &Arc<Hub>, name: &str, peer: &impl Peer) -> Result<()> {
     Ok(())
 }
 
+/// Gets the approved list if this Hub carries it and the neighbour has a newer one.
+pub async fn pull_approved(hub: &Arc<Hub>, peer: &HttpPeer) -> Result<()> {
+    let is_wanted = hub.with_store(|store, _| Ok(store.carries_approved_list()));
+    if is_wanted.await?
+        && let Some(file) = peer.approved().await?
+    {
+        hub.with_store(move |store, _| store.take_approved_list(&file))
+            .await?;
+    }
+    Ok(())
+}
+
 /// Gets pictures that this Hub misses.
 pub async fn pull_pictures(hub: &Arc<Hub>, peer: &HttpPeer) -> Result<()> {
     let missing = hub
