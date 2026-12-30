@@ -499,12 +499,11 @@ impl Installation {
     fn start_quietly(&self, settings: &Settings) -> Result<()> {
         self.start()?;
         done("Installed the program. It also starts with this machine");
-        let ports = [settings.listen.port()];
-        let door = settings.door().map(|(listen, _)| listen.port());
-        match service::open_ports_now(&ports, door) {
+        let (ports, door) = ports(settings);
+        match service::open_ports_now(&self.home, &ports, door) {
             Ok(true) => done(&format!(
                 "Opened port {} in the firewall of this machine",
-                ports[0]
+                settings.listen.port()
             )),
             Ok(false) => {}
             // The panel tries the port from outside and says what to do.
@@ -565,6 +564,40 @@ impl Installation {
         Ok(())
     }
 
+    /// Opens the firewall of this machine for the node.
+    pub fn open_ports(&self) -> Result<()> {
+        ensure!(
+            self.fixed.is_none(),
+            "do this on the machine, not in the container"
+        );
+        service::check_system(self.home.path())?;
+        let settings = Settings::load(&self.home.settings())?;
+        ensure!(
+            settings.visibility != Visibility::Protected,
+            "nobody needs to reach this machine from outside"
+        );
+        let (ports, door) = ports(&settings);
+        match service::open_ports_now(&self.home, &ports, door)? {
+            true => println!("The ports of the node are open in the firewall of this machine."),
+            false => println!("This machine has no firewall that refuses connections."),
+        }
+        Ok(())
+    }
+
+    /// Adds the rules for the present settings, or removes them.
+    #[cfg(unix)]
+    pub fn change_firewall(&self, enable: bool) -> Result<()> {
+        if !enable {
+            return service::change_rules(&self.home, &[], None);
+        }
+        let settings = Settings::load(&self.home.settings())?;
+        if settings.visibility == Visibility::Protected {
+            return service::change_rules(&self.home, &[], None);
+        }
+        let (ports, door) = ports(&settings);
+        service::change_rules(&self.home, &ports, door)
+    }
+
     fn report_ports(&self, settings: &Settings) -> Result<()> {
         if settings.visibility == Visibility::Protected {
             println!(
@@ -573,11 +606,7 @@ impl Installation {
             );
             return Ok(());
         }
-        let mut ports = vec![settings.listen.port()];
-        if settings.hub.enabled {
-            ports.push(settings.hub.listen.port());
-        }
-        let door = settings.door().map(|(listen, _)| listen.port());
+        let (ports, door) = ports(settings);
         let list = ports.iter().map(|port| format!("TCP {port}"));
         let list = list.chain(door.map(|port| format!("UDP {port}")));
         let list: Vec<_> = list.collect();
@@ -586,7 +615,7 @@ impl Installation {
             list.join(" and ")
         );
         if self.fixed.is_none()
-            && let Some(command) = service::open_ports(&ports, door)?
+            && let Some(command) = service::open_ports(&self.home, &ports, door)?
         {
             println!("The firewall is on. Open it with: {command}");
         }
@@ -668,6 +697,15 @@ impl Installation {
         }
         Ok(())
     }
+}
+
+/// What others need to reach: over TCP, and over UDP.
+fn ports(settings: &Settings) -> (Vec<u16>, Option<u16>) {
+    let mut ports = vec![settings.listen.port()];
+    if settings.hub.enabled {
+        ports.push(settings.hub.listen.port());
+    }
+    (ports, settings.door().map(|(listen, _)| listen.port()))
 }
 
 const LISTED: &str = "listed";

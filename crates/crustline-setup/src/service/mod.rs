@@ -5,6 +5,8 @@
 //! writes to.
 
 #[cfg(unix)]
+mod firewall;
+#[cfg(unix)]
 mod linux;
 #[cfg(unix)]
 pub use linux::*;

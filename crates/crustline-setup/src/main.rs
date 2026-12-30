@@ -99,6 +99,12 @@ enum Command {
         #[arg(long)]
         delete_data: bool,
     },
+    /// Open the ports of the node in the firewall of this machine
+    OpenPorts,
+    /// Add or remove the rules of the firewall. A service calls this
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Firewall { state: Switch },
     /// Run the node. The service calls this
     #[command(hide = true)]
     Run,
@@ -190,6 +196,9 @@ fn run(options: Options) -> Result<()> {
         }
         Command::Image { repo_id, output } => node.image(distribution, repo_id, &output),
         Command::Uninstall { delete_data } => node.uninstall(delete_data),
+        Command::OpenPorts => node.open_ports(),
+        #[cfg(unix)]
+        Command::Firewall { state } => node.change_firewall(matches!(state, Switch::On)),
         Command::Run => launch::run(&node.home, node.fixed.as_deref()),
     }
 }
