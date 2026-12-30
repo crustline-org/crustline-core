@@ -54,7 +54,7 @@ if not defined RELEASES echo C:\crustline-release\repo was not found, so the pag
 
 echo Starting the desk
 crustline-desk.exe --data data --launcher launcher %RELEASES% --network 6372757374706f63 ^
-  --pictures https://opentrack-pictures.b-cdn.net/pictures/ ^
+  --pictures https://opentrack-server-pictures.b-cdn.net/pictures/ ^
   --hub "https://208.66.108.75:8443#998ed919049bf4709824f2c0730279b2f9a0b34a528a5d1682688423bb7ad58d" ^
   --hub "https://131.196.198.241:8443#3d34f4051b0f46b7519b11cd6ae4f6b2a43c8b741a098edb1e9d0b29b078c223" ^
   %1 %2 %3 %4
