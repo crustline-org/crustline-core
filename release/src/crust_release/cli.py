@@ -161,7 +161,7 @@ def _status(args: argparse.Namespace) -> None:
 
 def _approve(args: argparse.Namespace) -> None:
     servers = approve.read_servers(args.servers)
-    text, known = approve.next_list(servers, args.network, args.out, _now())
+    text, known = approve.next_list(servers, args.pictures, args.network, args.out, _now())
     print(approve.describe(servers, known))
     if not args.yes and not _confirmed("Sign this list? [y/N] "):
         raise ReleaseError("not signed")
@@ -340,8 +340,16 @@ def _parser() -> argparse.ArgumentParser:
     command("status", _status, "Show the published state and what is staged.", [both])
 
     sub = command("approve", _approve, "Sign the list of servers that a launcher shows.")
-    sub.add_argument("servers", type=Path, help="text file with a ServerID and a name in each line")
+    sub.add_argument(
+        "servers",
+        type=Path,
+        help="text file with a ServerID and a name in each line, or a JSON file with cards",
+    )
     sub.add_argument("--network", required=True, help="16 hexadecimal digits")
+    sub.add_argument(
+        "--pictures", action="append", default=[], metavar="URL",
+        help="folder with the pictures of the cards, such as that of a CDN. Can be repeated",
+    )  # fmt: skip
     sub.add_argument(
         "--out", type=Path, default="approved.json",
         help="the signed list. One that is there already is replaced by a newer version",

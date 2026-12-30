@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use crustline_net::private_file;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{Content, Key};
+use crate::content::{Content, Edit, Key, is_hidden};
 
 const FILE: &str = "decisions.json";
 const JOURNAL: &str = "journal.jsonl";
@@ -22,10 +22,13 @@ const LOCK: &str = "desk.lock";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub key: Key,
-    /// What players may see.
+    /// What the server said when it was approved.
     pub approved: Option<Content>,
-    /// The last content that was refused.
+    /// The last content that was refused. If there is an approved one as well,
+    /// players still see that.
     pub rejected: Option<Content>,
+    #[serde(default)]
+    pub edit: Edit,
     /// Never shown, whatever it says.
     pub is_blocked: bool,
 }
@@ -45,7 +48,10 @@ pub enum Status {
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Approve,
+    /// Takes it off the list.
     Reject,
+    /// Refuses only what it says now. Players still see what was approved.
+    Keep,
     Block,
     Unblock,
     /// One place up in the list of the launcher.
@@ -60,6 +66,25 @@ pub struct Listed {
     pub id: String,
     /// Only for people who read the list.
     pub name: String,
+    /// `None` in a list from before there were cards. Then players see what the
+    /// server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cards: Option<Vec<Card>>,
+}
+
+/// What players see of a server in one game.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub game: String,
+    #[serde(flatten)]
+    pub content: Content,
+}
+
+impl Listed {
+    pub fn pictures(&self) -> impl Iterator<Item = &String> {
+        let cards = self.cards.iter().flatten();
+        cards.flat_map(|card| card.content.pictures())
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -94,8 +119,15 @@ impl Decision {
             key,
             approved: None,
             rejected: None,
+            edit: Edit::default(),
             is_blocked: false,
         }
+    }
+
+    /// What players see, if the server is on the list.
+    pub fn shown(&self) -> Option<Content> {
+        let approved = self.approved.clone()?;
+        Some(self.edit.apply(approved))
     }
 
     /// `now` is what the server says, or `None` if no Hub lists it.
@@ -106,7 +138,9 @@ impl Decision {
         match (now, &self.approved, &self.rejected) {
             (None, Some(_), _) => Status::Approved,
             (Some(now), Some(approved), _) if now == approved => Status::Approved,
-            (Some(now), _, Some(rejected)) if now == rejected => Status::Rejected,
+            // The change was refused, and the approved content stays.
+            (Some(now), Some(_), Some(rejected)) if now == rejected => Status::Approved,
+            (Some(now), None, Some(rejected)) if now == rejected => Status::Rejected,
             (None, None, Some(_)) => Status::Rejected,
             (_, Some(_), _) => Status::Changed,
             (_, None, _) => Status::New,
@@ -168,11 +202,14 @@ impl Book {
                 decision.rejected = None;
                 decision.is_blocked = false;
             }
-            // Players see what a server says now, whatever was approved. So it
-            // has to leave the list as a whole.
             Action::Reject => {
                 decision.rejected = Some(seen()?);
                 decision.approved = None;
+                decision.edit = Edit::default();
+            }
+            Action::Keep => {
+                ensure!(decision.approved.is_some(), "nothing was approved");
+                decision.rejected = Some(seen()?);
             }
             Action::Block => decision.is_blocked = true,
             Action::Unblock => decision.is_blocked = false,
@@ -202,7 +239,24 @@ impl Book {
         self.save(Contents { decisions })
     }
 
-    /// The servers that players may see. The list names a server and not its
+    /// Puts words and a picture in place of those of an approved server.
+    pub fn edit(&mut self, key: &Key, edit: Edit, now: u64) -> Result<()> {
+        let mut decisions = self.contents.decisions.clone();
+        let decision = decisions.iter_mut().find(|decision| decision.key == *key);
+        let decision = decision.context("nothing was decided about this server")?;
+        decision.edit = edit;
+        let content = decision.shown().context("this server is not approved")?;
+        self.note(&Note {
+            at: now,
+            action: "edit".into(),
+            key: Some(key.clone()),
+            content: Some(content),
+            version: None,
+        })?;
+        self.save(Contents { decisions })
+    }
+
+    /// The servers that players may see. Older launchers do not read for which
     /// games, so one that is blocked for a game is left out completely.
     pub fn list(&self) -> Vec<Listed> {
         let decisions = || self.contents.decisions.iter();
@@ -213,14 +267,21 @@ impl Book {
         let mut listed: Vec<Listed> = Vec::new();
         for decision in decisions() {
             let id = &decision.key.id;
-            if let Some(content) = &decision.approved
-                && !is_blocked(id)
-                && listed.iter().all(|other| other.id != *id)
-            {
-                listed.push(Listed {
+            let Some(content) = decision.shown().filter(|_| !is_blocked(id)) else {
+                continue;
+            };
+            let name = plain_name(&content.name, id);
+            let card = Card {
+                game: decision.key.game.clone(),
+                content,
+            };
+            match listed.iter_mut().find(|other| other.id == *id) {
+                Some(same) => same.cards.get_or_insert_default().push(card),
+                None => listed.push(Listed {
                     id: id.clone(),
-                    name: content.name.clone(),
-                });
+                    name,
+                    cards: Some(vec![card]),
+                }),
             }
         }
         listed
@@ -291,7 +352,9 @@ impl Book {
         let decisions = self.contents.decisions.iter();
         let contents =
             decisions.flat_map(|decision| decision.approved.iter().chain(&decision.rejected));
-        let used: BTreeSet<_> = contents.flat_map(Content::pictures).collect();
+        let edits = self.contents.decisions.iter();
+        let edits = edits.filter_map(|decision| decision.edit.picture.as_ref());
+        let used: BTreeSet<_> = contents.flat_map(Content::pictures).chain(edits).collect();
         for file in fs::read_dir(self.directory.join(PICTURES))
             .into_iter()
             .flatten()
@@ -303,6 +366,17 @@ impl Book {
                 let _ = fs::remove_file(file.path());
             }
         }
+    }
+}
+
+/// `crust-release` refuses a name with characters that nobody sees.
+fn plain_name(name: &str, id: &str) -> String {
+    let name: String = name.chars().filter(|c| !is_hidden(*c)).collect();
+    let words: Vec<_> = name.split_whitespace().collect();
+    if words.is_empty() {
+        id.chars().take(8).collect()
+    } else {
+        words.join(" ")
     }
 }
 
@@ -347,6 +421,87 @@ mod tests {
         assert_eq!(status(&book, Some(&content("Third"))), Status::New);
         assert_eq!(book.list(), []);
         assert!(book.decide(&key, Action::Approve, None, 3).is_err());
+    }
+
+    #[test]
+    fn a_change_can_be_refused_without_losing_the_server() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut book = Book::open(directory.path()).unwrap();
+        let key = server_key("a", "game");
+        let (old, new) = (content("Old"), content("New"));
+        assert!(book.decide(&key, Action::Keep, Some(&new), 1).is_err());
+        book.decide(&key, Action::Approve, Some(&old), 1).unwrap();
+        book.decide(&key, Action::Keep, Some(&new), 2).unwrap();
+        let status = |book: &Book, now| book.decision(&key).unwrap().status(now);
+        assert_eq!(status(&book, Some(&new)), Status::Approved);
+        assert_eq!(status(&book, Some(&content("Third"))), Status::Changed);
+        assert_eq!(book.list()[0].cards.as_ref().unwrap()[0].content, old);
+    }
+
+    #[test]
+    fn an_edit_stays_when_the_server_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut book = Book::open(directory.path()).unwrap();
+        let key = server_key("a", "game");
+        let edit = Edit {
+            summary: Some("Ours".into()),
+            picture: Some(String::new()),
+        };
+        assert!(book.edit(&key, edit.clone(), 1).is_err());
+        let said = |summary: &str| Content {
+            summary: Some(summary.into()),
+            picture: Some("ab".into()),
+            ..content("A")
+        };
+        book.decide(&key, Action::Approve, Some(&said("One")), 1)
+            .unwrap();
+        book.edit(&key, edit, 2).unwrap();
+        let decision = book.decision(&key).unwrap();
+        // The word of the server is still what was approved.
+        assert_eq!(decision.status(Some(&said("One"))), Status::Approved);
+        assert_eq!(decision.status(Some(&said("Two"))), Status::Changed);
+        book.decide(&key, Action::Approve, Some(&said("Two")), 3)
+            .unwrap();
+        let shown = book.decision(&key).unwrap().shown().unwrap();
+        assert_eq!(
+            (shown.summary.as_deref(), shown.picture),
+            (Some("Ours"), None)
+        );
+        book.edit(&key, Edit::default(), 4).unwrap();
+        let shown = book.decision(&key).unwrap().shown().unwrap();
+        assert_eq!(shown, said("Two"));
+    }
+
+    #[test]
+    fn a_server_with_two_games_has_two_cards() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut book = Book::open(directory.path()).unwrap();
+        for game in ["one", "two"] {
+            let key = server_key("a", game);
+            book.decide(&key, Action::Approve, Some(&content(game)), 1)
+                .unwrap();
+        }
+        let list = book.list();
+        assert_eq!((list.len(), list[0].name.as_str()), (1, "one"));
+        let games = list[0].cards.iter().flatten().map(|card| &card.game);
+        assert_eq!(games.collect::<Vec<_>>(), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_name_for_the_list_has_nothing_hidden() {
+        assert_eq!(plain_name("One\n Two\u{202e}", "abababababab"), "One Two");
+        assert_eq!(plain_name("\u{200b}", "abababababab"), "abababab");
+    }
+
+    /// The owner has made decisions with older versions.
+    #[test]
+    fn decisions_from_before_the_edits_can_be_read() {
+        let old = r#"{"decisions":[{"key":{"id":"a","game":"g"},"approved":{"name":"A","mode":null,
+            "summary":null,"languages":[],"picture":null,"screen":null,"project":null},
+            "rejected":null,"is_blocked":false}]}"#;
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join(FILE), old).unwrap();
+        assert_eq!(Book::open(directory.path()).unwrap().list().len(), 1);
     }
 
     #[test]

@@ -16,7 +16,9 @@ pub struct Key {
     pub game: String,
 }
 
+/// A signed list may leave out what is empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Content {
     pub name: String,
     pub mode: Option<String>,
@@ -32,6 +34,7 @@ pub struct Content {
 
 /// What a project shows. The server that leads it can change that.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Tile {
     pub id: String,
     pub name: String,
@@ -41,10 +44,34 @@ pub struct Tile {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Screen {
     pub title: Option<String>,
     pub texts: Vec<String>,
     pub picture: Option<String>,
+}
+
+/// What the owner of the launcher has put in place of the words of the server.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Edit {
+    /// `None` leaves the word of the server, and an empty text shows nothing.
+    pub summary: Option<String>,
+    /// The same for the picture for the list.
+    pub picture: Option<String>,
+}
+
+impl Edit {
+    pub fn apply(&self, mut content: Content) -> Content {
+        let or_nothing = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+        if let Some(summary) = &self.summary {
+            content.summary = or_nothing(summary);
+        }
+        if let Some(picture) = &self.picture {
+            content.picture = or_nothing(picture);
+        }
+        content
+    }
 }
 
 impl Content {

@@ -1,6 +1,7 @@
 //! The page, which is served only within this machine. It opens with a link that
 //! works once, like the panel of a node.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -12,6 +13,9 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use crustline_core::announcement::About;
 use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_net::loopback::{bearer, local_host};
 use crustline_net::system_clock;
@@ -20,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::book::{Action, Book, Decision, Listed, Note, Status};
-use crate::content::{Content, Key};
+use crate::content::{Content, Edit, Key};
 use crate::daily;
 use crate::look::{Look, Seen};
 use crate::publish::{Published, Publisher};
@@ -112,6 +116,7 @@ impl Desk {
             .route("/api/overview", get(overview))
             .route("/api/refresh", post(refresh))
             .route("/api/decisions", post(decide))
+            .route("/api/edits", post(edit))
             .route("/api/pictures/{hash}", get(picture))
             .route("/api/publish", post(publish))
             .route("/api/releases", get(releases))
@@ -257,6 +262,9 @@ struct Row {
     /// Names `now` in a decision.
     fingerprint: Option<String>,
     approved: Option<Content>,
+    edit: Edit,
+    /// `approved` with the edit.
+    shown: Option<Content>,
     players: u64,
     max_players: u64,
     hubs: usize,
@@ -290,6 +298,8 @@ impl Row {
             status,
             fingerprint: now.as_ref().map(Content::fingerprint),
             approved: decision.and_then(|decision| decision.approved.clone()),
+            edit: decision.map_or_else(Edit::default, |decision| decision.edit.clone()),
+            shown: decision.and_then(Decision::shown),
             players: seen.map_or(0, |seen| seen.players),
             max_players: seen.map_or(0, |seen| seen.max_players),
             hubs: seen.map_or(0, |seen| seen.hubs),
@@ -366,7 +376,10 @@ async fn decide(
     };
     let content = seen.as_ref().map(|seen| &seen.content);
     let mut pictures = Vec::new();
-    if matches!(choice.action, Action::Approve | Action::Reject) {
+    if matches!(
+        choice.action,
+        Action::Approve | Action::Reject | Action::Keep
+    ) {
         let content = content.ok_or(Failure::Refused("gone"))?;
         if choice.fingerprint != Some(content.fingerprint()) {
             return Err(Failure::Refused("outdated"));
@@ -391,6 +404,50 @@ async fn decide(
         }
         book.decide(&choice.key, choice.action, content, system_clock())?;
     }
+    overview(state).await
+}
+
+#[derive(Deserialize)]
+struct Change {
+    key: Key,
+    edit: Edit,
+    /// A new picture in Base64. It counts instead of the one in `edit`.
+    file: Option<String>,
+}
+
+async fn edit(
+    state: State<Arc<Desk>>,
+    body: Result<Json<Change>, JsonRejection>,
+) -> Result<Json<Overview>, Failure> {
+    let Json(Change {
+        key,
+        mut edit,
+        file,
+    }) = body?;
+    let is_line = |text: &String| text.is_empty() || About::is_summary(text);
+    if !edit.summary.as_ref().is_none_or(is_line) {
+        return Err(Failure::Refused("bad-summary"));
+    }
+    let mut book = state.book.lock().await;
+    let decision = book.decision(&key);
+    let decision = decision.filter(|decision| decision.approved.is_some());
+    let decision = decision.ok_or(Failure::Refused("not-approved"))?;
+    if let Some(file) = file {
+        let bytes = BASE64_STANDARD.decode(file);
+        let bytes = bytes.map_err(|_| Failure::Refused("malformed"))?;
+        let picture = Picture::new(bytes, Size::List);
+        let picture = picture.map_err(|_| Failure::Refused("bad-picture"))?;
+        let hash = hex::encode(picture.hash().0);
+        book.keep_picture(&hash, picture.bytes())?;
+        edit.picture = Some(hash);
+    } else if edit.picture.as_ref().is_some_and(|hash| !hash.is_empty())
+        && edit.picture != decision.edit.picture
+    {
+        // Only pictures that came through here are kept.
+        return Err(Failure::Refused("no-picture"));
+    }
+    book.edit(&key, edit, system_clock())?;
+    drop(book);
     overview(state).await
 }
 
@@ -439,6 +496,7 @@ async fn publish(
         let Ok(_one) = desk.publishing.try_lock() else {
             return Err(Failure::Refused("busy"));
         };
+        let mut pictures = BTreeMap::new();
         {
             let book = desk.book.lock().await;
             if book.list() != wanted.list {
@@ -448,8 +506,14 @@ async fn publish(
             if !undecided(&book, wanted.published.as_ref()).is_empty() {
                 return Err(Failure::Refused("undecided"));
             }
+            for hash in wanted.list.iter().flat_map(Listed::pictures) {
+                let picture = book.picture(hash);
+                let picture = picture.ok_or(Failure::Refused("lost-picture"))?;
+                pictures.insert(hash.clone(), picture);
+            }
         }
-        publisher.publish(&wanted.list, &wanted.published).await?;
+        let (list, seen) = (&wanted.list, &wanted.published);
+        publisher.publish(list, &pictures, seen).await?;
         desk.book.lock().await.note_publication(system_clock())?;
         Ok(())
     });

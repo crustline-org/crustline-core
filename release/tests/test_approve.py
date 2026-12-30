@@ -61,3 +61,58 @@ def test_refuses_a_mistake_in_the_file(team, approve, text, reason):
 def test_refuses_a_key_that_launchers_do_not_know(team, approve):
     team.ok("test-key", "dave", "--out", team.base / "keys", "--algorithm", "ed25519")
     assert "P-256" in team.fails(*approve(f"{A} One", "dave"))
+
+
+CARD = {
+    "game": "org.example.game",
+    "name": "Зелёный остров",
+    "summary": None,
+    "languages": ["ru"],
+    "picture": "c" * 64,
+    "screen": {"title": "Hello", "texts": ["One"], "picture": None},
+    "project": {"id": B, "name": "Islands"},
+}
+
+
+@pytest.fixture
+def approve_cards(team, approve):
+    def arguments(servers: object, *extra: object) -> list[object]:
+        path = team.base / "servers.json"
+        path.write_text(json.dumps(servers), encoding="utf-8")
+        return [path if str(a).endswith("servers.txt") else a for a in approve("", "alice", *extra)]
+
+    return arguments
+
+
+def test_signs_what_players_see(team, approve_cards):
+    servers = [{"id": A, "name": "One", "cards": [CARD]}, {"id": B, "name": "Two"}]
+    folder = "https://cdn.example.org/pictures/"
+    team.ok(*approve_cards(servers, "--pictures", folder))
+    assert signed(team)["servers"] == servers
+    assert signed(team)["pictures"] == [folder]
+    servers[0]["cards"] = [CARD | {"summary": "Another"}]
+    assert "other texts" in team.ok(*approve_cards(servers))
+    assert "https" in team.fails(*approve_cards(servers, "--pictures", "http://example.org/"))
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        {"game": "g"},
+        CARD | {"picture": "abc"},
+        CARD | {"summary": "x" * 257},
+        CARD | {"unknown": 1},
+        CARD | {"screen": {"texts": "no list"}},
+        CARD | {"project": {"name": "without an ID"}},
+    ],
+)
+def test_refuses_a_card_that_launchers_cannot_read(team, approve_cards, card):
+    fails = team.fails(*approve_cards([{"id": A, "name": "One", "cards": [card]}]))
+    assert "server 1" in fails
+
+
+def test_refuses_two_cards_for_a_game_and_a_server_that_is_there_twice(team, approve_cards):
+    server = {"id": A, "name": "One", "cards": [CARD, CARD]}
+    assert "two cards" in team.fails(*approve_cards([server]))
+    server = {"id": A, "name": "One"}
+    assert "already" in team.fails(*approve_cards([server, server]))

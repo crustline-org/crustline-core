@@ -202,3 +202,16 @@
     display: none;
   }
 }
+
+.edit-picture .shot {
+  max-height: 160px;
+  margin-bottom: 10px;
+}
+
+input[type='file'] {
+  padding: 9px 14px;
+}
+
+#confirm-body .actions + .muted {
+  margin: 16px 0 0;
+}
