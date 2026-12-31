@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use crust_mirror::Mirror;
 use crust_updater::RepoId;
+use crustline_approved::Key;
 use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::identity::LocalIdentity;
 use crustline_net::outgoing::AddressRange;
@@ -49,6 +50,8 @@ pub struct Options {
     pub allowed_networks: Vec<AddressRange>,
     /// Store only servers of these games. Empty for all games.
     pub games: Vec<String>,
+    /// Who may sign the list of approved servers that the Hub carries. Empty for no list.
+    pub approved_keys: Vec<Key>,
     /// Between two synchronizations with the same Hub.
     pub sync_interval: Duration,
     /// Repositories whose updates the Hub carries: files with the first root,
@@ -77,6 +80,7 @@ pub async fn start(
     let scope = Scope::new(options.games.iter().cloned());
     let mut store = Store::open(&options.database, network)?;
     store.set_scope(scope.clone())?;
+    store.set_approved_keys(options.approved_keys)?;
     let hub = Arc::new(Hub::new(store, system_clock));
     let mut mirror = Mirror::new(&options.mirror_data);
     for (root, id) in &options.mirrors {

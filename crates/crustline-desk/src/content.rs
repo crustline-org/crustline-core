@@ -1,5 +1,5 @@
-//! What players see of a server. Its owner can change all of it at any time, so
-//! an approval counts for this content and not for the server in general.
+//! What a server says about itself. Its owner can change all of it at any time, so
+//! an approval counts for these pictures and not for the server in general.
 
 use crustline_core::announcement::About;
 use crustline_core::profile::JoinScreen;
@@ -52,25 +52,45 @@ pub struct Screen {
 }
 
 /// What the owner of the launcher has put in place of the words of the server.
+/// `None` leaves the word of the server, and an empty text shows nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Edit {
-    /// `None` leaves the word of the server, and an empty text shows nothing.
+    pub name: Option<String>,
+    pub mode: Option<String>,
     pub summary: Option<String>,
-    /// The same for the picture for the list.
+    /// For the list.
     pub picture: Option<String>,
+    /// Of the project that the server had when it was edited.
+    pub project_name: Option<String>,
+    pub project_summary: Option<String>,
+    pub project_picture: Option<String>,
 }
 
 impl Edit {
-    pub fn apply(&self, mut content: Content) -> Content {
-        let or_nothing = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
-        if let Some(summary) = &self.summary {
-            content.summary = or_nothing(summary);
-        }
-        if let Some(picture) = &self.picture {
-            content.picture = or_nothing(picture);
-        }
-        content
+    pub fn pictures(&self) -> impl Iterator<Item = &String> {
+        let both = [&self.picture, &self.project_picture].into_iter();
+        both.flatten().filter(|hash| !hash.is_empty())
+    }
+}
+
+/// `None` and an empty text both show nothing.
+pub(crate) fn or_nothing(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The pictures of a server. Texts need no approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Gallery<'a> {
+    pub picture: Option<&'a String>,
+    pub screen: Option<&'a String>,
+    /// With the ID of the project, because another one may have the same picture.
+    pub project: Option<(&'a String, &'a String)>,
+}
+
+impl Gallery<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.picture.is_none() && self.screen.is_none() && self.project.is_none()
     }
 }
 
@@ -103,19 +123,33 @@ impl Content {
         }
     }
 
-    /// Names exactly this content, so that a decision is never about something
-    /// that appeared after the page was drawn.
+    pub fn gallery(&self) -> Gallery<'_> {
+        let project = self.project.as_ref();
+        Gallery {
+            picture: self.picture.as_ref(),
+            screen: self
+                .screen
+                .as_ref()
+                .and_then(|screen| screen.picture.as_ref()),
+            project: project.and_then(|project| Some((&project.id, project.picture.as_ref()?))),
+        }
+    }
+
+    /// Names exactly these pictures, so that a decision is never about one that
+    /// appeared after the page was drawn.
     pub fn fingerprint(&self) -> String {
-        let bytes = serde_json::to_vec(self).expect("texts can be written as JSON");
+        let bytes = serde_json::to_vec(&self.gallery()).expect("texts can be written as JSON");
         hex::encode(Sha256::digest(bytes))
     }
 
     pub fn pictures(&self) -> impl Iterator<Item = &String> {
-        let screen = self.screen.as_ref();
-        let screen = screen.and_then(|screen| screen.picture.as_ref());
-        let project = self.project.as_ref();
-        let project = project.and_then(|project| project.picture.as_ref());
-        self.picture.iter().chain(screen).chain(project)
+        let Gallery {
+            picture,
+            screen,
+            project,
+        } = self.gallery();
+        let project = project.map(|(_, picture)| picture);
+        [picture, screen, project].into_iter().flatten()
     }
 
     /// Whether a text has characters that nobody sees, or that turn the text
@@ -145,15 +179,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_change_has_another_fingerprint() {
+    fn only_another_picture_has_another_fingerprint() {
         let one = Content {
             name: "One".into(),
+            picture: Some("ab".into()),
             ..Content::default()
         };
         let mut other = one.clone();
-        other.screen = Some(Screen::default());
+        other.name = "Two".into();
+        assert_eq!(one.fingerprint(), other.fingerprint());
+        other.picture = None;
+        other.screen = Some(Screen {
+            picture: Some("ab".into()),
+            ..Screen::default()
+        });
         assert_ne!(one.fingerprint(), other.fingerprint());
-        assert_eq!(one.fingerprint(), one.clone().fingerprint());
     }
 
     #[test]

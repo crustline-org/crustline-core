@@ -24,7 +24,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Stays in sight, because the buttons of a server are far below. */
 .publish {
+  position: sticky;
+  top: 12px;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -38,6 +42,11 @@
 .publish strong,
 .server h2 {
   overflow-wrap: anywhere;
+}
+
+.publish .changes {
+  max-height: 25vh;
+  overflow-y: auto;
 }
 
 .changes li {
@@ -68,59 +77,101 @@
   margin-right: auto;
 }
 
-.server .facts {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.server .id {
-  overflow-wrap: anywhere;
-}
-
-.sides {
+.review {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 16px;
+  grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+  gap: 24px;
   margin-top: 16px;
 }
 
-.side-card {
-  padding: 16px;
+.slots {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+
+.slot {
+  margin: 0;
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-alt);
 }
 
-.side-card h3 {
-  margin: 0 0 10px;
+.slot.notice {
+  border-color: var(--accent);
+}
+
+.slot figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.slot .shot {
+  width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+}
+
+.slot .other {
+  margin-top: 12px;
+}
+
+.slot .other .shot {
+  width: 50%;
+}
+
+.no-picture {
+  margin: 0;
+  padding: 48px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.data {
+  margin: 0;
+}
+
+.data > div {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.data dt {
   color: var(--muted);
   font-size: 13px;
-  font-weight: 600;
 }
 
-.side-card h4 {
-  margin: 16px 0 6px;
-  font-size: 13px;
-}
-
-.side-card dl > div {
-  padding: 5px 8px;
-  border-radius: 4px;
-}
-
-.side-card dt {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.side-card dd {
+.data dd {
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
-.side-card .is-different {
-  background: var(--highlight);
-  box-shadow: inset 3px 0 var(--accent);
+.data ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.data .own {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.server .facts {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .shot {
@@ -198,6 +249,15 @@
 }
 
 @media (width <= 760px) {
+  .review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .data > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
   .seen-at {
     display: none;
   }
@@ -214,4 +274,13 @@ input[type='file'] {
 
 #confirm-body .actions + .muted {
   margin: 16px 0 0;
+}
+
+#confirm {
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+#confirm-body label:not(:first-child) {
+  margin-top: 20px;
 }

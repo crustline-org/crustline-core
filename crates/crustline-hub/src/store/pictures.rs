@@ -1,7 +1,7 @@
-//! Pictures that stored records name.
+//! Pictures that stored records or the approved list name.
 //!
-//! Anybody can send a picture, but only one that a valid record names is kept,
-//! and only for as long as there is such a record. The operator can block a
+//! Anybody can send a picture, but only one that a valid record or the list names is
+//! kept, and only for as long as that is so. The operator can block a
 //! picture, or all pictures of a server.
 
 use std::path::Path;
@@ -53,7 +53,13 @@ CREATE TEMP VIEW allowed_pictures AS
     JOIN records ON records.row = picture_uses.record
     JOIN identities ON identities.id = picture_uses.subject
     WHERE NOT EXISTS (SELECT 1 FROM blocked_pictures
-                      WHERE id IN (picture_uses.hash, picture_uses.subject));
+                      WHERE id IN (picture_uses.hash, picture_uses.subject))
+    -- The owner of the launcher has seen these. They may be as large as those of a
+    -- join screen, never end, and count as the oldest.
+    UNION ALL
+    SELECT hash, NULL, 0, 9223372036854775807, 'server.profile'
+    FROM approved_pictures
+    WHERE hash NOT IN (SELECT id FROM blocked_pictures);
 ";
 
 /// What happened to a picture.

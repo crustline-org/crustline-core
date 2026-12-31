@@ -1,0 +1,4 @@
+{
+ "signed": "{\"network\":\"6372757374706f63\",\"version\":1798484156,\"servers\":[{\"id\":\"a572422e706283247f4a9399cde06657da2d3970e0ebc6375771d6734ba8247f\",\"name\":\"Sawgrass Official Sandbox\"},{\"id\":\"7afd84b94ee004c60fbdaa934862399cb7cbeef4c4e2ddbeecf1d366f2ed69a0\",\"name\":\"FasterMP Sandbox\"},{\"id\":\"6cea1efd6293b688b12dac08741c49fafb255f25403d8cd4695f124888b234b2\",\"name\":\"AmericasM Sandbox\"},{\"id\":\"c4d645cdaffae4b8f5652a4307f02b9a84696006847b6c2721d2b8782d694d76\",\"name\":\"ReVIved Sandbox\"},{\"id\":\"27b318d3f729163f80b28e253e684ec5140ae9aba8e5193f00710cd6693525ea\",\"name\":\"VI-MP Sandbox\"}]}",
+ "signature": "304502204cb0d3b6f661a921783ab0686c7b1d532082e49da1addb4a385fffe0e8b78073022100f86036583c6cd785a84b821defbf4d47be9b20dea454e1a940ec0dfd8d4345ed"
+}

@@ -28,7 +28,7 @@ jobs:
       - name: Collect the files
         run: |
           New-Item -ItemType Directory OpenTrack-desk
-          Copy-Item target/release/crustline-desk.exe, packaging/desk/start.cmd OpenTrack-desk
+          Copy-Item target/release/crustline-desk.exe, packaging/desk/start.cmd, packaging/desk/approved.json OpenTrack-desk
       - name: Start it as its owner would
         run: python packaging/desk/try.py OpenTrack-desk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -37,4 +37,5 @@ jobs:
           path: |
             OpenTrack-desk/crustline-desk.exe
             OpenTrack-desk/start.cmd
+            OpenTrack-desk/approved.json
           if-no-files-found: error

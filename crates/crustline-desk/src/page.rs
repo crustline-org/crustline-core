@@ -23,14 +23,15 @@ use crustline_node::panel::access::{Access, Code};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::book::{Action, Book, Decision, Listed, Note, Status};
+use crate::book::{Action, Book, Decision, List, Note, Status};
 use crate::content::{Content, Edit, Key};
 use crate::daily;
 use crate::look::{Look, Seen};
-use crate::publish::{Published, Publisher};
+use crate::publish::{PlaceState, Published, Publisher};
 use crate::release::{self, Releases};
 
-const MAX_BODY: usize = 256 * 1024;
+/// Two pictures in Base64.
+const MAX_BODY: usize = 512 * 1024;
 const NOTES: usize = 100;
 
 pub struct Desk {
@@ -80,7 +81,14 @@ impl Desk {
     }
 
     pub async fn refresh(&self) {
-        let result = self.look.servers().await;
+        let update = async {
+            if let Some(publisher) = &self.publisher
+                && let Err(error) = publisher.update().await
+            {
+                eprintln!("{error:#}");
+            }
+        };
+        let (result, ()) = tokio::join!(self.look.servers(), update);
         let mut seen = self.seen.lock().await;
         match result {
             Ok(servers) => {
@@ -263,8 +271,12 @@ struct Row {
     fingerprint: Option<String>,
     approved: Option<Content>,
     edit: Edit,
-    /// `approved` with the edit.
+    /// What players see, or `None` if they do not see it.
     shown: Option<Content>,
+    /// It is above those that nobody has looked at.
+    is_listed: bool,
+    /// It waits for a decision, because its name is that of a server in the list.
+    is_held: bool,
     players: u64,
     max_players: u64,
     hubs: usize,
@@ -280,26 +292,39 @@ struct Overview {
     seen_at: u64,
     problem: Option<String>,
     /// What the decisions amount to.
-    list: Vec<Listed>,
+    list: List,
     published: Option<Published>,
-    /// Nothing can be published before there is a decision about these.
-    undecided: Vec<Listed>,
+    /// Where players look for it.
+    places: Vec<PlaceState>,
     can_publish: bool,
     can_release: bool,
     journal: Vec<Note>,
 }
 
 impl Row {
-    fn new(key: Key, decision: Option<&Decision>, seen: Option<&Seen>) -> Self {
+    fn new(key: Key, decision: Option<&Decision>, seen: Option<&Seen>, list: &List) -> Self {
         let now = seen.map(|seen| seen.content.clone());
-        let status = decision.map_or(Status::New, |decision| decision.status(now.as_ref()));
+        let nobody = Decision::new(key.clone());
+        let decision = decision.unwrap_or(&nobody);
+        let shown = decision.shown(now.as_ref());
+        let is_refused = list.refused.contains(&key.id);
+        let name = shown.as_ref().map_or("", |shown| &shown.name);
+        let is_held = !is_refused && list.is_held(&key.id, name);
+        let status = match decision.status(now.as_ref()) {
+            _ if is_refused => Status::Blocked,
+            // No picture is needed for that decision.
+            Status::Plain | Status::Rejected if is_held => Status::New,
+            status => status,
+        };
         Self {
-            key,
             status,
             fingerprint: now.as_ref().map(Content::fingerprint),
-            approved: decision.and_then(|decision| decision.approved.clone()),
-            edit: decision.map_or_else(Edit::default, |decision| decision.edit.clone()),
-            shown: decision.and_then(Decision::shown),
+            approved: decision.approved.clone(),
+            edit: decision.edit.clone(),
+            shown: shown.filter(|_| !is_refused && !is_held),
+            is_listed: list.servers.iter().any(|server| server.id == key.id),
+            is_held,
+            key,
             players: seen.map_or(0, |seen| seen.players),
             max_players: seen.map_or(0, |seen| seen.max_players),
             hubs: seen.map_or(0, |seen| seen.hubs),
@@ -311,39 +336,33 @@ impl Row {
     }
 }
 
-/// Servers that players have, and about which nothing was decided here, such as
-/// those of a list that was signed by hand. Publishing would silently drop
-/// them. They count even if no Hub lists them, or none answers.
-fn undecided(book: &Book, published: Option<&Published>) -> Vec<Listed> {
-    let servers = published.into_iter().flat_map(|list| &list.servers);
-    let is_decided = |id: &str| book.decisions().iter().any(|made| made.key.id == id);
-    let servers = servers.filter(|server| !is_decided(&server.id));
-    servers.cloned().collect()
-}
-
 async fn overview(State(desk): State<Arc<Desk>>) -> Result<Json<Overview>, Failure> {
     let seen = desk.seen.lock().await;
     let book = desk.book.lock().await;
+    let publisher = desk.publisher.as_ref();
+    let (published, places) = match publisher {
+        Some(publisher) => (publisher.published().await?, publisher.places().await),
+        None => (None, Vec::new()),
+    };
+    let list = book.list(published.as_ref().map(|published| &published.list));
     let find = |key: &Key| seen.servers.iter().find(|seen| seen.key == *key);
     // Those with a decision first, in the order of the launcher.
     let decided = book.decisions().iter();
     let decided = decided.map(|decision| {
         let key = &decision.key;
-        Row::new(key.clone(), Some(decision), find(key))
+        Row::new(key.clone(), Some(decision), find(key), &list)
     });
     let others = seen.servers.iter();
     let others = others.filter(|seen| book.decision(&seen.key).is_none());
-    let others = others.map(|seen| Row::new(seen.key.clone(), None, Some(seen)));
-    let publisher = desk.publisher.as_ref();
-    let published = publisher.map(Publisher::published).transpose()?.flatten();
+    let others = others.map(|seen| Row::new(seen.key.clone(), None, Some(seen), &list));
     Ok(Json(Overview {
         rows: decided.chain(others).collect(),
         hubs: desk.look.hub_count(),
         seen_at: seen.at,
         problem: seen.problem.clone(),
-        list: book.list(),
-        undecided: undecided(&book, published.as_ref()),
+        list,
         published,
+        places,
         can_publish: publisher.is_some(),
         can_release: desk.releases.is_some(),
         journal: book.journal(NOTES)?,
@@ -411,8 +430,9 @@ async fn decide(
 struct Change {
     key: Key,
     edit: Edit,
-    /// A new picture in Base64. It counts instead of the one in `edit`.
+    /// New pictures in Base64. They count instead of those in `edit`.
     file: Option<String>,
+    project_file: Option<String>,
 }
 
 async fn edit(
@@ -423,30 +443,61 @@ async fn edit(
         key,
         mut edit,
         file,
+        project_file,
     }) = body?;
-    let is_line = |text: &String| text.is_empty() || About::is_summary(text);
-    if !edit.summary.as_ref().is_none_or(is_line) {
-        return Err(Failure::Refused("bad-summary"));
+    let is_line = |text: &Option<String>| {
+        let mut text = text.iter().filter(|text| !text.is_empty());
+        text.all(|text| About::is_summary(text))
+    };
+    let texts = [
+        &edit.name,
+        &edit.mode,
+        &edit.summary,
+        &edit.project_name,
+        &edit.project_summary,
+    ];
+    let is_mode = |mode: &String| mode.chars().count() <= About::MAX_MODE;
+    if !texts.into_iter().all(is_line) || !edit.mode.as_ref().is_none_or(is_mode) {
+        return Err(Failure::Refused("bad-text"));
     }
+    let content = {
+        let view = state.seen.lock().await;
+        let mut servers = view.servers.iter();
+        servers
+            .find(|seen| seen.key == key)
+            .map(|seen| seen.content.clone())
+    };
     let mut book = state.book.lock().await;
-    let decision = book.decision(&key);
-    let decision = decision.filter(|decision| decision.approved.is_some());
-    let decision = decision.ok_or(Failure::Refused("not-approved"))?;
-    if let Some(file) = file {
-        let bytes = BASE64_STANDARD.decode(file);
-        let bytes = bytes.map_err(|_| Failure::Refused("malformed"))?;
-        let picture = Picture::new(bytes, Size::List);
-        let picture = picture.map_err(|_| Failure::Refused("bad-picture"))?;
-        let hash = hex::encode(picture.hash().0);
-        book.keep_picture(&hash, picture.bytes())?;
-        edit.picture = Some(hash);
-    } else if edit.picture.as_ref().is_some_and(|hash| !hash.is_empty())
-        && edit.picture != decision.edit.picture
-    {
-        // Only pictures that came through here are kept.
-        return Err(Failure::Refused("no-picture"));
+    let known = book.decision(&key).map(|decision| decision.edit.clone());
+    if content.is_none() && known.is_none() {
+        return Err(Failure::Refused("gone"));
     }
-    book.edit(&key, edit, system_clock())?;
+    let known = known.unwrap_or_default();
+    let mut files = Vec::new();
+    for (file, place, known) in [
+        (file, &mut edit.picture, known.picture),
+        (
+            project_file,
+            &mut edit.project_picture,
+            known.project_picture,
+        ),
+    ] {
+        if let Some(file) = file {
+            let bytes = BASE64_STANDARD.decode(file);
+            let bytes = bytes.map_err(|_| Failure::Refused("malformed"))?;
+            let picture = Picture::new(bytes, Size::List);
+            let picture = picture.map_err(|_| Failure::Refused("bad-picture"))?;
+            *place = Some(hex::encode(picture.hash().0));
+            files.push(picture);
+        } else if place.as_ref().is_some_and(|hash| !hash.is_empty()) && *place != known {
+            // Only pictures that came through here are kept.
+            return Err(Failure::Refused("no-picture"));
+        }
+    }
+    for picture in files {
+        book.keep_picture(&hex::encode(picture.hash().0), picture.bytes())?;
+    }
+    book.edit(&key, edit, content.as_ref(), system_clock())?;
     drop(book);
     overview(state).await
 }
@@ -479,7 +530,7 @@ async fn picture(
 /// Both lists as the page showed them.
 #[derive(Deserialize)]
 struct Publication {
-    list: Vec<Listed>,
+    list: List,
     published: Option<Published>,
 }
 
@@ -499,15 +550,14 @@ async fn publish(
         let mut pictures = BTreeMap::new();
         {
             let book = desk.book.lock().await;
-            if book.list() != wanted.list {
+            // The publisher makes sure that `published` is what players have.
+            let published = wanted.published.as_ref().map(|published| &published.list);
+            if book.list(published) != wanted.list {
                 return Err(Failure::Refused("outdated"));
             }
-            // The publisher makes sure that this is what players have.
-            if !undecided(&book, wanted.published.as_ref()).is_empty() {
-                return Err(Failure::Refused("undecided"));
-            }
-            for hash in wanted.list.iter().flat_map(Listed::pictures) {
-                let picture = book.picture(hash);
+            for hash in wanted.list.pictures() {
+                // Those of a server without a decision here are with the published list.
+                let picture = book.picture(hash).or_else(|| publisher.picture(hash));
                 let picture = picture.ok_or(Failure::Refused("lost-picture"))?;
                 pictures.insert(hash.clone(), picture);
             }

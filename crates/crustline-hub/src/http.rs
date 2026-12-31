@@ -86,6 +86,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/crustline/v1/pictures", post(take_picture))
         .route("/crustline/v1/pictures/wanted", post(wanted_pictures))
         .route("/crustline/v1/pictures/{hash}", get(picture))
+        .route("/crustline/v1/approved", get(approved).post(take_approved))
         .route("/crustline/v1/hubs", get(hubs))
         .route("/crustline/v1/sync/log", get(sync_log))
         .route("/crustline/v1/sync/heads", get(sync_heads))
@@ -319,6 +320,32 @@ async fn picture(
         (header::CACHE_CONTROL, "public, max-age=86400"),
     ];
     Ok((headers, picture.into_bytes()).into_response())
+}
+
+/// The file itself, as it was signed.
+async fn approved(State(hub): State<Arc<Hub>>) -> Result<Response, Failure> {
+    let file = hub.with_store(|store, _| store.approved_list()).await?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CACHE_CONTROL, "public, max-age=60"),
+    ];
+    Ok((headers, file.ok_or(Failure::NotFound)?).into_response())
+}
+
+async fn take_approved(State(hub): State<Arc<Hub>>, body: Bytes) -> Result<Cbor, Failure> {
+    let Ok(Value::Bytes(file)) = cbor::decode(&body) else {
+        return Err(Failure::BadRequest("expected a CBOR byte string"));
+    };
+    let reception = hub.with_store(move |store, _| {
+        let is_carried = store.carries_approved_list();
+        is_carried
+            .then(|| store.take_approved_list(&file))
+            .transpose()
+    });
+    // Like a Hub that does not know the list at all.
+    let reception = reception.await?.ok_or(Failure::NotFound)?;
+    Ok(Cbor(Value::text(reception.as_str())))
 }
 
 async fn hubs(State(hub): State<Arc<Hub>>) -> Result<Cbor, Failure> {
