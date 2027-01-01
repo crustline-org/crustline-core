@@ -129,6 +129,24 @@ impl HubClient {
         Ok(())
     }
 
+    /// The list of servers that the owner of a launcher has signed, if the Hub carries
+    /// one. Not verified.
+    pub async fn approved(&self) -> Result<Option<Vec<u8>>> {
+        self.connector.get("approved", &[]).await
+    }
+
+    /// Gives the Hub a newer list, and returns its answer. `None` if it carries none.
+    pub async fn give_approved(&self, file: &[u8]) -> Result<Option<String>> {
+        let body = cbor::encode(&Value::Bytes(file.into()));
+        let Some(answer) = self.connector.post("approved", body).await? else {
+            return Ok(None);
+        };
+        match decode(&answer)? {
+            Value::Text(code) => Ok(Some(code)),
+            _ => anyhow::bail!(MALFORMED),
+        }
+    }
+
     /// `None` if the Hub does not have the picture. Another one may.
     pub async fn picture(&self, hash: PictureHash, size: Size) -> Result<Option<Picture>> {
         self.connector.picture(hash, size).await

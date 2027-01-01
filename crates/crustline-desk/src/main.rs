@@ -1,19 +1,24 @@
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use crustline_approved::Key;
+use crustline_client::hub::HubClient;
 use crustline_core::record::Network;
 use crustline_desk::book::Book;
 use crustline_desk::github::GitHub;
 use crustline_desk::look::Look;
 use crustline_desk::page::Desk;
-use crustline_desk::publish::Publisher;
+use crustline_desk::publish::{self, Place, Publisher};
 use crustline_desk::release::Releases;
+use crustline_desk::storage::Storage;
 use crustline_net::hub::HubAddress;
 use crustline_net::outgoing::AddressRange;
 use crustline_node::panel::access;
+use reqwest::Url;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -33,12 +38,22 @@ struct Options {
     /// Network identifier, 16 hexadecimal digits.
     #[arg(long, value_parser = parse_network)]
     network: Network,
-    /// A clone of the repository of the launcher, on its branch `main`. Without
-    /// it, the desk only collects decisions.
-    #[arg(long, value_name = "DIRECTORY")]
-    launcher: Option<PathBuf>,
-    /// Address of a folder in which players find the pictures of the launcher's
-    /// repository, such as that of a CDN. Can be repeated.
+    /// Whose signature launchers accept: P-256 as SEC1, in hexadecimal digits. Can be
+    /// repeated. Without it, the desk only collects decisions.
+    #[arg(long = "approved-key", value_name = "KEY")]
+    owners: Vec<Key>,
+    /// A signed list to begin with, if neither the desk nor any place has a newer one.
+    #[arg(long, value_name = "FILE")]
+    first: Option<PathBuf>,
+    /// A storage zone of Bunny for the list and its pictures, such as
+    /// https://storage.bunnycdn.com/zone/. The Hubs get them, too.
+    #[arg(long, value_name = "URL", requires = "storage_password")]
+    storage: Option<Url>,
+    /// A file with the password of the storage zone.
+    #[arg(long, value_name = "FILE")]
+    storage_password: Option<PathBuf>,
+    /// Address of a folder in which players find the pictures, such as that of a CDN
+    /// that takes them from the storage. Can be repeated.
     #[arg(long, value_name = "URL")]
     pictures: Vec<String>,
     /// The key that signs the list, as `crust-release` names it.
@@ -120,19 +135,35 @@ async fn main() -> Result<()> {
         return releases.send().await;
     }
     let book = Book::open(&options.data)?;
-    let publisher = options.launcher.map(|clone| Publisher {
-        clone,
-        signer: options.signer,
-        key: options.key,
-        network: hex::encode(options.network.0),
-        pictures: options.pictures,
-        directory: options.data.clone(),
-    });
-    if let Some(publisher) = &publisher {
-        let updated = publisher.update().await;
-        updated.context("cannot update the clone of the launcher")?;
-        publisher.published()?;
+    let mut places = Vec::new();
+    if let Some(folder) = options.storage {
+        let password = options.storage_password.unwrap_or_default();
+        // The Hubs are enough, so the desk opens without it.
+        let storage = fs::read_to_string(&password)
+            .with_context(|| format!("cannot read {}", password.display()))
+            .and_then(|password| Storage::new(folder, &password));
+        let storage = storage.map_err(|error| format!("{error:#}"));
+        places.push(("Bunny".to_owned(), Place::Storage(storage)));
     }
+    places.extend(options.hubs.iter().map(|hub| {
+        let client = HubClient::new(hub.clone(), options.network);
+        (format!("{}:{}", hub.host(), hub.port()), Place::Hub(client))
+    }));
+    let first = options.first.map(fs::read).transpose();
+    let first = first.context("cannot read the list to begin with")?;
+    let publisher = (!options.owners.is_empty()).then(|| {
+        Publisher::new(publish::Options {
+            signer: options.signer,
+            key: options.key,
+            owners: options.owners,
+            network: options.network,
+            pictures: options.pictures,
+            directory: options.data.clone(),
+            places,
+            first,
+        })
+    });
+    let publisher = publisher.transpose()?;
     let look = Look::new(options.network, options.hubs, options.allowed_networks);
     let desk = Arc::new(Desk::new(look, book, publisher, releases)?);
     let listener = TcpListener::bind(("127.0.0.1", options.port)).await?;

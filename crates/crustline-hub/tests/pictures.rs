@@ -5,13 +5,18 @@ mod common;
 use std::sync::Arc;
 
 use common::{MINUTE, NET, NOW, Server, picture};
+use crustline_approved::{Key, PURPOSE};
+use crustline_client::hub::HubClient;
 use crustline_core::picture::{Picture, Size};
 use crustline_core::profile::{self, JoinScreen};
 use crustline_core::record::Draft;
 use crustline_hub::client::HttpPeer;
 use crustline_hub::http::{Hub, router};
 use crustline_hub::store::{MAX_PICTURES, PictureDesk, Reception, Store};
-use crustline_hub::sync::{pull, pull_pictures};
+use crustline_hub::sync::{pull, pull_approved, pull_pictures};
+use p256::ecdsa::signature::Signer as _;
+use p256::ecdsa::{Signature, SigningKey};
+use serde_json::json;
 use tokio::net::TcpListener;
 
 const GAME: &str = "org.example.game";
@@ -274,4 +279,110 @@ fn only_a_join_screen_may_have_a_large_picture() {
     assert!(store.publish(&[profile.wire()], NOW).unwrap()[0].is_ok());
     let reception = store.take_picture(&large, NOW).unwrap();
     assert_eq!(reception, Reception::Accepted);
+}
+
+/// A list with these pictures, as `crust-release approve` signs it.
+fn sign_list(seed: u8, version: u64, pictures: &[&Picture]) -> Vec<u8> {
+    let cards = pictures
+        .iter()
+        .map(|picture| json!({ "game": GAME, "picture": hex::encode(picture.hash().0) }));
+    let server = json!({ "id": "00".repeat(32), "name": "A", "cards": cards.collect::<Vec<_>>() });
+    let list = json!({ "network": hex::encode(NET.0), "version": version, "servers": [server] });
+    let text = list.to_string();
+    let signature: Signature = owner(seed).sign(&[PURPOSE, text.as_bytes()].concat());
+    let signature = hex::encode(signature.to_der());
+    let file = json!({ "signed": text, "signature": signature });
+    file.to_string().into()
+}
+
+fn owner(seed: u8) -> SigningKey {
+    SigningKey::from_slice(&[seed; 32]).unwrap()
+}
+
+fn owner_key(seed: u8) -> Key {
+    let key = owner(seed).verifying_key().to_encoded_point(true);
+    hex::encode(key).parse().unwrap()
+}
+
+#[test]
+fn an_approved_picture_needs_no_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let (first, second) = (picture(1, 100), picture(2, Size::Screen.max_bytes()));
+    let mut store = Store::open(&path, NET).unwrap();
+    let old = sign_list(1, 5, &[&first]);
+    // This Hub does not know the owner yet.
+    assert_eq!(store.take_approved_list(&old).unwrap(), Reception::Unwanted);
+    store.set_approved_keys(vec![owner_key(1)]).unwrap();
+    assert_eq!(store.take_approved_list(&old).unwrap(), Reception::Accepted);
+    assert_eq!(store.missing_pictures(9, NOW).unwrap(), [first.hash()]);
+    let reception = store.take_picture(&first, NOW).unwrap();
+    assert_eq!(reception, Reception::Accepted);
+    store.purge(NOW).unwrap();
+    assert!(has(&store, &first, NOW));
+
+    for (list, reception) in [
+        (sign_list(2, 6, &[]), Reception::Unwanted),
+        (sign_list(1, 4, &[]), Reception::Duplicate),
+        (sign_list(1, 6, &[&second]), Reception::Accepted),
+    ] {
+        assert_eq!(store.take_approved_list(&list).unwrap(), reception);
+    }
+    assert!(!has(&store, &first, NOW));
+    let reception = store.take_picture(&second, NOW).unwrap();
+    assert_eq!(reception, Reception::Accepted);
+
+    // It survives a restart, but not a change of the owner.
+    store.close().unwrap();
+    let mut store = Store::open(&path, NET).unwrap();
+    let keys = vec![owner_key(2), owner_key(1)];
+    store.set_approved_keys(keys).unwrap();
+    let list = sign_list(1, 6, &[&second]);
+    assert_eq!(store.approved_list().unwrap(), Some(list));
+    assert!(has(&store, &second, NOW));
+    PictureDesk::open(&path)
+        .unwrap()
+        .block(second.hash().0)
+        .unwrap();
+    assert!(!has(&store, &second, NOW));
+    store.set_approved_keys(vec![owner_key(2)]).unwrap();
+    assert_eq!(store.approved_list().unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_approved_list_spreads_from_hub_to_hub() {
+    let hub = |keys: Vec<Key>| {
+        let mut store = Store::in_memory(NET).unwrap();
+        store.set_approved_keys(keys).unwrap();
+        Arc::new(Hub::new(store, || NOW))
+    };
+    let (a, b) = (hub(vec![owner_key(1)]), hub(vec![owner_key(1)]));
+    let other = hub(Vec::new());
+    let shown = picture(1, 100);
+    let list = sign_list(1, 1, &[&shown]);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(a.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = HubClient::new(address.parse().unwrap(), NET);
+    assert_eq!(client.approved().await.unwrap(), None);
+    let answer = client.give_approved(&list).await.unwrap();
+    assert_eq!(answer.as_deref(), Some("accepted"));
+    let pictures = std::slice::from_ref(&shown);
+    client.give_pictures(pictures).await.unwrap();
+
+    let peer = HttpPeer::new(address.parse().unwrap(), NET);
+    for hub in [&b, &other] {
+        pull_approved(hub, &peer).await.unwrap();
+        pull_pictures(hub, &peer).await.unwrap();
+    }
+    let has_all = b.with_store(move |store, now| {
+        Ok(store.approved_list()? == Some(list) && has(store, &shown, now))
+    });
+    assert!(has_all.await.unwrap());
+    let list = other.with_store(|store, _| store.approved_list());
+    assert_eq!(list.await.unwrap(), None);
+    let peer = serve(&other).await;
+    assert_eq!(peer.approved().await.unwrap(), None);
 }

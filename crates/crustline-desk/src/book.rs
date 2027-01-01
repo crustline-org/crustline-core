@@ -3,7 +3,7 @@
 //! The pictures are kept because a Hub forgets one as soon as its server names
 //! another, and then nobody could compare them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use crustline_net::private_file;
 use serde::{Deserialize, Serialize};
 
-use crate::content::{Content, Edit, Key, is_hidden};
+use crate::content::{Content, Edit, Gallery, Key, is_hidden, or_nothing};
 
 const FILE: &str = "decisions.json";
 const JOURNAL: &str = "journal.jsonl";
@@ -22,11 +22,14 @@ const LOCK: &str = "desk.lock";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
     pub key: Key,
-    /// What the server said when it was approved.
+    /// What the server said when its pictures were approved.
     pub approved: Option<Content>,
-    /// The last content that was refused. If there is an approved one as well,
-    /// players still see that.
+    /// The last content whose pictures were refused. If there is an approved one as
+    /// well, players still see those pictures.
     pub rejected: Option<Content>,
+    /// What the server said at the last decision or edit.
+    #[serde(default)]
+    pub last: Option<Content>,
     #[serde(default)]
     pub edit: Edit,
     /// Never shown, whatever it says.
@@ -36,21 +39,26 @@ pub struct Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
+    /// It has pictures that nobody has looked at.
     New,
-    /// It says something else than what was approved.
+    /// It has other pictures than those that were approved.
     Changed,
     Approved,
+    /// Players see it without its pictures.
     Rejected,
+    /// Players see it, and it has no pictures.
+    Plain,
     Blocked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
+    /// Shows its pictures, and puts it above those that nobody has looked at.
     Approve,
-    /// Takes it off the list.
+    /// Shows none of its pictures. The server stays.
     Reject,
-    /// Refuses only what it says now. Players still see what was approved.
+    /// Refuses only its new pictures. Players still see the approved ones.
     Keep,
     Block,
     Unblock,
@@ -59,36 +67,109 @@ pub enum Action {
     Down,
 }
 
-/// One approved server, as it is to be published.
+/// What players get, as `crust-release approve` reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct List {
+    /// Shows also servers that are not named, without pictures.
+    pub open: bool,
+    /// ServerIDs.
+    pub refused: BTreeSet<String>,
+    /// Pictures, for the page of their owner.
+    pub rejected: BTreeSet<String>,
+    pub servers: Vec<Listed>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     /// ServerID.
     pub id: String,
-    /// Only for people who read the list.
+    /// New servers cannot take it.
     pub name: String,
-    /// `None` in a list from before there were cards. Then players see what the
-    /// server says.
+    /// `None` if nothing was decided about it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cards: Option<Vec<Card>>,
 }
 
-/// What players see of a server in one game.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The pictures that players see of a server in one game, and texts in place of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Card {
     pub game: String,
     #[serde(flatten)]
-    pub content: Content,
+    pub about: CardAbout,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<CardScreen>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<CardProject>,
+    /// Which pictures are not those of the server, for the page of its owner.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
 }
 
-impl Listed {
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardAbout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardScreen {
+    pub picture: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardProject {
+    pub id: String,
+    #[serde(flatten)]
+    pub about: CardAbout,
+}
+
+impl List {
     pub fn pictures(&self) -> impl Iterator<Item = &String> {
-        let cards = self.cards.iter().flatten();
-        cards.flat_map(|card| card.content.pictures())
+        let cards = self.servers.iter().flat_map(|server| &server.cards);
+        cards.flatten().flat_map(|card| {
+            let screen = card.screen.as_ref();
+            let project = card.project.as_ref();
+            let pictures = [
+                card.about.picture.as_ref(),
+                screen.and_then(|screen| screen.picture.as_ref()),
+                project.and_then(|project| project.about.picture.as_ref()),
+            ];
+            pictures.into_iter().flatten()
+        })
     }
+
+    /// Whether players do not see the server, because it has the name of another one
+    /// that is in the list.
+    pub fn is_held(&self, id: &str, name: &str) -> bool {
+        let name = plain(name);
+        let is_listed = self.servers.iter().any(|server| server.id == id);
+        let mut names = self.servers.iter().map(|server| plain(&server.name));
+        !is_listed && !name.is_empty() && names.any(|other| other == name)
+    }
+}
+
+/// Without what the eye does not notice. Launchers compare names in the same way.
+fn plain(name: &str) -> String {
+    let letters = name.chars().filter(|c| c.is_alphanumeric());
+    letters.flat_map(char::to_lowercase).collect()
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Contents {
+    /// 0 is from when a rejected server was not shown at all.
+    #[serde(default)]
+    version: u32,
     /// In the order in which players see them.
     decisions: Vec<Decision>,
 }
@@ -97,7 +178,7 @@ struct Contents {
 pub struct Note {
     /// Unix milliseconds.
     pub at: u64,
-    /// An action, `publish`, `sign` or `release`.
+    /// An action, `edit`, `publish`, `sign` or `release`.
     pub action: String,
     pub key: Option<Key>,
     pub content: Option<Content>,
@@ -114,38 +195,132 @@ pub struct Book {
 }
 
 impl Decision {
-    fn new(key: Key) -> Self {
+    /// About a server of which nothing is known.
+    pub fn new(key: Key) -> Self {
         Self {
             key,
             approved: None,
             rejected: None,
+            last: None,
             edit: Edit::default(),
             is_blocked: false,
         }
     }
 
-    /// What players see, if the server is on the list.
-    pub fn shown(&self) -> Option<Content> {
-        let approved = self.approved.clone()?;
-        Some(self.edit.apply(approved))
+    /// What players see. `now` is what the server says, or `None` if no Hub lists it.
+    pub fn shown(&self, now: Option<&Content>) -> Option<Content> {
+        let mut shown = now.or(self.base())?.clone();
+        let card = self.card();
+        let change = |own: &mut Option<String>, text: &Option<String>| {
+            if let Some(text) = text {
+                *own = or_nothing(text);
+            }
+        };
+        if let Some(name) = &card.about.name {
+            shown.name.clone_from(name);
+        }
+        change(&mut shown.mode, &card.about.mode);
+        change(&mut shown.summary, &card.about.summary);
+        shown.picture = card.about.picture;
+        if let Some(screen) = &mut shown.screen {
+            screen.picture = card.screen.and_then(|screen| screen.picture);
+        }
+        if let Some(tile) = &mut shown.project {
+            let project = card.project.filter(|project| project.id == tile.id);
+            let about = project.map(|project| project.about).unwrap_or_default();
+            if let Some(name) = about.name {
+                tile.name = name;
+            }
+            change(&mut tile.summary, &about.summary);
+            tile.picture = about.picture;
+        }
+        Some(shown)
     }
 
-    /// `now` is what the server says, or `None` if no Hub lists it.
+    fn base(&self) -> Option<&Content> {
+        let last = self.last.as_ref();
+        last.or(self.approved.as_ref()).or(self.rejected.as_ref())
+    }
+
+    fn card(&self) -> Card {
+        let gallery = self.approved.as_ref().map(Content::gallery);
+        let edit = &self.edit;
+        // The picture of the owner counts, also if it is none.
+        let picture = |edit: &Option<String>, approved: Option<&String>| match edit {
+            Some(own) => or_nothing(own),
+            None => approved.cloned(),
+        };
+        let project = self.base().and_then(|base| base.project.as_ref());
+        let project = project.map(|project| {
+            let approved = gallery.and_then(|gallery| gallery.project);
+            let approved = approved.filter(|(id, _)| *id == &project.id);
+            CardProject {
+                id: project.id.clone(),
+                about: CardAbout {
+                    name: edit.project_name.clone(),
+                    mode: None,
+                    summary: edit.project_summary.clone(),
+                    picture: picture(&edit.project_picture, approved.map(|(_, hash)| hash)),
+                },
+            }
+        });
+        let screen = gallery.and_then(|gallery| gallery.screen);
+        let edited = [
+            ("picture", &edit.picture),
+            ("project.picture", &edit.project_picture),
+        ];
+        let edited = edited.into_iter().filter(|(_, own)| own.is_some());
+        Card {
+            game: self.key.game.clone(),
+            about: CardAbout {
+                name: edit.name.clone(),
+                mode: edit.mode.clone(),
+                summary: edit.summary.clone(),
+                picture: picture(&edit.picture, gallery.and_then(|gallery| gallery.picture)),
+            },
+            screen: screen.map(|hash| CardScreen {
+                picture: Some(hash.clone()),
+            }),
+            project,
+            edited: edited.map(|(name, _)| name.to_owned()).collect(),
+        }
+    }
+
     pub fn status(&self, now: Option<&Content>) -> Status {
         if self.is_blocked {
             return Status::Blocked;
         }
-        match (now, &self.approved, &self.rejected) {
-            (None, Some(_), _) => Status::Approved,
-            (Some(now), Some(approved), _) if now == approved => Status::Approved,
-            // The change was refused, and the approved content stays.
-            (Some(now), Some(_), Some(rejected)) if now == rejected => Status::Approved,
-            (Some(now), None, Some(rejected)) if now == rejected => Status::Rejected,
-            (None, None, Some(_)) => Status::Rejected,
-            (_, Some(_), _) => Status::Changed,
-            (_, None, _) => Status::New,
+        let approved = self.approved.as_ref().map(Content::gallery);
+        let rejected = self.rejected.as_ref().map(Content::gallery);
+        let Some(now) = now.map(Content::gallery) else {
+            return match (approved, rejected) {
+                (Some(_), _) => Status::Approved,
+                (None, Some(_)) => Status::Rejected,
+                (None, None) => Status::Plain,
+            };
+        };
+        let is_rejected = rejected == Some(now);
+        match approved {
+            // The change was refused, and the approved pictures stay.
+            Some(approved) if is_rejected || covers(&approved, &now) => Status::Approved,
+            Some(_) => Status::Changed,
+            None if now.is_empty() => Status::Plain,
+            None if is_rejected => Status::Rejected,
+            None => Status::New,
         }
     }
+
+    /// Whether the list names it, and so puts it above those that nobody has looked at.
+    pub fn is_listed(&self) -> bool {
+        !self.is_blocked && (self.approved.is_some() || self.edit != Edit::default())
+    }
+}
+
+/// Whether nothing in `now` needs another look.
+fn covers(approved: &Gallery, now: &Gallery) -> bool {
+    (now.picture.is_none() || now.picture == approved.picture)
+        && (now.screen.is_none() || now.screen == approved.screen)
+        && (now.project.is_none() || now.project == approved.project)
 }
 
 impl Book {
@@ -155,7 +330,7 @@ impl Book {
         let lock = File::create(directory.join(LOCK)).with_context(context)?;
         ensure!(lock.try_lock().is_ok(), "the desk is already open");
         let path = directory.join(FILE);
-        let contents = match fs::read(&path) {
+        let mut contents: Contents = match fs::read(&path) {
             // A damaged file must not look like an empty one: publishing it
             // would take every server out of the launcher.
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -163,6 +338,13 @@ impl Book {
             Err(error) if error.kind() == ErrorKind::NotFound => Contents::default(),
             Err(error) => return Err(error).with_context(context),
         };
+        if contents.version == 0 {
+            // They would come back to players by themselves.
+            for decision in &mut contents.decisions {
+                decision.is_blocked |= decision.approved.is_none() && decision.rejected.is_some();
+            }
+            contents.version = 1;
+        }
         Ok(Self {
             directory: directory.into(),
             contents,
@@ -179,8 +361,8 @@ impl Book {
         decisions.find(|decision| decision.key == *key)
     }
 
-    /// `content` is what the owner has looked at. Only approving and rejecting
-    /// need it.
+    /// `content` is what the owner has looked at. Only decisions about
+    /// pictures need it.
     pub fn decide(
         &mut self,
         key: &Key,
@@ -195,6 +377,9 @@ impl Book {
             decisions.len() - 1
         });
         let decision = &mut decisions[index];
+        if let Some(content) = content {
+            decision.last = Some(content.clone());
+        }
         let seen = || content.cloned().context("no Hub lists this server now");
         match action {
             Action::Approve => {
@@ -205,7 +390,6 @@ impl Book {
             Action::Reject => {
                 decision.rejected = Some(seen()?);
                 decision.approved = None;
-                decision.edit = Edit::default();
             }
             Action::Keep => {
                 ensure!(decision.approved.is_some(), "nothing was approved");
@@ -236,55 +420,86 @@ impl Book {
             content: content.cloned(),
             version: None,
         })?;
-        self.save(Contents { decisions })
+        self.save(decisions)
     }
 
-    /// Puts words and a picture in place of those of an approved server.
-    pub fn edit(&mut self, key: &Key, edit: Edit, now: u64) -> Result<()> {
+    /// Puts words and pictures in place of those of a server. `content` is what it says
+    /// now, if a Hub lists it.
+    pub fn edit(
+        &mut self,
+        key: &Key,
+        edit: Edit,
+        content: Option<&Content>,
+        now: u64,
+    ) -> Result<()> {
         let mut decisions = self.contents.decisions.clone();
-        let decision = decisions.iter_mut().find(|decision| decision.key == *key);
-        let decision = decision.context("nothing was decided about this server")?;
+        let index = decisions.iter().position(|decision| decision.key == *key);
+        let index = index.unwrap_or_else(|| {
+            decisions.push(Decision::new(key.clone()));
+            decisions.len() - 1
+        });
+        let decision = &mut decisions[index];
+        if let Some(content) = content {
+            decision.last = Some(content.clone());
+        }
         decision.edit = edit;
-        let content = decision.shown().context("this server is not approved")?;
+        let shown = decision.shown(None);
+        let shown = shown.context("no Hub lists this server now")?;
         self.note(&Note {
             at: now,
             action: "edit".into(),
             key: Some(key.clone()),
-            content: Some(content),
+            content: Some(shown),
             version: None,
         })?;
-        self.save(Contents { decisions })
+        self.save(decisions)
     }
 
-    /// The servers that players may see. Older launchers do not read for which
-    /// games, so one that is blocked for a game is left out completely.
-    pub fn list(&self) -> Vec<Listed> {
-        let decisions = || self.contents.decisions.iter();
-        let is_blocked = |id: &str| {
-            let mut same = decisions().filter(|decision| decision.key.id == id);
-            same.any(|decision| decision.is_blocked)
-        };
-        let mut listed: Vec<Listed> = Vec::new();
-        for decision in decisions() {
+    /// What players are to get. Servers of the `published` list about which nothing was
+    /// decided here stay in it, such as those of a list that was signed by hand.
+    pub fn list(&self, published: Option<&List>) -> List {
+        let decisions = &self.contents.decisions;
+        let is_decided = |id: &String| decisions.iter().any(|made| made.key.id == *id);
+        // Launchers do not read for which game a server is refused.
+        let blocked = decisions.iter().filter(|decision| decision.is_blocked);
+        let mut refused: BTreeSet<_> = blocked.map(|decision| decision.key.id.clone()).collect();
+        let mut places = BTreeMap::new();
+        let mut servers: Vec<Listed> = Vec::new();
+        for decision in decisions.iter().filter(|decision| decision.is_listed()) {
             let id = &decision.key.id;
-            let Some(content) = decision.shown().filter(|_| !is_blocked(id)) else {
+            if refused.contains(id) {
                 continue;
-            };
-            let name = plain_name(&content.name, id);
-            let card = Card {
-                game: decision.key.game.clone(),
-                content,
-            };
-            match listed.iter_mut().find(|other| other.id == *id) {
-                Some(same) => same.cards.get_or_insert_default().push(card),
-                None => listed.push(Listed {
+            }
+            let name = decision.shown(None).map(|shown| shown.name);
+            let name = plain_name(&name.unwrap_or_default(), id);
+            let place = *places.entry(id).or_insert_with(|| {
+                servers.push(Listed {
                     id: id.clone(),
                     name,
-                    cards: Some(vec![card]),
-                }),
-            }
+                    cards: None,
+                });
+                servers.len() - 1
+            });
+            let cards = &mut servers[place].cards;
+            cards.get_or_insert_default().push(decision.card());
         }
-        listed
+        let kept = published.into_iter().flat_map(|list| &list.servers);
+        servers.extend(kept.filter(|server| !is_decided(&server.id)).cloned());
+        let kept = published.into_iter().flat_map(|list| &list.refused);
+        refused.extend(kept.filter(|id| !is_decided(id)).cloned());
+        let mut list = List {
+            open: true,
+            refused,
+            rejected: BTreeSet::new(),
+            servers,
+        };
+        let rejected = decisions.iter().flat_map(|decision| &decision.rejected);
+        let mut rejected: BTreeSet<_> = rejected.flat_map(Content::pictures).cloned().collect();
+        for shown in list.pictures() {
+            rejected.remove(shown);
+        }
+        list.rejected = rejected;
+        list
     }
 
     pub fn note_publication(&self, now: u64) -> Result<()> {
@@ -339,7 +554,11 @@ impl Book {
             .context("cannot write the journal")
     }
 
-    fn save(&mut self, contents: Contents) -> Result<()> {
+    fn save(&mut self, decisions: Vec<Decision>) -> Result<()> {
+        let contents = Contents {
+            version: 1,
+            decisions,
+        };
         let bytes = serde_json::to_vec_pretty(&contents)?;
         private_file::write(&self.directory.join(FILE), &bytes)?;
         self.contents = contents;
@@ -353,7 +572,7 @@ impl Book {
         let contents =
             decisions.flat_map(|decision| decision.approved.iter().chain(&decision.rejected));
         let edits = self.contents.decisions.iter();
-        let edits = edits.filter_map(|decision| decision.edit.picture.as_ref());
+        let edits = edits.flat_map(|decision| decision.edit.pictures());
         let used: BTreeSet<_> = contents.flat_map(Content::pictures).chain(edits).collect();
         for file in fs::read_dir(self.directory.join(PICTURES))
             .into_iter()
@@ -380,12 +599,6 @@ fn plain_name(name: &str, id: &str) -> String {
     }
 }
 
-impl Decision {
-    fn is_listed(&self) -> bool {
-        self.approved.is_some() && !self.is_blocked
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,87 +617,160 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_approval_counts_only_for_what_was_seen() {
+    fn with_picture(name: &str, picture: &str) -> Content {
+        Content {
+            picture: Some(picture.into()),
+            ..content(name)
+        }
+    }
+
+    fn open() -> (tempfile::TempDir, Book) {
         let directory = tempfile::tempdir().unwrap();
-        let mut book = Book::open(directory.path()).unwrap();
+        let book = Book::open(directory.path()).unwrap();
+        (directory, book)
+    }
+
+    #[test]
+    fn an_approval_counts_only_for_the_pictures_that_were_seen() {
+        let (_directory, mut book) = open();
         let key = server_key("a", "game");
-        let (old, new) = (content("Old"), content("New"));
+        let (old, new) = (with_picture("A", "aa"), with_picture("A", "bb"));
         book.decide(&key, Action::Approve, Some(&old), 1).unwrap();
         let status = |book: &Book, now| book.decision(&key).unwrap().status(now);
         assert_eq!(status(&book, Some(&old)), Status::Approved);
         assert_eq!(status(&book, Some(&new)), Status::Changed);
         assert_eq!(status(&book, None), Status::Approved);
+        // Texts need no approval, and less than what was approved neither.
+        let renamed = with_picture("B", "aa");
+        let nothing = content("A");
+        assert_eq!(status(&book, Some(&renamed)), Status::Approved);
+        assert_eq!(status(&book, Some(&nothing)), Status::Approved);
+        // Players still see the approved picture, but the new words.
+        let shown = book
+            .decision(&key)
+            .unwrap()
+            .shown(Some(&with_picture("B", "bb")));
+        assert_eq!(shown, Some(with_picture("B", "aa")));
 
         book.decide(&key, Action::Reject, Some(&new), 2).unwrap();
+        let third = with_picture("A", "cc");
         assert_eq!(status(&book, Some(&new)), Status::Rejected);
-        assert_eq!(status(&book, Some(&content("Third"))), Status::New);
-        assert_eq!(book.list(), []);
+        assert_eq!(status(&book, Some(&third)), Status::New);
+        assert_eq!(status(&book, Some(&nothing)), Status::Plain);
+        let list = book.list(None);
+        assert!(list.open && list.servers.is_empty() && list.refused.is_empty());
+        assert_eq!(list.rejected, ["bb".to_owned()].into());
         assert!(book.decide(&key, Action::Approve, None, 3).is_err());
     }
 
     #[test]
-    fn a_change_can_be_refused_without_losing_the_server() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut book = Book::open(directory.path()).unwrap();
+    fn a_change_can_be_refused_without_losing_the_old_picture() {
+        let (_directory, mut book) = open();
         let key = server_key("a", "game");
-        let (old, new) = (content("Old"), content("New"));
+        let (old, new) = (with_picture("A", "aa"), with_picture("A", "bb"));
         assert!(book.decide(&key, Action::Keep, Some(&new), 1).is_err());
         book.decide(&key, Action::Approve, Some(&old), 1).unwrap();
         book.decide(&key, Action::Keep, Some(&new), 2).unwrap();
         let status = |book: &Book, now| book.decision(&key).unwrap().status(now);
         assert_eq!(status(&book, Some(&new)), Status::Approved);
-        assert_eq!(status(&book, Some(&content("Third"))), Status::Changed);
-        assert_eq!(book.list()[0].cards.as_ref().unwrap()[0].content, old);
+        let third = with_picture("A", "cc");
+        assert_eq!(status(&book, Some(&third)), Status::Changed);
+        let list = book.list(None);
+        assert_eq!(list.pictures().collect::<Vec<_>>(), ["aa"]);
+        assert_eq!(list.rejected, ["bb".to_owned()].into());
     }
 
     #[test]
     fn an_edit_stays_when_the_server_changes() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut book = Book::open(directory.path()).unwrap();
+        let (_directory, mut book) = open();
         let key = server_key("a", "game");
+        let said = |summary: &str| Content {
+            summary: Some(summary.into()),
+            project: Some(crate::content::Tile {
+                id: "p".into(),
+                name: "Theirs".into(),
+                picture: Some("cd".into()),
+                ..Default::default()
+            }),
+            ..with_picture("A", "ab")
+        };
         let edit = Edit {
             summary: Some("Ours".into()),
             picture: Some(String::new()),
+            project_picture: Some("ef".into()),
+            ..Edit::default()
         };
-        assert!(book.edit(&key, edit.clone(), 1).is_err());
-        let said = |summary: &str| Content {
-            summary: Some(summary.into()),
-            picture: Some("ab".into()),
-            ..content("A")
-        };
-        book.decide(&key, Action::Approve, Some(&said("One")), 1)
-            .unwrap();
-        book.edit(&key, edit, 2).unwrap();
+        // Also before anything was approved.
+        assert!(book.edit(&key, edit.clone(), None, 1).is_err());
+        book.edit(&key, edit, Some(&said("One")), 1).unwrap();
+        let card = book.list(None).servers.remove(0).cards.unwrap().remove(0);
+        assert_eq!((card.about.name, card.about.picture), (None, None));
+        assert_eq!(card.about.summary.as_deref(), Some("Ours"));
+        assert_eq!(card.project.unwrap().about.picture.as_deref(), Some("ef"));
+        assert_eq!(card.edited, ["picture", "project.picture"]);
         let decision = book.decision(&key).unwrap();
-        // The word of the server is still what was approved.
-        assert_eq!(decision.status(Some(&said("One"))), Status::Approved);
-        assert_eq!(decision.status(Some(&said("Two"))), Status::Changed);
+        assert_eq!(decision.status(Some(&said("One"))), Status::New);
+
         book.decide(&key, Action::Approve, Some(&said("Two")), 3)
             .unwrap();
-        let shown = book.decision(&key).unwrap().shown().unwrap();
+        let shown = |book: &Book| {
+            let shown = book.decision(&key).unwrap().shown(Some(&said("Three")));
+            shown.unwrap()
+        };
+        let seen = shown(&book);
         assert_eq!(
-            (shown.summary.as_deref(), shown.picture),
+            (seen.summary.as_deref(), seen.picture),
             (Some("Ours"), None)
         );
-        book.edit(&key, Edit::default(), 4).unwrap();
-        let shown = book.decision(&key).unwrap().shown().unwrap();
-        assert_eq!(shown, said("Two"));
+        book.edit(&key, Edit::default(), None, 4).unwrap();
+        assert_eq!(shown(&book), said("Three"));
     }
 
     #[test]
     fn a_server_with_two_games_has_two_cards() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut book = Book::open(directory.path()).unwrap();
+        let (_directory, mut book) = open();
         for game in ["one", "two"] {
             let key = server_key("a", game);
             book.decide(&key, Action::Approve, Some(&content(game)), 1)
                 .unwrap();
         }
-        let list = book.list();
+        let list = book.list(None).servers;
         assert_eq!((list.len(), list[0].name.as_str()), (1, "one"));
         let games = list[0].cards.iter().flatten().map(|card| &card.game);
         assert_eq!(games.collect::<Vec<_>>(), ["one", "two"]);
+    }
+
+    #[test]
+    fn what_was_signed_by_hand_stays_until_there_is_a_decision() {
+        let (_directory, mut book) = open();
+        let hand = List {
+            refused: ["c".to_owned()].into(),
+            servers: vec![Listed {
+                id: "a".into(),
+                name: "Quiet Shore".into(),
+                cards: None,
+            }],
+            ..List::default()
+        };
+        let list = book.list(Some(&hand));
+        assert_eq!(
+            (&list.servers, &list.refused),
+            (&hand.servers, &hand.refused)
+        );
+        assert!(list.is_held("b", "quiet SHORE!"));
+        assert!(!list.is_held("a", "Quiet Shore") && !list.is_held("b", "🌊"));
+        let decide = |book: &mut Book, id, action| {
+            let content = content("A");
+            book.decide(&server_key(id, "g"), action, Some(&content), 1)
+                .unwrap();
+        };
+        decide(&mut book, "a", Action::Block);
+        decide(&mut book, "c", Action::Unblock);
+        let list = book.list(Some(&hand));
+        assert_eq!(
+            (list.servers, list.refused),
+            (vec![], ["a".to_owned()].into())
+        );
     }
 
     #[test]
@@ -501,7 +787,23 @@ mod tests {
             "rejected":null,"is_blocked":false}]}"#;
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join(FILE), old).unwrap();
-        assert_eq!(Book::open(directory.path()).unwrap().list().len(), 1);
+        let mut book = Book::open(directory.path()).unwrap();
+        assert_eq!(book.list(None).servers.len(), 1);
+        let key = server_key("a", "g");
+        book.decide(&key, Action::Reject, Some(&content("A")), 1)
+            .unwrap();
+        assert!(book.list(None).refused.is_empty());
+    }
+
+    /// At that time, it meant that players do not see the server.
+    #[test]
+    fn a_server_that_was_rejected_long_ago_does_not_come_back() {
+        let old = r#"{"decisions":[{"key":{"id":"a","game":"g"},"approved":null,
+            "rejected":{"name":"A"},"is_blocked":false}]}"#;
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join(FILE), old).unwrap();
+        let book = Book::open(directory.path()).unwrap();
+        assert_eq!(book.list(None).refused, ["a".to_owned()].into());
     }
 
     #[test]
@@ -512,18 +814,18 @@ mod tests {
         book.decide(&key, Action::Approve, Some(&content("A")), 1)
             .unwrap();
         book.decide(&key, Action::Block, None, 2).unwrap();
-        assert_eq!(book.list(), []);
+        assert_eq!(book.list(None).servers, []);
         let changed = content("B");
         assert_eq!(
             book.decision(&key).unwrap().status(Some(&changed)),
             Status::Blocked
         );
         book.decide(&key, Action::Unblock, None, 3).unwrap();
-        assert_eq!(book.list().len(), 1);
+        assert_eq!(book.list(None).servers.len(), 1);
         // The list cannot say for which game a server is approved.
         book.decide(&server_key("a", "other"), Action::Block, None, 4)
             .unwrap();
-        assert_eq!(book.list(), []);
+        assert_eq!(book.list(None).servers, []);
     }
 
     #[test]
@@ -538,8 +840,13 @@ mod tests {
             .unwrap();
         book.decide(&server_key("c", "g"), Action::Up, None, 3)
             .unwrap();
-        let names =
-            |book: &Book| -> Vec<_> { book.list().into_iter().map(|listed| listed.name).collect() };
+        let names = |book: &Book| -> Vec<_> {
+            book.list(None)
+                .servers
+                .into_iter()
+                .map(|listed| listed.name)
+                .collect()
+        };
         assert_eq!(names(&book), ["c", "a"]);
         book.decide(&server_key("c", "g"), Action::Up, None, 4)
             .unwrap();
@@ -561,7 +868,7 @@ mod tests {
         drop(book);
 
         let book = Book::open(directory.path()).unwrap();
-        assert_eq!(book.list().len(), 1);
+        assert_eq!(book.list(None).servers.len(), 1);
         let actions: Vec<_> = book
             .journal(9)
             .unwrap()

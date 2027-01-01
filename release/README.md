@@ -173,23 +173,32 @@ crust-release approve servers.txt --network 0011223344556677 --key tpm:servers -
 
 `servers.txt` has a ServerID and a name in each line, the first server on top. `crustd id` prints the ServerID of a node. The command shows what is new and what is gone, and asks before it signs. Launchers never go back to an older list, so to undo a change, sign the old servers again.
 
-A server can change its texts and pictures at any time. To show only what you have approved, give a JSON file in place of `servers.txt`:
+A server can change its texts and pictures at any time. To show only pictures that you have approved, and to let new servers in by themselves, give a JSON file in place of `servers.txt`:
 
 ```json
-[{
-  "id": "…", "name": "for people who read the list",
-  "cards": [{
-    "game": "org.example.game", "name": "Quiet Shore", "mode": "Roleplay", "summary": "A town by the sea",
-    "languages": ["en"], "picture": "<SHA-256>",
-    "screen": { "title": "Welcome", "texts": ["Tip"], "picture": null },
-    "project": { "id": "…", "name": "Shores", "mode": null, "summary": null, "picture": null }
+{
+  "open": true,
+  "refused": ["<ServerID>"],
+  "rejected": ["<SHA-256>"],
+  "servers": [{
+    "id": "…", "name": "Quiet Shore",
+    "cards": [{
+      "game": "org.example.game", "summary": "A town by the sea", "picture": "<SHA-256>",
+      "screen": { "picture": null }, "project": { "id": "…", "picture": "<SHA-256>" },
+      "edited": ["picture"]
+    }]
   }]
-}]
+}
 ```
 
-Players then see the card. Only the number of players and the addresses still come from the server. A game without a card is not shown. Without `cards`, everything is the word of the server.
+- `open` also shows servers that the list does not name: with their own texts, without pictures and below those of the list. One with the `name` of a server in the list is not shown.
+- `refused` has servers that are never shown.
+- A card has the approved pictures. `name`, `mode` and `summary`, also those of the `project`, replace the word of the server. Without them it stays, and an empty text shows nothing.
+- `rejected`, and `edited` with the pictures that you have put in place of those of the server, change nothing for players. They tell the owner of a server what became of a picture.
 
-The list has only the SHA-256 of a picture. Launchers look for the file, which has the hash as its name, first in the folders of `--pictures https://…/`, then on the Hubs, then in `pictures/` beside the list. The [desk](../crates/crustline-desk/README.md) does all this.
+Without `open`, a server or a game that is not named is not shown, and a server without `cards` shows whatever it says.
+
+The list has only the SHA-256 of a picture. Launchers look for the file, which has the hash as its name, first in the folders of `--pictures https://…/`, then on the Hubs, then in `pictures/` beside the list. A Hub can [carry the list](../crates/crustline-hub/README.md#the-list-of-approved-servers), too, up to 256 KiB. The [desk](../crates/crustline-desk/README.md) does all this.
 
 ## Release descriptions
 

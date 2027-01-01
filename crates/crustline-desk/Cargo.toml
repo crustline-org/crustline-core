@@ -16,10 +16,12 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 crust-mirror = { path = "../crust-mirror" }
+crustline-approved = { path = "../crustline-approved" }
 crustline-client = { path = "../crustline-client" }
 crustline-core = { path = "../crustline-core" }
 crustline-net = { path = "../crustline-net" }
 crustline-node = { path = "../crustline-node" }
+crustline-outside = { path = "../crustline-outside" }
 hex = "0.4.3"
 jiff = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }

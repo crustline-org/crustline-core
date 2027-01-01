@@ -36,10 +36,8 @@ const EXPLAINED = {
   gone: 'No Hub lists this server now.',
   incomplete: 'The join screen could not be read. Ask the Hubs again.',
   'no-picture': 'No Hub has the picture, so you cannot see what you would approve. Ask again in a minute.',
-  undecided: 'Decide first about the servers that players already have',
   'lost-picture': 'An approved picture is no longer on this computer. Approve its server again.',
-  'not-approved': 'Only an approved server can be edited.',
-  'bad-summary': 'The summary has to be one line with at most 45 characters.',
+  'bad-text': 'Each text has to be one line with at most 45 characters, and the mode at most 24.',
   'bad-picture': 'This picture cannot be used. Take another one.',
   busy: 'The desk is still busy with the last step.',
 };
@@ -150,6 +148,7 @@ const decide = (row, action, done) =>
 // Edits
 
 const MAX_SUMMARY = 45;
+const MAX_MODE = 24;
 /** What Hubs and launchers accept for a list. */
 const MAX_SIDE = 640;
 const MAX_BYTES = 96 * 1024;
@@ -174,94 +173,137 @@ async function fitting(file) {
 
 const base64 = async (blob) => btoa(Array.from(new Uint8Array(await blob.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
 
-async function editServer(row) {
-  const { approved, edit } = row;
+/** A picture in the form. `own` is that of the server, and `edited` the one in its place. */
+function pictureField(id, label, own, edited) {
   // `undefined` leaves the picture of the server, and an empty text shows none.
-  let chosen = edit.picture ?? undefined;
+  let chosen = edited ?? undefined;
   let file;
   const place = h('div', { class: 'edit-picture' });
-  const show = (part) => place.replaceChildren(part);
-  const showChosen = () => show(picture(chosen === undefined ? approved.picture : chosen));
+  const showChosen = () => place.replaceChildren(picture(chosen === undefined ? own : chosen));
   const choose = (hash) => () => {
     chosen = hash;
     file = undefined;
     input.value = '';
     showChosen();
   };
-  const input = h('input', { type: 'file', id: 'edit-file', accept: 'image/*', onchange: async () => {
+  const input = h('input', { type: 'file', id, accept: 'image/*', onchange: async () => {
     const [picked] = input.files;
     if (!picked) return;
     try {
       const fits = await fitting(picked);
       if (input.files[0] !== picked) return;
       file = fits;
-      show(h('img', { class: 'shot', alt: '', src: URL.createObjectURL(file) }));
+      place.replaceChildren(h('img', { class: 'shot', alt: '', src: URL.createObjectURL(file) }));
     } catch {
       choose(chosen)();
-      show(h('p', { class: 'notice-line problem' }, t('This picture cannot be used. Take another one.')));
+      place.replaceChildren(h('p', { class: 'notice-line problem' }, t('This picture cannot be used. Take another one.')));
     }
   } });
-  const summary = h('input', { type: 'text', id: 'edit-summary', maxlength: MAX_SUMMARY, value: row.shown.summary ?? '' });
-  const restore = () => (summary.value = approved.summary ?? '');
   showChosen();
-  const body = [
-    h('label', { for: 'edit-summary' }, t('Summary')),
-    summary,
-    h('p', { class: 'hint' }, t('The server says: '), text(approved.summary)),
-    h('div', { class: 'actions' }, button('btn-ghost', t('Take the text of the server'), restore)),
-    h('label', { for: 'edit-file' }, t('Picture')),
-    place,
-    input,
-    h('p', { class: 'hint' }, t('Any size: the desk makes it smaller if it has to.')),
-    h('div', { class: 'actions' },
-      button('btn-ghost', t('Take the picture of the server'), choose(undefined)),
-      button('btn-ghost', t('Show no picture'), choose(''))),
-    h('p', { class: 'muted' }, t('Your version stays when the server changes its own, until you take that of the server again.')),
-  ];
-  const name = row.shown.name || shortKey(row.key.id);
-  if (!(await confirm(t('Edit {0}', name), body, t('Save')))) return;
-  const own = summary.value.trim();
-  const change = {
-    summary: own === (approved.summary ?? '').trim() ? null : own,
-    picture: chosen ?? null,
+  return {
+    parts: [
+      h('label', { for: id }, label),
+      place,
+      input,
+      h('p', { class: 'hint' }, t('Any size: the desk makes it smaller if it has to. Best is 640 × 280 with the important part in the middle.')),
+      h('div', { class: 'actions' },
+        button('btn-ghost', t('Take the picture of the server'), choose(undefined)),
+        button('btn-ghost', t('Show no picture'), choose(''))),
+    ],
+    value: () => chosen ?? null,
+    file: async () => (file ? base64(file) : null),
   };
-  await run(async () => api('edits', { key: row.key, edit: change, file: file ? await base64(file) : null }), t('Saved. Now publish the list.'));
+}
+
+/** A text in the form. An unchanged one stays the word of the server. */
+function textField(id, label, own, edited, maxlength = MAX_SUMMARY) {
+  const input = h('input', { type: 'text', id, maxlength, value: edited ?? own ?? '', placeholder: own ?? '' });
+  return {
+    parts: [h('label', { for: id }, label), input, edited != null && h('p', { class: 'hint' }, t('The server says: '), text(own))],
+    value: () => {
+      const value = input.value.trim();
+      return value === (own ?? '').trim() ? null : value;
+    },
+  };
+}
+
+async function editServer(row) {
+  const { edit } = row;
+  const said = row.now ?? row.approved ?? row.shown;
+  const { project } = said;
+  const fields = {
+    name: textField('edit-name', t('Name'), said.name, edit.name),
+    summary: textField('edit-summary', t('Summary'), said.summary, edit.summary),
+    mode: textField('edit-mode', t('Mode'), said.mode, edit.mode, MAX_MODE),
+    picture: pictureField('edit-file', t('Picture of the server'), said.picture, edit.picture),
+  };
+  if (project) {
+    fields.project_name = textField('edit-project-name', t('Name of the project'), project.name, edit.project_name);
+    fields.project_summary = textField('edit-project-summary', t('Summary of the project'), project.summary, edit.project_summary);
+    fields.project_picture = pictureField('edit-project-file', t('Picture of the project'), project.picture, edit.project_picture);
+  }
+  const body = [
+    Object.values(fields).map((field) => field.parts),
+    h('p', { class: 'muted' }, t('Your version stays when the server changes its own. To go back, enter the text of the server or take its picture.')),
+  ].flat(2).filter(Boolean);
+  if (!(await confirm(t('Edit {0}', said.name || shortKey(row.key.id)), body, t('Save')))) return;
+  const change = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value()]));
+  await run(
+    async () => api('edits', { key: row.key, edit: change, file: await fields.picture.file(), project_file: (await fields.project_picture?.file()) ?? null }),
+    t('Saved. Now publish the list.'),
+  );
 }
 
 async function block(row) {
   const name = (row.now ?? row.approved)?.name ?? shortKey(row.key.id);
-  const text = h('p', {}, t('It leaves the list, whatever it says later. Players see that after you publish the list. Its pictures stay on the Hubs until you block them there.'));
-  if (await confirm(t('Block {0}?', name), text, t('Block'))) await decide(row, 'block', t('Blocked. Now publish the list.'));
+  const text = h('p', {}, t('Players no longer see it, whatever it says later. That counts after you publish the list. You can bring it back at any time.'));
+  if (await confirm(t('Remove {0}?', name), text, t('Remove'))) await decide(row, 'block', t('Removed. Now publish the list.'));
 }
 
 /** What publishing would change for players. */
 function changes() {
-  const before = state.published?.servers ?? [];
-  const has = (list, id) => list.some((server) => server.id === id);
+  const { list, published } = state;
+  const before = published ?? { open: false, refused: [], rejected: [], servers: [] };
+  const has = (servers, id) => servers.some((server) => server.id === id);
+  const named = (ids) => ids.map((id) => ({ id, name: nameOf(id) }));
   const isOther = (server) => {
-    const old = before.find((other) => other.id === server.id);
-    return old && !same(old.cards, server.cards);
+    const old = before.servers.find((other) => other.id === server.id);
+    return old && !same(old, server);
   };
   return {
-    edited: state.list.filter(isOther),
-    added: state.list.filter((server) => !has(before, server.id)),
-    removed: before.filter((server) => !has(state.list, server.id)),
-    isDifferent: !same(state.list, before) || !state.published,
+    opens: !before.open,
+    edited: list.servers.filter(isOther),
+    added: list.servers.filter((server) => !has(before.servers, server.id)),
+    dropped: before.servers.filter((server) => !has(list.servers, server.id) && !list.refused.includes(server.id)),
+    refused: named(list.refused.filter((id) => !before.refused.includes(id))),
+    back: named(before.refused.filter((id) => !list.refused.includes(id))),
+    isDifferent: !published || ['open', 'refused', 'rejected', 'servers'].some((part) => !same(list[part], before[part])),
   };
 }
 
-const changeList = ({ added, removed, edited }) =>
-  h('ul', { class: 'changes' },
-    added.map((server) => h('li', { class: 'plus' }, '+ ', foreign(server.name))),
-    removed.map((server) => h('li', { class: 'minus' }, '− ', foreign(server.name))),
-    edited.map((server) => h('li', {}, '~ ', foreign(server.name), ` · ${t('other texts or pictures')}`)),
-    !added.length && !removed.length && !edited.length && h('li', {}, t('Only the order changes')));
+function nameOf(id) {
+  const row = state.rows.find((other) => other.key.id === id);
+  return (row?.shown ?? row?.now ?? row?.approved)?.name || shortKey(id);
+}
+
+function changeList(change) {
+  const lines = (servers, sign, kind, what) =>
+    servers.map((server) => h('li', { class: kind }, `${sign} `, foreign(server.name), ` · ${what}`));
+  const items = [
+    change.opens && h('li', {}, t('New servers appear to players at once, without pictures and below the others')),
+    lines(change.added, '+', 'plus', t('checked')),
+    lines(change.back, '+', 'plus', t('back again')),
+    lines(change.refused, '−', 'minus', t('removed')),
+    lines(change.dropped, '−', 'minus', t('without pictures, below the others')),
+    lines(change.edited, '~', null, t('other texts or pictures')),
+  ].flat().filter(Boolean);
+  return h('ul', { class: 'changes' }, items.length ? items : h('li', {}, t('Only the order changes, or what the owners of servers read about their pictures')));
+}
 
 async function publish() {
   const body = [
     changeList(changes()),
-    !state.list.length && h('p', { class: 'notice-line problem' }, t('The list is empty. Players will see no servers at all.')),
-    h('p', { class: 'muted' }, t('Windows asks for the PIN of the key. After that the list goes to GitHub, and players get it within a few minutes.')),
+    h('p', { class: 'muted' }, t('Windows asks for the PIN of the key. After that the list goes to Bunny and to the Hubs, and players get it within a few minutes. Any one of these places is enough for them.')),
   ].filter(Boolean);
   const { list, published } = state;
   if (await confirm(t('Publish the list?'), body, t('Sign and publish'))) {
@@ -271,87 +313,111 @@ async function publish() {
 
 // Parts
 
-const field = (name, value, isDifferent) =>
-  h('div', { class: isDifferent ? 'is-different' : null }, h('dt', {}, name), h('dd', {}, value));
-
 const text = (value) => (value ? foreign(value) : h('span', { class: 'muted' }, '—'));
 
-/** `edit` marks what the owner has put in place of the words of the server. */
-function sideCard(title, content, other, edit) {
-  const own = (name, value) => (value == null ? name : [name, ' · ', h('strong', {}, t('your version'))]);
-  const differs = (read) => other != null && !same(read(content), read(other));
-  const { screen, project } = content;
-  const part = (name, get, show = text) => field(name, show(get(content)), differs(get));
-  return h('div', { class: 'side-card' },
-    h('h3', {}, title),
-    h('dl', {},
-      part(t('Name'), (c) => c.name),
-      part(own(t('Summary'), edit?.summary), (c) => c.summary),
-      part(t('Mode'), (c) => c.mode),
-      part(t('Languages'), (c) => c.languages, (codes) => text(codes.join(', '))),
-      part(own(t('Picture'), edit?.picture), (c) => c.picture, picture)),
-    (screen || other?.screen) && [
-      h('h4', {}, t('While a player waits to come in')),
-      h('dl', {},
-        part(t('Title'), (c) => c.screen?.title),
-        part(t('Texts'), (c) => c.screen?.texts ?? [], (texts) => (texts.length ? h('ul', {}, texts.map((line) => h('li', {}, foreign(line)))) : text())),
-        part(t('Background'), (c) => c.screen?.picture, picture)),
-    ],
-    (project || other?.project) && [
-      h('h4', {}, t('Its project')),
-      h('dl', {},
-        part(t('Name'), (c) => c.project?.name),
-        part(t('Summary'), (c) => c.project?.summary),
-        part(t('Mode'), (c) => c.project?.mode),
-        part(t('Picture'), (c) => c.project?.picture, picture)),
-    ]);
-}
-
 const STATUS = {
-  new: ['notice', 'New'],
-  changed: ['notice', 'Changed'],
-  approved: ['good', 'Approved'],
-  rejected: ['problem', 'Rejected'],
-  blocked: ['problem', 'Blocked'],
+  new: ['notice', 'To check'],
+  changed: ['notice', 'New picture'],
+  approved: ['good', 'Checked'],
+  rejected: ['problem', 'Shown without its picture'],
+  plain: ['good', 'Shown, has no picture'],
+  blocked: ['problem', 'Removed'],
 };
 
-/** Another server in the list that players could mistake this one for. */
-function twin(row) {
-  const plain = (name) => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const name = row.now && plain(row.now.name);
-  return name && state.rows.find((other) => other.key.id !== row.key.id && other.approved && plain(other.approved.name) === name);
+/** One picture with what players see of it. */
+function slot(row, label, get, edited) {
+  const now = row.now && get(row.now);
+  const shown = row.shown && get(row.shown);
+  if (!now && !shown && edited == null) return null;
+  const isWaiting = ['new', 'changed'].includes(row.status);
+  const [level, state] =
+    edited != null ? ['good', t('Your version')]
+    : shown && (shown === now || !row.now) ? ['good', t('Players see it')]
+    : now && isWaiting ? ['notice', t('Waits for you')]
+    : ['problem', t('Players do not see it')];
+  // The one that needs a decision is the large one.
+  const main = edited != null ? shown : (now ?? shown);
+  const other = edited != null ? now : shown;
+  return h('figure', { class: `slot ${level}` },
+    h('figcaption', {}, h('strong', {}, label), h('span', { class: `pill ${level}` }, state)),
+    picture(main),
+    other && other !== main && h('div', { class: 'other' }, h('span', { class: 'hint' }, edited != null ? t('The server has this one') : t('Players see this one now')), picture(other)));
 }
 
-function serverCard(row, index, rows) {
-  const { status, now, approved, shown } = row;
-  const [level, label] = STATUS[status];
-  const double = status !== 'approved' && status !== 'blocked' && twin(row);
-  const sides =
-    shown && now && !same(shown, now)
-      ? [sideCard(t('Players see this'), shown, now, row.edit), sideCard(t('The server says this now'), now, shown)]
-      : [sideCard(shown ? t('Players see this') : t('Now'), shown ?? now ?? { name: '', languages: [] }, null, shown && row.edit)];
-  // Also after the owner has kept the older one.
-  const isNews = now && status !== 'blocked' && !same(now, approved);
+/** A text as players see it, and that of the server if it is another one. */
+function line(name, row, get, edited) {
+  const own = row.now && get(row.now);
+  const shown = get(row.shown ?? row.now ?? row.approved ?? { name: '', languages: [] });
+  if (!own && !shown) return null;
+  return h('div', {}, h('dt', {}, name), h('dd', {}, text(shown),
+    edited != null && h('span', { class: 'own' }, ` ${t('Your version')}. `, t('The server says: '), text(own))));
+}
+
+const plainLine = (name, ...value) => h('div', {}, h('dt', {}, name), h('dd', {}, ...value));
+
+/** A server without a node. Only its name and its players are known. */
+function outsideCard(row) {
+  const isBlocked = row.status === 'blocked';
+  const [level, label] = isBlocked ? STATUS.blocked : row.is_held ? ['notice', 'Players do not see it'] : ['good', 'Players see it'];
   return h('article', { class: 'card server' },
-    h('div', { class: 'server-head' }, h('h2', {}, foreign((shown ?? now)?.name || shortKey(row.key.id))), h('span', { class: `pill ${level}` }, t(label))),
-    h('p', { class: 'facts' },
-      now
-        ? t('{0} · says it has {1} of {2} players · on {3} of {4} Hubs', row.key.game, row.players, row.max_players, row.hubs, state.hubs)
-        : t('{0} · on no Hub now', row.key.game)),
-    h('p', { class: 'facts mono id' }, row.key.id),
+    h('div', { class: 'server-head' }, h('h2', {}, foreign(row.now.name)), h('span', { class: `pill ${level}` }, t(label))),
+    row.is_held && !isBlocked && h('p', { class: 'notice-line' }, t('A checked server has the same name, so this one is not shown.')),
+    h('dl', { class: 'data' },
+      plainLine(t('Players'), t('{0} of {1}, as the server says', row.players, row.max_players)),
+      plainLine(t('Game'), row.key.game)),
+    h('div', { class: 'actions' }, isBlocked
+      ? button('btn-primary', t('Bring it back'), () => decide(row, 'unblock', t('It is back. Now publish the list.')))
+      : button('btn-danger', t('Hide'), () => block(row))));
+}
+
+function serverCard(row, _, rows) {
+  if (row.is_outside) return outsideCard(row);
+  const { status, now, shown, edit } = row;
+  const [level, label] = STATUS[status];
+  const said = shown ?? now ?? row.approved;
+  const isBlocked = status === 'blocked';
+  const slots = [
+    slot(row, t('Picture of the server'), (c) => c.picture, edit.picture),
+    slot(row, t('Picture of the project'), (c) => c.project?.picture, edit.project_picture),
+    slot(row, t('Background of the join screen'), (c) => c.screen?.picture),
+  ].filter(Boolean);
+  const isWaiting = ['new', 'changed'].includes(status);
+  const has = now && slots.length > 0;
+  const texts = now?.screen?.texts ?? [];
+  const listed = rows.filter((other) => other.is_listed);
+  const place = listed.indexOf(row);
+  return h('article', { class: 'card server' },
+    h('div', { class: 'server-head' }, h('h2', {}, foreign(said?.name || shortKey(row.key.id))), h('span', { class: `pill ${level}` }, t(label))),
+    row.is_held && h('p', { class: 'notice-line problem' }, t('Players do not see this server yet: a checked server has the same name. Let it in or remove it.')),
     row.has_hidden_characters && h('p', { class: 'notice-line problem' }, t('Its texts contain invisible characters. They are shown as ⟨U+…⟩.')),
-    double && h('p', { class: 'notice-line problem' }, t('An approved server has the same name: {0}', shortKey(double.key.id))),
     !row.is_complete && h('p', { class: 'notice-line' }, t('The join screen could not be read. Ask the Hubs again.')),
-    h('div', { class: 'sides' }, sides),
+    h('div', { class: 'review' },
+      h('div', { class: 'slots' }, slots.length ? slots : h('p', { class: 'no-picture' }, t('No picture'))),
+      h('dl', { class: 'data' },
+        line(t('Name'), row, (c) => c.name, edit.name),
+        line(t('Summary'), row, (c) => c.summary, edit.summary),
+        line(t('Mode'), row, (c) => c.mode, edit.mode),
+        line(t('Languages'), row, (c) => c.languages.join(', ')),
+        line(t('Project'), row, (c) => c.project?.name, edit.project_name),
+        line(t('Summary of the project'), row, (c) => c.project?.summary, edit.project_summary),
+        line(t('Title of the join screen'), row, (c) => c.screen?.title),
+        texts.length > 0 && plainLine(t('Texts of the join screen'), h('ul', {}, texts.map((one) => h('li', {}, foreign(one))))),
+        now ? plainLine(t('Players'), t('{0} of {1}, as the server says', row.players, row.max_players)) : plainLine(t('Now'), t('on no Hub')),
+        now && plainLine(t('Hubs'), t('{0} of {1}', row.hubs, state.hubs)),
+        row.at && plainLine(t('Last changed'), dateTime.format(new Date(row.at))),
+        plainLine(t('Game'), row.key.game),
+        plainLine('ServerID', h('span', { class: 'mono' }, row.key.id)))),
     h('div', { class: 'actions' },
-      isNews && button('btn-primary', approved ? t('Approve the new version') : t('Approve'), () => decide(row, 'approve', t('Approved')), !row.is_complete),
-      status === 'changed' && button('btn-ghost', t('Keep the approved version'), () => decide(row, 'keep', t('Players still see the approved version'))),
-      approved && status !== 'blocked' && button('btn-ghost', t('Edit'), () => editServer(row)),
-      now && !['rejected', 'blocked'].includes(status) && button('btn-ghost', status === 'new' ? t('Reject') : t('Take off the list'), () => decide(row, 'reject', t('Rejected'))),
-      status === 'blocked' ? button('btn-ghost', t('Lift the block'), () => decide(row, 'unblock')) : button('btn-danger', t('Block'), () => block(row)),
-      approved && status !== 'blocked' && rows.length > 1 && [
-        button('btn-ghost', t('Higher'), () => decide(row, 'up'), index === 0),
-        button('btn-ghost', t('Lower'), () => decide(row, 'down'), index === rows.length - 1),
+      isBlocked && button('btn-primary', t('Bring it back'), () => decide(row, 'unblock', t('It is back. Now publish the list.'))),
+      !isBlocked && isWaiting && button('btn-primary', !has ? t('Let it in') : slots.length > 1 ? t('Show the pictures') : t('Show the picture'), () => decide(row, 'approve', t('Checked. Now publish the list.')), !row.is_complete),
+      !isBlocked && isWaiting && has && !row.is_held && button('btn-ghost', t('Do not show'), () => decide(row, row.approved ? 'keep' : 'reject', t('Refused. The server stays in the list.'))),
+      !isBlocked && status === 'rejected' && now && button('btn-ghost', t('Show it after all'), () => decide(row, 'approve', t('Checked. Now publish the list.')), !row.is_complete),
+      !isBlocked && status === 'plain' && now && !row.is_listed && button('btn-ghost', t('Put it with the checked ones'), () => decide(row, 'approve', t('Checked. Now publish the list.')), !row.is_complete),
+      !isBlocked && button('btn-ghost', t('Edit'), () => editServer(row)),
+      !isBlocked && button('btn-danger', t('Remove the server'), () => block(row)),
+      !isWaiting && !isBlocked && place >= 0 && listed.length > 1 && [
+        button('btn-ghost', t('Higher'), () => decide(row, 'up'), place === 0),
+        button('btn-ghost', t('Lower'), () => decide(row, 'down'), place === listed.length - 1),
       ]));
 }
 
@@ -488,14 +554,15 @@ const releasesPage = () =>
 const withStatus = (...statuses) => () => state.rows.filter((row) => statuses.includes(row.status));
 
 const TABS = [
-  { path: '', title: 'To check', rows: withStatus('new', 'changed'), empty: 'Nothing to check. New and changed servers appear here.' },
-  { path: 'list', title: 'In the list', rows: () => state.rows.filter((row) => row.approved && row.status !== 'blocked'), empty: 'No server is approved yet.' },
-  { path: 'refused', title: 'Refused', rows: withStatus('rejected', 'blocked'), empty: 'No server was rejected or blocked.' },
+  { path: '', title: 'To check', rows: withStatus('new', 'changed'), empty: 'Nothing to check. New pictures appear here.' },
+  { path: 'list', title: 'All servers', rows: () => withStatus('new', 'changed', 'approved', 'rejected', 'plain')().filter((row) => !row.is_outside).sort((a, b) => b.is_listed - a.is_listed), empty: 'There is no server yet.' },
+  { path: 'outside', title: 'Not connected', rows: () => state.rows.filter((row) => row.is_outside && row.status !== 'blocked').sort((a, b) => b.players - a.players), empty: 'The Hubs name no servers without a node.' },
+  { path: 'removed', title: 'Removed servers', rows: withStatus('blocked'), empty: 'No server was removed.' },
   { path: 'releases', title: 'Releases', page: releasesPage, count: () => (releases?.staged ? 1 : 0) + (releases?.candidates.length ?? 0) },
   { path: 'journal', title: 'Journal', page: () => [journal()] },
 ];
 
-const DEEDS = { approve: 'Approved', keep: 'Change refused', edit: 'Edited', reject: 'Rejected', block: 'Blocked', unblock: 'Block lifted', up: 'Moved up', down: 'Moved down', publish: 'List published', sign: 'Release signed', release: 'Released' };
+const DEEDS = { approve: 'Checked', keep: 'New picture refused', edit: 'Edited', reject: 'Picture refused', block: 'Removed', unblock: 'Brought back', up: 'Moved up', down: 'Moved down', publish: 'List published', sign: 'Release signed', release: 'Released' };
 
 const journal = () =>
   state.journal.length
@@ -521,19 +588,15 @@ function draw() {
   byId('notices').replaceChildren(
     ...[
       state.problem && h('p', { class: 'notice-line problem' }, t('The Hubs did not answer: {0}', state.problem)),
-      !state.can_publish && h('p', { class: 'notice-line' }, t('Without --launcher the desk only collects decisions and publishes nothing.')),
+      ...state.places.filter((place) => place.problem).map((place) => h('p', { class: 'notice-line' }, t('{0} does not have the latest published list: {1}. The desk tries again when you ask the Hubs.', place.name, place.problem))),
+      !state.can_publish && h('p', { class: 'notice-line' }, t('Without --approved-key the desk only collects decisions and publishes nothing.')),
     ].filter(Boolean),
   );
   const change = changes();
   byId('publish').hidden = !isAboutServers || !state.can_publish || !change.isDifferent;
-  const waiting = state.undecided;
-  const isSeen = (server) => state.rows.some((row) => row.key.id === server.id);
   byId('publish').replaceChildren(
-    waiting.length
-      ? h('div', {}, h('strong', {}, t('Decide first about the servers that players already have')),
-          h('ul', { class: 'changes' }, waiting.map((server) => h('li', {}, foreign(server.name), !isSeen(server) && ` · ${t('on no Hub now, wait until it is back')}`))))
-      : h('div', {}, h('strong', {}, t('Players do not have your latest list')), changeList(change)),
-    h('button', { class: 'btn btn-primary', type: 'button', onclick: publish, disabled: waiting.length > 0 }, t('Sign and publish')));
+    h('div', {}, h('strong', {}, t('Players do not have your latest list')), changeList(change)),
+    h('button', { class: 'btn btn-primary', type: 'button', onclick: publish }, t('Sign and publish')));
   const rows = tab.rows?.();
   byId('view').replaceChildren(
     h('div', { class: 'page-head' }, h('h1', {}, t(tab.title))),

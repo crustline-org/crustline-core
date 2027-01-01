@@ -61,6 +61,11 @@ impl HttpPeer {
         self.hub.picture(hash, Size::Screen).await
     }
 
+    /// The approved list, if the Hub carries one. Not verified.
+    pub async fn approved(&self) -> Result<Option<Vec<u8>>> {
+        self.hub.get("approved", &[]).await
+    }
+
     async fn get<T>(
         &self,
         path: &str,

@@ -4,9 +4,11 @@
 //! - `replicate` serves changes to neighbours and takes in theirs.
 //! - `room` limits how much is stored.
 //! - `hubs` is the address book of other Hubs.
+//! - `approved` keeps the list of servers that the owner of a launcher has signed.
 //! - `pictures` keeps the pictures that records name.
 
 mod accept;
+mod approved;
 mod hubs;
 mod pictures;
 mod replicate;
@@ -19,6 +21,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use crustline_approved::Key;
 use crustline_core::identity::Identity;
 use crustline_core::project;
 use crustline_core::record::{Network, Record, SubjectId};
@@ -112,6 +115,7 @@ pub struct Store {
     saved_t_max: u64,
     max_size: u64,
     max_pictures: u64,
+    approved_keys: Vec<Key>,
 }
 
 impl Store {
@@ -150,6 +154,7 @@ impl Store {
         };
         tx.execute_batch(room::INDEXES)?;
         hubs::prepare(&tx)?;
+        approved::prepare(&tx)?;
         pictures::prepare(&tx)?;
         let (stored, t_max, run_id, is_clean, recovering) = tx.query_row(
             "SELECT network, t_max, run_id, is_clean, recovering FROM meta",
@@ -189,6 +194,7 @@ impl Store {
             saved_t_max: t_max,
             max_size: room::MAX_SIZE,
             max_pictures: pictures::MAX_SIZE,
+            approved_keys: Vec::new(),
         };
         // It is not known which neighbours an earlier recovery has reached.
         if !is_as_left || recovering {
