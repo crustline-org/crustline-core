@@ -54,7 +54,7 @@ const FAREWELL: Duration = Duration::from_secs(2);
 
 /// Experimental Crustline node.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = crustline_node::VERSION)]
 struct Options {
     /// File with the working key of the server.
     #[arg(long, default_value = "server.identity")]

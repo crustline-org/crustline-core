@@ -74,6 +74,7 @@ def main():
     parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--url", action="append", default=[], help="where --out will be served")
+    parser.add_argument("--version", help="of the release, which the node shows")
     parser.add_argument("--image", metavar="VERSION", help="also build the container image")
     parser.add_argument("--tag", default="crustline/node", help="name of the image")
     parser.add_argument("--debug", action="store_true", help="build faster, for tests")
@@ -88,6 +89,8 @@ def main():
     is_windows = platform.system() == "Windows"
     target = WINDOWS if is_windows else LINUX
     environment = {"CRUSTLINE_DISTRIBUTION": str(distribution)}
+    if version := options.version or options.image:
+        environment["CRUSTLINE_VERSION"] = version
     programs = cargo(target, ["crustline-setup", "crustline-node"], options.debug, **environment)
     if is_windows:
         shutil.copy(programs / "crustline-setup.exe", out / "crustline-setup-windows-x86_64.exe")
