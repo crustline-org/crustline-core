@@ -1,0 +1,43 @@
+# Builds the Hub for Linux, so that both Hubs run the same known file.
+# The program needs no libraries of the system. Nothing is published:
+# the operator takes the artifact and compares the hash shown in the log.
+name: Hub
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/hub.yml
+
+permissions:
+  contents: read
+
+env:
+  # The same compiler as in distribution.yml.
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - run: >
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          --target x86_64-unknown-linux-musl
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl --package crustline-hub
+      - name: Show the hash
+        run: |
+          mkdir dist
+          cp target/x86_64-unknown-linux-musl/release/crustline-hub dist/crustline-hub-linux-x86_64
+          cd dist
+          ./crustline-hub-linux-x86_64 --help > /dev/null
+          sha256sum -- * | tee SHA256SUMS-hub.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hub-linux
+          path: dist/
+          if-no-files-found: error
