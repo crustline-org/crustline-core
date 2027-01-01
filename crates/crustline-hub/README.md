@@ -101,9 +101,22 @@ crustline-hub --approved-key <P-256 key as SEC1, 66 hexadecimal digits>
 
 The option can be repeated. Anybody may bring a list, but only one that such a key has signed and that is newer than the present one is kept. Hubs with the option also get it from their neighbours. The pictures that it names stay whether a server names them or not, unless the operator has blocked them. A list has at most 256 KiB.
 
+## Servers without a node
+
+Most servers of a multiplayer run no node yet. A launcher can show them apart from the others, and for that a Hub reads the official lists of their multiplayers once a minute:
+
+```sh
+crustline-hub --outside app.fastermp=https://sixm-servers.vercel.app/api/servers \
+  --outside app.vimp=https://masterlist.vimp.app/servers
+```
+
+Without the option, a Hub has nothing of this. `GET /crustline/v1/outside` gives the servers on which somebody plays: game, address, name, number of players and, for FasterMP, the fingerprint of the certificate. Names of players, pictures and descriptions are left out, and so are servers that need a password, that hide their address or that are in a local network. If a list does not answer, its last answer counts for ten minutes.
+
+**Nothing in this list is signed or checked.** It is the word of the multiplayer and of the Hub, other Hubs do not copy it, and nobody signs in to these servers. A launcher must take it only from Hubs that its owner has named with their HubIDs. Each server has a number, the SHA-256 of `opentrack outside server v1`, its game and its address, with a line break between them. It takes the place of a ServerID, so the owner of a launcher can [refuse](../crustline-desk/README.md) such a server as any other.
+
 ## Interface
 
-All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of pictures, signed updates and the approved list.
+All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.md), except the files of pictures, signed updates, the approved list and the [servers without a node](#servers-without-a-node).
 
 | Request | Purpose |
 |---|---|
@@ -120,6 +133,7 @@ All bodies are CBOR in the profile of [CRUST-1](../../docs/spec/crust-1-records.
 | `GET /crustline/v1/pictures/{hash}` | A picture, as the file itself |
 | `GET /crustline/v1/approved` | [The list of approved servers](#the-list-of-approved-servers), as the file itself |
 | `POST /crustline/v1/approved` | Give the Hub a newer list, as a byte string |
+| `GET /crustline/v1/outside` | [Servers without a node](#servers-without-a-node), as JSON |
 | `GET /crustline/v1/hubs` | Up to 16 other Hubs that proved their identity within a day, and what is needed to verify their announcements |
 | `GET /crustline/v1/sync/log?since=&games=` | Changes after a position |
 | `GET /crustline/v1/sync/heads?after=&games=` | Headers of everything |

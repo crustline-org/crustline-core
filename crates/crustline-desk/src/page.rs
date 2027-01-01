@@ -282,6 +282,8 @@ struct Row {
     hubs: usize,
     at: Option<u64>,
     is_complete: bool,
+    /// It runs no node, so there is nothing to decide but whether players see it.
+    is_outside: bool,
     has_hidden_characters: bool,
 }
 
@@ -310,10 +312,11 @@ impl Row {
         let is_refused = list.refused.contains(&key.id);
         let name = shown.as_ref().map_or("", |shown| &shown.name);
         let is_held = !is_refused && list.is_held(&key.id, name);
+        let is_outside = seen.is_some_and(|seen| seen.is_outside);
         let status = match decision.status(now.as_ref()) {
             _ if is_refused => Status::Blocked,
             // No picture is needed for that decision.
-            Status::Plain | Status::Rejected if is_held => Status::New,
+            Status::Plain | Status::Rejected if is_held && !is_outside => Status::New,
             status => status,
         };
         Self {
@@ -328,8 +331,9 @@ impl Row {
             players: seen.map_or(0, |seen| seen.players),
             max_players: seen.map_or(0, |seen| seen.max_players),
             hubs: seen.map_or(0, |seen| seen.hubs),
-            at: seen.map(|seen| seen.at),
+            at: seen.filter(|_| !is_outside).map(|seen| seen.at),
             is_complete: seen.is_none_or(|seen| seen.is_complete),
+            is_outside,
             has_hidden_characters: now.as_ref().is_some_and(Content::has_hidden_characters),
             now,
         }
@@ -393,6 +397,10 @@ async fn decide(
         let mut servers = view.servers.iter();
         servers.find(|seen| seen.key == choice.key).cloned()
     };
+    let is_outside = seen.as_ref().is_some_and(|seen| seen.is_outside);
+    if is_outside && !matches!(choice.action, Action::Block | Action::Unblock) {
+        return Err(Failure::Refused("malformed"));
+    }
     let content = seen.as_ref().map(|seen| &seen.content);
     let mut pictures = Vec::new();
     if matches!(
@@ -464,7 +472,7 @@ async fn edit(
         let view = state.seen.lock().await;
         let mut servers = view.servers.iter();
         servers
-            .find(|seen| seen.key == key)
+            .find(|seen| seen.key == key && !seen.is_outside)
             .map(|seen| seen.content.clone())
     };
     let mut book = state.book.lock().await;

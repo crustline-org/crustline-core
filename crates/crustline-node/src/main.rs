@@ -889,6 +889,7 @@ fn hub_options(home: &Home, settings: &Settings) -> Result<service::Options> {
         sync_interval: Duration::from_secs(60),
         mirrors,
         approved_keys: Vec::new(),
+        outside: Vec::new(),
         mirror_data: home.hub_mirror(),
     })
 }

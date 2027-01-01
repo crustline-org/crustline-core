@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use crust_updater::RepoId;
 use crustline_approved::Key;
 use crustline_core::record::Network;
+use crustline_hub::outside::Source;
 use crustline_hub::service;
 use crustline_hub::store::PictureDesk;
 use crustline_net::hub::HubAddress;
@@ -116,6 +117,11 @@ struct RunOptions {
     /// repeated.
     #[arg(long = "approved-key", value_name = "KEY")]
     approved_keys: Vec<Key>,
+    /// Offer the servers that the official list of a multiplayer names, for launchers
+    /// that show servers without a node, such as
+    /// app.fastermp=https://sixm-servers.vercel.app/api/servers. Can be repeated.
+    #[arg(long = "outside", value_name = "GAME=ADDRESS")]
+    outside: Vec<Source>,
     /// Seconds between two synchronizations with the same Hub.
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     sync_interval: u64,
@@ -216,6 +222,7 @@ async fn run(options: RunOptions) -> Result<()> {
         allowed_networks: options.allowed_networks,
         games: options.games,
         approved_keys: options.approved_keys,
+        outside: options.outside,
         sync_interval: Duration::from_secs(options.sync_interval),
         mirrors: options.mirrors,
         mirror_data: options.mirror_data,

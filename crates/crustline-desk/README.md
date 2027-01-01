@@ -4,6 +4,7 @@
 
 - **To check** has the servers with pictures that nobody has looked at, each picture beside what players see now, and all that the server says.
 - **All servers** has the checked servers in the order in which players see them, and then the new ones.
+- **Not connected** has the servers [without a node](../crustline-hub/README.md#servers-without-a-node) that the Hubs take from the official lists of their multiplayers. You can only hide them, or bring them back.
 - **Removed servers** never appear, whatever they say later. You can bring them back.
 - **Journal** has all decisions.
 
