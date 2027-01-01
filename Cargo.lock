@@ -604,6 +604,7 @@ dependencies = [
  "crustline-hub",
  "crustline-net",
  "crustline-node",
+ "crustline-outside",
  "ed25519-dalek",
  "hex",
  "jiff",
@@ -665,11 +666,13 @@ dependencies = [
  "crustline-client",
  "crustline-core",
  "crustline-net",
+ "crustline-outside",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",
  "p256",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -740,6 +743,18 @@ dependencies = [
  "tokio",
  "toml",
  "tower",
+]
+
+[[package]]
+name = "crustline-outside"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crustline-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

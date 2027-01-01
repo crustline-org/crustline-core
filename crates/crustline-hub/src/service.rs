@@ -23,6 +23,7 @@ use crate::announcer::Announcer;
 use crate::discovery::Discovery;
 use crate::http::{Hub, router};
 use crate::neighbour::{Context as NeighbourContext, Introduction, Neighbour};
+use crate::outside::{self, Outside, Source};
 use crate::reach::{self, Checker};
 use crate::store::{Scope, Store};
 
@@ -52,6 +53,8 @@ pub struct Options {
     pub games: Vec<String>,
     /// Who may sign the list of approved servers that the Hub carries. Empty for no list.
     pub approved_keys: Vec<Key>,
+    /// Lists of servers without a node that the Hub reads and offers.
+    pub outside: Vec<Source>,
     /// Between two synchronizations with the same Hub.
     pub sync_interval: Duration,
     /// Repositories whose updates the Hub carries: files with the first root,
@@ -99,9 +102,17 @@ pub async fn start(
         options.allowed_networks.clone(),
         options.public_address.clone(),
     );
-    let app = router(hub.clone())
+    let mut app = router(hub.clone())
         .merge(reach::router(checker))
         .merge(crust_mirror::router(mirror.clone()));
+    // Without such lists, it is like a Hub that does not know them at all.
+    let outside = (!options.outside.is_empty())
+        .then(|| Outside::new(options.outside))
+        .transpose()?
+        .map(Arc::new);
+    if let Some(outside) = &outside {
+        app = app.merge(outside::router(outside.clone()));
+    }
     let certificate = Certificate::generate()?;
     let hello = hello::router(&identity, certificate.channel());
     let id = identity.id();
@@ -109,6 +120,9 @@ pub async fn start(
     // They end with the server.
     let mut tasks = JoinSet::new();
     tasks.spawn(purge_regularly(hub.clone()));
+    if let Some(outside) = outside {
+        tasks.spawn(async move { outside.run().await });
+    }
     let (sender, introduction) = watch::channel(Introduction::default());
     if let Some(address) = options.public_address {
         let announcer = Announcer::new(hub.clone(), identity, address, &options.games)?;

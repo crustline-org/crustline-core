@@ -355,7 +355,23 @@ function line(name, row, get, edited) {
 
 const plainLine = (name, ...value) => h('div', {}, h('dt', {}, name), h('dd', {}, ...value));
 
+/** A server without a node. Only its name and its players are known. */
+function outsideCard(row) {
+  const isBlocked = row.status === 'blocked';
+  const [level, label] = isBlocked ? STATUS.blocked : row.is_held ? ['notice', 'Players do not see it'] : ['good', 'Players see it'];
+  return h('article', { class: 'card server' },
+    h('div', { class: 'server-head' }, h('h2', {}, foreign(row.now.name)), h('span', { class: `pill ${level}` }, t(label))),
+    row.is_held && !isBlocked && h('p', { class: 'notice-line' }, t('A checked server has the same name, so this one is not shown.')),
+    h('dl', { class: 'data' },
+      plainLine(t('Players'), t('{0} of {1}, as the server says', row.players, row.max_players)),
+      plainLine(t('Game'), row.key.game)),
+    h('div', { class: 'actions' }, isBlocked
+      ? button('btn-primary', t('Bring it back'), () => decide(row, 'unblock', t('It is back. Now publish the list.')))
+      : button('btn-danger', t('Hide'), () => block(row))));
+}
+
 function serverCard(row, _, rows) {
+  if (row.is_outside) return outsideCard(row);
   const { status, now, shown, edit } = row;
   const [level, label] = STATUS[status];
   const said = shown ?? now ?? row.approved;
@@ -539,7 +555,8 @@ const withStatus = (...statuses) => () => state.rows.filter((row) => statuses.in
 
 const TABS = [
   { path: '', title: 'To check', rows: withStatus('new', 'changed'), empty: 'Nothing to check. New pictures appear here.' },
-  { path: 'list', title: 'All servers', rows: () => withStatus('new', 'changed', 'approved', 'rejected', 'plain')().sort((a, b) => b.is_listed - a.is_listed), empty: 'There is no server yet.' },
+  { path: 'list', title: 'All servers', rows: () => withStatus('new', 'changed', 'approved', 'rejected', 'plain')().filter((row) => !row.is_outside).sort((a, b) => b.is_listed - a.is_listed), empty: 'There is no server yet.' },
+  { path: 'outside', title: 'Not connected', rows: () => state.rows.filter((row) => row.is_outside && row.status !== 'blocked').sort((a, b) => b.players - a.players), empty: 'The Hubs name no servers without a node.' },
   { path: 'removed', title: 'Removed servers', rows: withStatus('blocked'), empty: 'No server was removed.' },
   { path: 'releases', title: 'Releases', page: releasesPage, count: () => (releases?.staged ? 1 : 0) + (releases?.candidates.length ?? 0) },
   { path: 'journal', title: 'Journal', page: () => [journal()] },

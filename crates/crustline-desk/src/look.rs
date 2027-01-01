@@ -5,10 +5,12 @@ use crustline_client::gather::Question;
 use crustline_client::hub::HubClient;
 use crustline_client::hub_list::HubList;
 use crustline_client::hubs::{HubChoice, Hubs};
+use crustline_core::announcement::About;
 use crustline_core::picture::{Picture, PictureHash, Size};
 use crustline_core::record::Network;
-use crustline_net::hub::HubAddress;
+use crustline_net::hub::{HubAddress, HubConnector};
 use crustline_net::outgoing::AddressRange;
+use crustline_outside::List;
 use tokio::sync::Mutex;
 
 use crate::content::{Content, Key};
@@ -27,17 +29,43 @@ pub struct Seen {
     pub at: u64,
     /// `false` if it has a join screen that could not be read.
     pub is_complete: bool,
+    /// It runs no node. The official list of its multiplayer names it, and nothing but
+    /// its name and its players is known.
+    pub is_outside: bool,
+}
+
+impl Seen {
+    fn outside(server: &crustline_outside::Server) -> Self {
+        Self {
+            key: Key {
+                id: hex::encode(server.id().0),
+                game: server.game.clone(),
+            },
+            content: Content::new(&server.name, &About::default(), None, None),
+            players: server.players,
+            max_players: server.max_players,
+            hubs: 1,
+            at: 0,
+            is_complete: true,
+            is_outside: true,
+        }
+    }
 }
 
 pub struct Look {
     hubs: Mutex<Hubs>,
     clients: Vec<HubClient>,
+    /// For what is not a record.
+    connectors: Vec<HubConnector>,
 }
 
 impl Look {
     pub fn new(network: Network, hubs: Vec<HubAddress>, allowed: Vec<AddressRange>) -> Self {
         let clients = hubs.iter().cloned();
         let clients = clients.map(|hub| HubClient::new(hub, network)).collect();
+        let connectors = hubs.iter().cloned();
+        let connectors = connectors.map(|hub| HubConnector::new(hub, network));
+        let connectors = connectors.collect();
         let choice = HubChoice {
             wanted: hubs.len(),
             named: hubs,
@@ -47,6 +75,7 @@ impl Look {
         Self {
             hubs: Mutex::new(Hubs::new(choice, network, |note| eprintln!("{note}"))),
             clients,
+            connectors,
         }
     }
 
@@ -82,9 +111,27 @@ impl Look {
                 hubs: server.hubs.len(),
                 at: server.ts,
                 is_complete: screen.is_some() || !said.has_join_screen,
+                is_outside: false,
             });
         }
+        found.extend(self.outside().await);
         Ok(found)
+    }
+
+    /// The servers without a node, from the first Hub that reads their lists.
+    async fn outside(&self) -> Vec<Seen> {
+        for hub in &self.connectors {
+            let list = match hub.get("outside", &[]).await {
+                Ok(Some(file)) => List::read(&file),
+                Ok(None) => continue,
+                Err(error) => Err(error),
+            };
+            match list {
+                Ok(list) => return list.servers.iter().map(Seen::outside).collect(),
+                Err(error) => eprintln!("the servers without a node cannot be read: {error:#}"),
+            }
+        }
+        Vec::new()
     }
 
     /// `None` if no Hub has it.

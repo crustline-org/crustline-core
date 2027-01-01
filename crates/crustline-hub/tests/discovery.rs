@@ -88,6 +88,7 @@ impl Place {
             sync_interval: INTERVAL,
             mirrors: Vec::new(),
             approved_keys: Vec::new(),
+            outside: Vec::new(),
             mirror_data: self.path("mirror"),
         }
     }

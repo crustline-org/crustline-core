@@ -25,6 +25,7 @@ use crustline_desk::page::Desk;
 use crustline_desk::publish::{self, Place, Publisher};
 use crustline_desk::storage::Storage;
 use crustline_hub::http::Hub;
+use crustline_hub::outside::Outside;
 use crustline_hub::store::Store;
 use crustline_net::hub::HubAddress;
 use crustline_net::system_clock;
@@ -136,6 +137,10 @@ impl Page {
 
 /// A Hub that carries the list of the owner.
 async fn start_hub() -> HubAddress {
+    start_hub_with(Router::new()).await
+}
+
+async fn start_hub_with(more: Router) -> HubAddress {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let mut store = Store::in_memory(NET).unwrap();
@@ -143,6 +148,7 @@ async fn start_hub() -> HubAddress {
         .set_approved_keys(vec![OWNER.parse().unwrap()])
         .unwrap();
     let router = crustline_hub::http::router(Arc::new(Hub::new(store, system_clock)));
+    let router = router.merge(more);
     tokio::spawn(async move { axum::serve(listener, router).await });
     address.parse().unwrap()
 }
@@ -244,6 +250,36 @@ async fn only_what_was_looked_at_is_approved() {
     );
     let view = page.decide(row, "block").await.unwrap();
     assert_eq!(view["list"]["refused"], json!([twin]));
+}
+
+#[tokio::test]
+async fn a_server_without_a_node_can_only_be_hidden() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = format!("app.vimp=http://{}/", site.local_addr().unwrap());
+    let list = json!({ "servers": [{
+        "name": "Harbor", "ip": "8.8.8.8", "port": 1, "players": 3, "max_players": 9,
+    }]});
+    let answer = move || async move { list.to_string() };
+    let router = Router::new().route("/", axum::routing::get(answer));
+    tokio::spawn(async move { axum::serve(site, router).await });
+    let outside = Arc::new(Outside::new(vec![source.parse().unwrap()]).unwrap());
+    outside.ask().await;
+
+    let directory = tempfile::tempdir().unwrap();
+    let hub = start_hub_with(crustline_hub::outside::router(outside)).await;
+    let (_, page) = start_with(directory.path(), None, hub).await;
+    let row = page.get().await["rows"][0].clone();
+    assert_eq!(
+        (&row["is_outside"], &row["now"]["name"], &row["players"]),
+        (&json!(true), &json!("Harbor"), &json!(3))
+    );
+    assert!(page.decide(&row, "approve").await.is_err());
+    let view = page.decide(&row, "block").await.unwrap();
+    assert_eq!(view["list"]["refused"], json!([row["key"]["id"]]));
+    assert_eq!(view["rows"][0]["status"], "blocked");
+    let view = page.decide(&row, "unblock").await.unwrap();
+    assert_eq!(view["list"]["refused"], json!([]));
+    assert_eq!(view["list"]["servers"], json!([]));
 }
 
 #[tokio::test]
