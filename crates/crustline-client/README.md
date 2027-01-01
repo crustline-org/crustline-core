@@ -37,7 +37,7 @@ On Windows, the [Crustline service](../../docs/player-keeper.md) can hold the se
 crustline create-player --keeper --network 0011223344556677
 ```
 
-A player from before enters the 24 words with `crustline-chip.exe player restore`, in a window opened with "Run as administrator". After that, `crustline move-player` compares the two and removes the secret from the file.
+A player from before enters the 24 words in the window that `crustline-chip.exe player` opens, from a console with "Run as administrator". After that, `crustline move-player` compares the two and removes the secret from the file.
 
 ## Find and join servers
 

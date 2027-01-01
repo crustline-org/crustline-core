@@ -55,6 +55,15 @@ impl Player for Entropy {
     }
 }
 
+/// What the keeper has of a person in a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Nothing,
+    /// A program has offered a player, and an administrator has to accept it.
+    Offered,
+    Player,
+}
+
 type Exchange = dyn Fn(&[u8]) -> Result<Zeroizing<Vec<u8>>> + Send + Sync;
 
 /// The player whose secret the service holds.
@@ -104,6 +113,30 @@ impl Keeper {
     /// Removes the secret. After that, only the words bring the player back.
     pub fn forget(&self, person: Option<&str>) -> Result<()> {
         self.ask(&Request::Forget(person.map(Into::into))).map(drop)
+    }
+
+    /// What the keeper has. Only an administrator may ask about somebody else.
+    pub fn look(&self, person: Option<&str>) -> Result<State> {
+        let answer = self.ask(&Request::Look(person.map(Into::into)))?;
+        match answer.as_slice() {
+            [0] => Ok(State::Nothing),
+            [1] => Ok(State::Offered),
+            [2] => Ok(State::Player),
+            _ => bail!(wire::MALFORMED),
+        }
+    }
+
+    /// Offers the player that a program has held itself until now. It counts
+    /// only after an administrator has [accepted](Self::accept) it, because
+    /// the program knows the secret. Fails if there is a player.
+    pub fn offer(&self, secret: &Entropy) -> Result<()> {
+        let secret = Entropy::new(*secret.as_bytes());
+        self.ask(&Request::Offer(secret)).map(drop)
+    }
+
+    /// Takes the player that was offered. Only for an administrator.
+    pub fn accept(&self, person: Option<&str>) -> Result<()> {
+        self.ask(&Request::Accept(person.map(Into::into))).map(drop)
     }
 
     fn ask(&self, request: &Request) -> Result<Zeroizing<Vec<u8>>> {

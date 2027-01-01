@@ -1,8 +1,10 @@
 //! The secrets in the hands of the service.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result, bail, ensure};
 use crustline_core::join::server_key;
@@ -11,10 +13,11 @@ use crustline_core::record::Network;
 use zeroize::Zeroizing;
 
 use super::wire::{self, Request};
-use super::{Player, Question};
+use super::{Player, Question, State};
 
 /// The first byte of a file. The secret follows.
 const FORMAT: u8 = 1;
+const THERE_IS_ONE: &str = "there is a player of this person already";
 
 /// The program that asks, as the system describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,11 +29,19 @@ pub struct Caller {
 
 /// A directory with one file for each person and network. Nobody but the
 /// service may be able to open it.
-pub struct Vault(PathBuf);
+pub struct Vault {
+    directory: PathBuf,
+    /// Players that programs have offered, each under the file that it would
+    /// get. One for each person, so that a program cannot fill the memory.
+    offers: Mutex<HashMap<String, (PathBuf, Entropy)>>,
+}
 
 impl Vault {
     pub fn new(directory: PathBuf) -> Self {
-        Self(directory)
+        Self {
+            directory,
+            offers: Mutex::default(),
+        }
     }
 
     /// What the service says to `request` at the time `now`, in Unix
@@ -45,11 +56,15 @@ impl Vault {
     fn fulfil(&self, caller: &Caller, request: &[u8], now: u64) -> Result<Zeroizing<Vec<u8>>> {
         let (network, request) = Request::decode(request)?;
         let own = || self.file(&caller.person, network);
-        let named = |person: Option<String>| {
+        let administrator = || {
             ensure!(
                 caller.is_administrator,
                 "only an administrator may do this; choose \"Run as administrator\""
             );
+            Ok(())
+        };
+        let named = |person: Option<String>| {
+            administrator()?;
             self.file(person.as_ref().unwrap_or(&caller.person), network)
         };
         let nothing = Vec::new();
@@ -77,7 +92,50 @@ impl Vault {
                 fs::remove_file(&file).context("cannot remove the player")?;
                 nothing
             }
+            Request::Look(person) => {
+                if person.as_ref().is_some_and(|name| *name != caller.person) {
+                    administrator()?;
+                }
+                let person = person.as_ref().unwrap_or(&caller.person);
+                vec![self.look(person, network)? as u8]
+            }
+            Request::Offer(secret) => {
+                let file = own()?;
+                ensure!(!exists(&file)?, THERE_IS_ONE);
+                self.offers().insert(caller.person.clone(), (file, secret));
+                nothing
+            }
+            Request::Accept(person) => {
+                administrator()?;
+                let person = person.as_ref().unwrap_or(&caller.person);
+                let file = self.file(person, network)?;
+                let mut offers = self.offers();
+                let offer = offers.get(person).filter(|(place, _)| *place == file);
+                let (_, secret) = offer.context("no program has offered a player")?;
+                write(&file, secret)?;
+                offers.remove(person);
+                nothing
+            }
         }))
+    }
+
+    fn look(&self, person: &str, network: Network) -> Result<State> {
+        let file = self.file(person, network)?;
+        if exists(&file)? {
+            return Ok(State::Player);
+        }
+        let offers = self.offers();
+        let is_offered = offers.get(person).is_some_and(|(place, _)| *place == file);
+        Ok(if is_offered {
+            State::Offered
+        } else {
+            State::Nothing
+        })
+    }
+
+    fn offers(&self) -> MutexGuard<'_, HashMap<String, (PathBuf, Entropy)>> {
+        // Each change is a single step, so a panic leaves nothing half done.
+        self.offers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn file(&self, person: &str, network: Network) -> Result<PathBuf> {
@@ -88,7 +146,7 @@ impl Vault {
             "this is not the identifier of a person"
         );
         let name = format!("{person}.{}", hex::encode(network.0));
-        Ok(self.0.join(name))
+        Ok(self.directory.join(name))
     }
 }
 
@@ -126,12 +184,13 @@ fn read(file: &Path) -> Result<Entropy> {
     }
 }
 
+fn exists(file: &Path) -> Result<bool> {
+    file.try_exists().context("cannot look for the player")
+}
+
 /// Never replaces a player: without the words, that would be the end of it.
 fn write(file: &Path, secret: &Entropy) -> Result<()> {
-    ensure!(
-        !file.try_exists().context("cannot look for the player")?,
-        "there is a player of this person already"
-    );
+    ensure!(!exists(file)?, THERE_IS_ONE);
     // A crash must not leave half a secret under the final name.
     let mut temporary = file.as_os_str().to_owned();
     temporary.push(".new");

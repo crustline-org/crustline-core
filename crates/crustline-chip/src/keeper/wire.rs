@@ -24,6 +24,9 @@ pub enum Request {
     Words(Option<String>),
     Restore(Option<String>, Entropy),
     Forget(Option<String>),
+    Look(Option<String>),
+    Offer(Entropy),
+    Accept(Option<String>),
 }
 
 impl Request {
@@ -36,6 +39,9 @@ impl Request {
             Self::Words(name) => (3, vec![person(name)]),
             Self::Restore(name, secret) => (4, vec![person(name), bytes(secret.as_bytes())]),
             Self::Forget(name) => (5, vec![person(name)]),
+            Self::Look(name) => (6, vec![person(name)]),
+            Self::Offer(secret) => (7, vec![bytes(secret.as_bytes())]),
+            Self::Accept(name) => (8, vec![person(name)]),
         };
         let mut items = vec![Value::Uint(VERSION), Value::Uint(kind), bytes(&network.0)];
         items.extend(fields);
@@ -64,6 +70,9 @@ impl Request {
             3 => Self::Words(items.person()?),
             4 => Self::Restore(items.person()?, Entropy::new(items.sized()?)),
             5 => Self::Forget(items.person()?),
+            6 => Self::Look(items.person()?),
+            7 => Self::Offer(Entropy::new(items.sized()?)),
+            8 => Self::Accept(items.person()?),
             _ => bail!("this keeper does not know the request"),
         };
         ensure!(items.0.next().is_none(), malformed);
