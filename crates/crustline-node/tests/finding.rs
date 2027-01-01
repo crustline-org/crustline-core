@@ -72,6 +72,7 @@ impl TestHub {
             sync_interval: Duration::from_millis(100),
             mirrors: Vec::new(),
             approved_keys: Vec::new(),
+            outside: Vec::new(),
             mirror_data: dir.path().join("mirror"),
         };
         let (stop, stopped) = oneshot::channel();
