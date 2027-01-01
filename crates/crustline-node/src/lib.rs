@@ -33,3 +33,10 @@ pub mod settings;
 pub mod status;
 pub mod tokens;
 pub mod updates;
+
+/// The version of the release. The source has none of its own, so
+/// `packaging/build.py --version` puts it in.
+pub const VERSION: &str = match option_env!("CRUSTLINE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};

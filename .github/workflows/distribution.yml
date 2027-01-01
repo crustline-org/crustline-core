@@ -26,6 +26,8 @@ env:
   # install.sh fetches the installer from here, and accepts only the file that
   # was built with it.
   INSTALL_URL: https://github.com/crustline-org/crustline-core/releases/latest/download/
+  # The node shows the version of the tag.
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
 
 jobs:
   linux:
@@ -41,7 +43,7 @@ jobs:
           --target x86_64-unknown-linux-musl
       - name: Build the installer and the node
         run: |
-          python3 packaging/build.py --distribution distributions/crustline --out dist --url "$INSTALL_URL"
+          python3 packaging/build.py --distribution distributions/crustline --out dist --url "$INSTALL_URL" --version "${TAG#v}"
           cp target/x86_64-unknown-linux-musl/release/crustd dist/crustd-linux-x86_64
           cd dist && sha256sum -- * | tee SHA256SUMS-linux.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -63,7 +65,7 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Build the installer and the node
         run: |
-          python packaging/build.py --distribution distributions/crustline --out dist
+          python packaging/build.py --distribution distributions/crustline --out dist --version "${TAG#v}"
           cp target/x86_64-pc-windows-msvc/release/crustd.exe dist/crustd-windows-x86_64.exe
           cd dist && sha256sum -- * | tee SHA256SUMS-windows.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

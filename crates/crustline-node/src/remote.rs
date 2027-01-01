@@ -328,7 +328,7 @@ impl Remote {
             network: hex::encode(self.network.0),
             records: &self.records,
             signature: hex::encode(opening.sign(&self.key)),
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::VERSION,
         };
         let Session { session } = self.post("open", None, &proof).await?;
         Ok(session)

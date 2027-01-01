@@ -192,7 +192,7 @@ impl Overview {
         checks.extend(updates);
         Self {
             server_id: hex::encode(server.id.0),
-            version: env!("CARGO_PKG_VERSION"),
+            version: crate::VERSION,
             name: status.name,
             game: announcement.game.clone(),
             visibility: server.visibility,
